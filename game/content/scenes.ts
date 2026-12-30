@@ -182,7 +182,8 @@ const training: SceneDef = {
   ],
   labels: [
     { id: 'training_title', text: 'TRAINING RANGE', pos: { x: 0, y: -13 }, color: '#fbbf24', size: 1.2 },
-    { id: 'training_cover_sign', text: 'COVER', pos: { x: 0, y: 4 }, color: '#94a3b8', size: 0.8 },
+    { id: 'training_range_sign', text: 'DUMMY RANGE · AUTO-ATTACK', pos: { x: 0, y: 11 }, color: '#94a3b8', size: 0.8 },
+    { id: 'training_cover_sign', text: 'COVER', pos: { x: -4, y: 1 }, color: '#94a3b8', size: 0.7 },
   ],
   portals: [
     {
@@ -222,7 +223,7 @@ const trial: SceneDef = {
   ],
   labels: [
     { id: 'trial_title', text: 'CROSSFIRE TRIAL', pos: { x: 0, y: -13 }, color: '#fbbf24', size: 1.2 },
-    { id: 'trial_warning_sign', text: 'RED = DAMAGE · GREEN = SAFE', pos: { x: 4, y: -9 }, color: '#fca5a5', size: 0.8 },
+    { id: 'trial_warning_sign', text: 'RED = DAMAGE · GREEN = SAFE', pos: { x: 4, y: 10 }, color: '#fca5a5', size: 0.8 },
   ],
   portals: [
     {
@@ -253,7 +254,7 @@ const boss: SceneDef = {
   labels: [
     { id: 'boss_title', text: 'LEGACY BOSS ARENA', pos: { x: 14, y: -5 }, color: '#fbbf24', size: 1.3 },
     { id: 'boss_court_sign', text: 'BOSS COURT · STEP INSIDE TO ARM', pos: { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y - BOSS_COURT.h / 2 - 2 }, color: '#fbbf24', size: 1.1 },
-    { id: 'boss_mechanics_sign', text: 'FULL PHASES · TELEGRAPHS · SUMMONS', pos: { x: 14, y: 5 }, color: '#93c5fd', size: 0.8 },
+    { id: 'boss_mechanics_sign', text: 'FULL PHASES · TELEGRAPHS · SUMMONS', pos: { x: 24, y: 5 }, color: '#93c5fd', size: 0.8 },
   ],
   portals: [
     {

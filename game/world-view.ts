@@ -8,6 +8,7 @@ import { pointInSceneArea } from '../engine/core/scene.js';
 import type { WorldSceneInstance, WorldSession } from './world.js';
 import { currentWorldScene } from './world.js';
 import { fieldView } from './field-view.js';
+import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
@@ -43,7 +44,9 @@ function zoneColor(zone: SceneZoneDef): ViewZone['color'] {
 }
 
 function portalView(portal: ScenePortalDef): ViewZone {
-  return areaView(portal.area, 'portal', `Portal: ${portal.label}`, 0.22);
+  // The purple area and destination name are enough on the map; the HUD retains
+  // the explicit "Portal:" prefix when the player stands in the area.
+  return areaView(portal.area, 'portal', portal.label, 0.22);
 }
 
 function labelView(label: SceneLabelDef): ViewLabel {
@@ -54,9 +57,45 @@ function sceneLabels(scene: WorldSceneInstance): ViewLabel[] {
   return (scene.def.labels ?? []).map(labelView);
 }
 
+/**
+ * Playground scenes are small dioramas: frame their contents when entering a scene
+ * instead of following the arrival portal with a close camera. The legacy boss scene
+ * keeps the court fit during a fight, but also frames the court and its entrance while
+ * dormant so the player can see where to step.
+ */
+function sceneFocusRect(scene: WorldSceneInstance, legacy?: ViewState): ViewState['focusRect'] {
+  if (scene.field) {
+    if (legacy?.focusRect) return legacy.focusRect;
+    const padding = 4;
+    const portalHalfWidth = 2;
+    const minX = Math.min(
+      BOSS_COURT.center.x - BOSS_COURT.w / 2,
+      BOSS_ARENA_SPAWN.x - portalHalfWidth,
+    ) - padding;
+    const maxX = BOSS_COURT.center.x + BOSS_COURT.w / 2 + padding;
+    const minY = Math.min(-BOSS_COURT.h / 2, BOSS_ARENA_SPAWN.y - portalHalfWidth) - padding;
+    const maxY = BOSS_COURT.h / 2 + padding;
+    return {
+      x: (minX + maxX) / 2,
+      y: (minY + maxY) / 2,
+      w: maxX - minX,
+      h: maxY - minY,
+    };
+  }
+  const bounds = scene.def.bounds;
+  return {
+    x: (bounds.minX + bounds.maxX) / 2,
+    y: (bounds.minY + bounds.maxY) / 2,
+    w: bounds.maxX - bounds.minX,
+    h: bounds.maxY - bounds.minY,
+  };
+}
+
 function sceneZones(scene: WorldSceneInstance): ViewZone[] {
   const zones: ViewZone[] = (scene.def.zones ?? []).map((zone) =>
-    areaView(zone.area, zoneColor(zone), zone.label, zone.kind === 'info' ? 0.1 : 0.16),
+    // Info zones are presentation-only; use explicit scene signs for their text so
+    // overlapping auto-labels do not obscure the safe/danger zones.
+    areaView(zone.area, zoneColor(zone), zone.kind === 'info' ? '' : zone.label, zone.kind === 'info' ? 0.1 : 0.16),
   );
   for (const portal of scene.def.portals ?? []) zones.push(portalView(portal));
   return zones;
@@ -101,6 +140,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     const legacy = fieldView(scene.field);
     return {
       ...legacy,
+      focusRect: sceneFocusRect(scene, legacy),
       zones: [...legacy.zones, ...sceneZones(scene)],
       labels: [...(legacy.labels ?? []), ...sceneLabels(scene)],
       hud: {
@@ -122,7 +162,12 @@ export function worldSessionView(s: WorldSession): ViewState {
       alive: s.player.alive,
     },
   ];
-  for (const actor of s.world.actors.values()) {
+  // Chunk loading keeps distant actors in `suspendedActors` so their state and
+  // scene identity survive. They are not simulated, but the playground view still
+  // shows the complete diorama; the live world takes precedence for duplicate IDs.
+  const visibleActors = new Map(scene.suspendedActors);
+  for (const actor of s.world.actors.values()) visibleActors.set(actor.id, actor);
+  for (const actor of visibleActors.values()) {
     if (actor.id === s.player.id) continue;
     actors.push({
       id: actor.id,
@@ -135,7 +180,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     });
   }
   for (const viewActor of actors) {
-    const actor = s.world.actors.get(viewActor.id);
+    const actor = visibleActors.get(viewActor.id);
     if (!actor) continue;
     const parts = assemblyViewParts(actor, scene.defs, s.world.timeMs);
     if (parts) viewActor.parts = parts;
@@ -159,7 +204,9 @@ export function worldSessionView(s: WorldSession): ViewState {
     .map((status) => `${status.statusId}×${status.stacks}`);
   const enemiesAlive = s.targets.filter((target) => target.alive).length;
   let msg = '';
-  if (scene.def.id === 'hub') msg = 'Choose a portal: training, crossfire, or the legacy boss arena.';
+  // The hub title and portal signs already provide the instruction. Keeping a
+  // duplicate bottom message would collide with the scene title in the fitted view.
+  if (scene.def.id === 'hub') msg = '';
   else if (scene.def.id === 'trial' && safe) msg = 'SAFE CORE — damage suppressed';
   else if (scene.def.id === 'trial' && danger) msg = 'DANGER — leave the red zone';
   else if (activeZones.length > 0) msg = activeZones[activeZones.length - 1].label;
@@ -179,6 +226,7 @@ export function worldSessionView(s: WorldSession): ViewState {
       h: scene.def.bounds.maxY - scene.def.bounds.minY,
     },
     focus: { x: s.player.pos.x, y: s.player.pos.y },
+    focusRect: sceneFocusRect(scene),
     timeMs: s.world.timeMs,
     actors,
     zones,

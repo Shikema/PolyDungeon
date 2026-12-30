@@ -271,7 +271,8 @@ function reorderWorldActors(instance: WorldSceneInstance): void {
 /**
  * Move one actor out of the live world without losing its identity. The object stays
  * in `suspendedActors`, so scene targets and the legacy boss controller can keep their
- * references while the actor is not rendered or simulated.
+ * references while the actor is not simulated. View adapters may still render its
+ * retained state for the complete playground diorama.
  */
 function suspendActor(instance: WorldSceneInstance, actor: Actor): void {
   if (actor.id === 'player' || instance.suspendedActors.has(actor.id)) return;

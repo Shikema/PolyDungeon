@@ -3,7 +3,7 @@
 // runtime are DOM-free; this module only wires input, rendering, HUD and debug tools.
 
 import { KeyboardInputAdapter } from '../engine/adapters/input-keyboard.js';
-import { createTouchControls } from '../engine/adapters/input-touch.js';
+import { createTouchControls, isTouchDevice } from '../engine/adapters/input-touch.js';
 import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks, type WorldSession } from './world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from './persistence.js';
 import { worldSessionView } from './world-view.js';
@@ -63,9 +63,13 @@ function main(): void {
     render(v: ViewState): void;
   }
   let renderer: RendererLike;
+  // Touch screens get the top-down adapter: wide playground scenes stay readable
+  // in portrait instead of shrinking a 3D overview to fit the narrow viewport.
+  const prefer2D = isTouchDevice();
   try {
-    renderer = createRenderer3D(canvas);
+    renderer = prefer2D ? createRenderer2D(canvas) : createRenderer3D(canvas);
   } catch (err) {
+    if (prefer2D) throw err;
     renderer = createRenderer2D(canvas);
     showNotice('WebGL недоступен — работает 2D-режим (Canvas2D).', 'info');
     console.warn('WebGL renderer failed, using Canvas2D:', err);
