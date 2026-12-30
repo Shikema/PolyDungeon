@@ -777,9 +777,18 @@ function tryStartAttack(
     controller.patternCursor += 1;
     controller.lastPatternId = pattern.id;
   }
-  // A consumed chain plan is dropped before the new cast re-arms (its own followUp).
+  // A consumed chain plan is dropped before the new cast re-arms. If this step had
+  // an explicit `next`, arm that continuation now (not when the whole chain started),
+  // so its decision-scoped TTL starts at this cast. An explicit next wins over the
+  // pattern's own followUp for this step; existing single-step content is unchanged.
+  const chain = viaChain ? controller.aiMemory.pendingFollowUp?.next : undefined;
   if (viaChain) dropPendingFollowUp(controller.aiMemory);
-  rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp, slot === 'parallel' ? { background: true } : undefined);
+  const opts = slot === 'parallel'
+    ? { background: true, ...(chain !== undefined ? { chain } : {}) }
+    : chain !== undefined
+      ? { chain }
+      : undefined;
+  rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp, opts);
   return installCastState(world, controller, boss, pipeline, slot, pattern) ? pattern : null;
 }
 

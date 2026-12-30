@@ -162,13 +162,21 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **277/277 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (754 730 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **280/280 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
+  (755 552 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
   Числа в старых записях шагов ниже — исторические замеры на момент тех шагов; актуальная
   проверка относится к этому increment.
+- [x] **Bounded AI v2 increment — explicit multi-step chains (2026-12-30):** `AiFollowUp` теперь
+  поддерживает optional recursive `next`. `PendingFollowUp.next` хранит continuation, но не
+  активирует его заранее: после consumption текущего `viaChain`-шага контроллер передаёт его
+  в `rememberCast` как `opts.chain`, и только тогда следующий шаг получает fresh
+  `armedAtCast`/TTL. Старый одиночный `followUp` формат и поведение сохранены; explicit `next`
+  имеет приоритет над собственным `followUp` паттерна для этого шага. Валидация проверяет все
+  уровни `next` и их cross-references. Это bounded tactical-chain upgrade, а не group
+  coordination, adaptive behavior или завершённый Deep AI core.
 - [x] **Playground readability pass (2026-12-30):** scene view now supplies explicit camera
   framing for hub/training/trial and frames the dormant boss court together with its entrance.
   Retained suspended actors are visible in the view without becoming simulation-active;
@@ -629,7 +637,18 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
      Q11. **Rogue-награда после боя — не реализовано:** выбор из 3 реликвий-модификаторов
          (статы/паттерн); экономику/XP по брифу не трогаем — только крючок «реликвия = модификатор».
 
-     Актуальная очередь: Q3, Q4, Q10, Q11; stagger по Q8 остаётся отдельной отложенной задачей.
+     **Deep AI core — отдельный будущий milestone:** открытое многократное тактическое
+         планирование, групповая координация и адаптивное поведение ещё НЕ реализованы.
+         **Bounded AI v2 increment уже реализован:** явные многошаговые цепочки через optional
+         `followUp.next`; следующий шаг армируется только после consumption текущего `viaChain`-шага.
+         Это не group coordination/adaptive behavior и не big-bang Deep AI core. Текущий AI v2
+         (`AiSituation`/`AiMemory`, профили `basic`/`full`, скоринг и `followUp`) остаётся фундаментом
+         для последовательных апгрейдов; Q3/Q4 и последующий Q10 могут служить интеграционными
+         проверками этих апгрейдов.
+
+     Актуальная очередь: Q3, Q4, Q10, Q11; отдельный milestone — Deep AI core;
+     bounded multi-step `followUp.next` increment реализован;
+     stagger по Q8 остаётся отдельной отложенной задачей.
 
 ## Визуал (2026-12-30)
 

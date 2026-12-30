@@ -427,6 +427,40 @@ export interface AiFollowUp {
    * ripen (e.g. a totem that has to stack a freeze first).
    */
   ttlMs?: number;
+  /** Optional continuation of the same tactical plan after this step is consumed. */
+  next?: AiFollowUp;
+}
+
+function validateAiFollowUp(value: unknown, path: string, errs: string[], seen = new Set<unknown>()): void {
+  if (typeof value !== 'object' || value === null) {
+    errs.push(`${path} must be an object when present`);
+    return;
+  }
+  if (seen.has(value)) {
+    errs.push(`${path} must not contain a cycle`);
+    return;
+  }
+  seen.add(value);
+  const fu = value as Record<string, unknown>;
+  if (typeof fu.patternId !== 'string' || fu.patternId.length === 0) {
+    errs.push(`${path}.patternId must be a non-empty string`);
+  }
+  for (const k of ['onlyIfPulled', 'onlyIfFrozen'] as const) {
+    if (fu[k] !== undefined && typeof fu[k] !== 'boolean') errs.push(`${path}.${k} must be boolean when present`);
+  }
+  if (fu.ttlMs !== undefined && (typeof fu.ttlMs !== 'number' || !(fu.ttlMs > 0))) {
+    errs.push(`${path}.ttlMs must be a number > 0`);
+  }
+  if (fu.next !== undefined) validateAiFollowUp(fu.next, `${path}.next`, errs, seen);
+}
+
+function collectAiFollowUpIds(value: unknown, ids: string[] = [], seen = new Set<unknown>()): string[] {
+  if (typeof value !== 'object' || value === null || seen.has(value)) return ids;
+  seen.add(value);
+  const fu = value as Record<string, unknown>;
+  if (typeof fu.patternId === 'string' && fu.patternId.length > 0) ids.push(fu.patternId);
+  if (fu.next !== undefined) collectAiFollowUpIds(fu.next, ids, seen);
+  return ids;
 }
 
 /**
@@ -899,17 +933,7 @@ export function validateBossPatternDef(def: unknown): string[] {
           }
         }
       }
-      if (ai.followUp !== undefined) {
-        const fu = ai.followUp as Record<string, unknown>;
-        if (typeof fu !== 'object' || fu === null) errs.push('ai.followUp must be an object when present');
-        else {
-          if (typeof fu.patternId !== 'string' || fu.patternId.length === 0) errs.push('ai.followUp.patternId must be a non-empty string');
-          for (const k of ['onlyIfPulled', 'onlyIfFrozen'] as const) {
-            if (fu[k] !== undefined && typeof fu[k] !== 'boolean') errs.push(`ai.followUp.${k} must be boolean when present`);
-          }
-          if (fu.ttlMs !== undefined && (typeof fu.ttlMs !== 'number' || !(fu.ttlMs > 0))) errs.push('ai.followUp.ttlMs must be a number > 0');
-        }
-      }
+      if (ai.followUp !== undefined) validateAiFollowUp(ai.followUp, 'ai.followUp', errs);
       if (ai.range !== undefined) {
         const r = ai.range as Record<string, unknown>;
         if (typeof r !== 'object' || r === null) errs.push('ai.range must be an object when present');
@@ -1002,7 +1026,7 @@ export function createDefinitionSet(): DefinitionSet {
       );
       // boss pattern follow-up (decision chain) → boss patterns
       errs.push(
-        ...bossPatterns.checkRefs((p) => (p.ai?.followUp ? [p.ai.followUp.patternId] : []), bossPatterns as unknown as Registry<{ id: string }>),
+        ...bossPatterns.checkRefs((p) => collectAiFollowUpIds(p.ai?.followUp), bossPatterns as unknown as Registry<{ id: string }>),
       );
       // boss pattern → summon actor defs (minions / deployables / hazards)
       errs.push(

@@ -53,7 +53,11 @@
   Q7 arena modifiers (`elemental_surge`, `slippery_floor`, `echo`), Q8 perfect dodge (stagger remains
   postponed), and Q9 opt-in LOS for ordinary boss detonation and persistent ticks (`bolt_hit` and
   `hook_hit`). See §13 for the remaining queue and the exact Q9 scope.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **277/277** юнит-тестов
+- **AI v2 bounded increment:** explicit multi-step tactical chains through optional
+  `followUp.next` are implemented; each continuation is armed only after the current
+  `viaChain` step is consumed. This does not implement group coordination or adaptive
+  behavior, and the open-ended Deep AI core remains a separate future milestone (see §13).
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **280/280** юнит-тестов
   (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content); браузерный smoke — **27/27**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
@@ -159,7 +163,7 @@ scripts/
   build-single.mjs  16      — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         14      — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   277 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
+  unit/*.test.ts   280 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
   browser/smoke.mjs new     — Playwright smoke: boss portal, labels, chunks и localStorage save/load
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -362,9 +366,15 @@ jitter? (≥0, default 1.5), placement?: 'ring'|'random' (default 'ring')}`.
 addsPenalty?, addsAt? (default 1), allowRepeat?, cooldownMs?, intents?: Record<string, number>,
 followUp?: AiFollowUp}`.
 
-**`AiFollowUp`**: `{patternId, onlyIfPulled?, onlyIfFrozen?, ttlMs?}`.
+**`AiFollowUp`**: `{patternId, onlyIfPulled?, onlyIfFrozen?, ttlMs?, next?: AiFollowUp}`.
 `ttlMs` отсутствует ⇒ план **decision-scoped** (валиден только для СЛЕДУЮЩЕГО решения);
 с TTL — живёт до `timeMs > armedAt + ttlMs`, переживая посторонние касты.
+`next` — опциональное продолжение того же явного плана. Оно НЕ армируется заранее: после
+потребления текущего `viaChain`-шага continuation становится pending со своим
+`fromPatternId`, `armedAtCast` и TTL, отсчитываемыми от этого каста. Explicit `next`
+имеет приоритет над собственным `followUp` паттерна для этого шага; без `next`
+старое одиночное поведение сохраняется. Валидатор проверяет все уровни `next`, а
+`validateReferences` — все их `patternId`.
 
 **`PullSpec`**: `{maxRange>0, requireLineOfSight? (default true), pullMs>0, stopDistance≥0}`.
 
@@ -409,7 +419,8 @@ safeSpawn, randomActiveMs, ai-поля (включая intents и followUp).
 **`DefinitionSet`** = `{statuses, abilities, actors, bossPatterns}` + `validateReferences(): string[]`.
 `createDefinitionSet()` оборачивает валидаторы; `validateReferences` проверяет:
 ability→statuses (`appliesStatusIds`); actor→abilities (`abilityIds`); pattern→abilities
-(`abilityId` + `abilityId` всех stages); pattern→patterns (`ai.followUp.patternId`);
+(`abilityId` + `abilityId` всех stages); pattern→patterns (все `ai.followUp.patternId`,
+включая рекурсивные `next`);
 pattern→actors (все `summon[].defId`); actor→abilities (`summonBehavior.abilityId`);
 actor→statuses (`summonBehavior.statusId`); status→statuses (`freezeStatusId`).
 
@@ -742,9 +753,12 @@ throw); `initialPhase = current = boss.phase`. `phaseTransitionMs` (по умо�
    фоновый слот (parallelThreats && backgroundAttack === null) → `tryStartAttack(..., 'parallel')`
    из пула `parallel: true`. `tryStartAttack`: `pattern = pickPattern(...)` (форс-хук слота →
    `defs.bossPatterns.tryGet`); main: `patternCursor += 1`, `lastPatternId = pattern.id`;
-   потреблённый chain-план снимается ДО `rememberCast(..., {background: true})` для фонового слота
-   (фон не трогает учёт цепочек main-ротации: lastPatternId/pull/frozen/castsTotal, но ставит свои
-   кулдауны и followUp-план); `res = pipeline.resolveEvent(world, bossAttackEvent({sourceId: bossId,
+   потреблённый chain-план снимается ДО `rememberCast` текущего шага; если у него есть
+   `next`, продолжение передаётся в `opts.chain` и армируется внутри `rememberCast` уже
+   после учёта текущего каста (свежие `armedAtCast`/TTL). Для фонового слота дополнительно
+   передаётся `{background: true}`: фон не трогает учёт цепочек main-ротации
+   (lastPatternId/pull/frozen/castsTotal), но ставит свои кулдауны и followUp-план;
+   `res = pipeline.resolveEvent(world, bossAttackEvent({sourceId: bossId,
    patternId, phase: current}))`; не accepted или `patternBeats(pattern).length === 0` → старт не
    состоялся; иначе в слот ставится `BossAttackState {stage:'telegraph', stageElapsedMs:0, origin:
    boss.pos, detonated:false, ticksDone:0, spawnedSafe:null, activeMsRolled:null,
@@ -816,22 +830,26 @@ hitElapsed(beat, elapsedInActive)`; живые player-акторы в зоне �
   + ЦЕПОЧКИ решений (followUp-планы). У босса поля `aiProfile: 'full'` (default).
 
 **Память.** `PendingFollowUp {patternId, fromPatternId, onlyIfPulled, onlyIfFrozen, expiresAtMs:
-number|null, armedAtCast: number (castsTotal в момент вооружения), sawFrozen: boolean}`.
+number|null, armedAtCast: number (castsTotal в момент вооружения), sawFrozen: boolean, next?: AiFollowUp}`.
 `AiMemory {recentPatternIds: string[], lastPatternId: string|null, lastCastAtMs: Record<id,ms>,
 castsSince: Record<id,number>, pulledLastCast, frozenSinceLastCast, castsTotal, pendingFollowUp}`;
 `createAiMemory()` — все пустые/false.
 Константы: `AI_RECENT_WINDOW = 4`, `AI_NOVELTY_PER_PICK = 0.12`, `AI_NOVELTY_CAP = 6`,
-`AI_HOOK_MIN_DIST = 5`, `AI_HOOK_MAX_DIST = 16`.
+`AI_HOOK_MIN_DIST = 4`, `AI_HOOK_MAX_DIST = 16`.
 
-**`rememberCast(mem, patternId, timeMs, followUp?)`** (мутирует): `lastPatternId = id`;
+**`rememberCast(mem, patternId, timeMs, followUp?, opts?: {background?, chain?})`** (мутирует):
 push в `recentPatternIds` (обрезать до окна 4 сдвигом); `lastCastAtMs[id] = timeMs`;
-для ВСЕХ ключей `castsSince` — `+1`, затем `castsSince[id] = 0`; `pulledLastCast = false`;
-`frozenSinceLastCast = false`; `castsTotal += 1`. Если передан `followUp` — вооружить план:
+для ВСЕХ ключей `castsSince` — `+1`, затем `castsSince[id] = 0`. Для обычного каста также
+`lastPatternId = id`, `pulledLastCast = false`, `frozenSinceLastCast = false`, `castsTotal += 1`;
+для background эти main-chain поля не меняются. Если передан `followUp` или `opts.chain` —
+вооружить план `armedFollowUp = opts.chain ?? followUp`:
 `{patternId: fu.patternId, fromPatternId: patternId, onlyIfPulled: fu.onlyIfPulled === true,
 onlyIfFrozen: fu.onlyIfFrozen === true, expiresAtMs: fu.ttlMs !== undefined ? timeMs + fu.ttlMs : null,
-armedAtCast: mem.castsTotal, sawFrozen: false}`. Если followUp НЕ передан — существующий
-`pendingFollowUp` НЕ трогается (решение о снятии — у владельца: `dropPendingFollowUp` при
-viaChain-шаге; просроченный/decision-scoped план просто больше не разрешается, см. resolveFollowUp).
+armedAtCast: mem.castsTotal, sawFrozen: false, next?: cloned fu.next}`. `opts.chain` — explicit
+continuation после consumption viaChain-шага и имеет приоритет над `followUp` паттерна.
+Если ни followUp, ни chain НЕ переданы — существующий `pendingFollowUp` НЕ трогается
+(решение о снятии — у владельца: `dropPendingFollowUp` при viaChain-шаге; просроченный/
+decision-scoped план просто больше не разрешается, см. resolveFollowUp).
 
 **`samplePlanFrozen(world, mem)`**: если план есть и `!sawFrozen`: по первому живому player-актору,
 `speedMultiplier(a) === 0` → `sawFrozen = true` (вызывается каждый тик владельца — ловит момент,
@@ -884,6 +902,12 @@ origin, pos, 0)`, `playerDisabled = speedMultiplier(actor) === 0`; нет игр
 `p.onlyIfPulled && !(sit.pulledLastCast && sit.lastPatternId === p.fromPatternId)` → null;
 `p.onlyIfFrozen && !(sit.playerDisabled || sit.frozenSinceLastCast || p.sawFrozen)` → null;
 иначе вернуть p.
+
+Для `A.ai.followUp = {patternId: 'B', next: {patternId: 'C'}}` A армирует только B;
+B получает pending `next: C`, но C не активен. Когда B выбран через `viaChain`, контроллер
+снимает B и вызывает `rememberCast` для B с `opts.chain = C`; только тогда C получает
+свой decision-scope/TTL. Так поддерживаются явные многошаговые тактические цепочки,
+но это ещё не open-ended tactical planner, group coordination или adaptive behavior.
 
 **`choosePattern(candidates, sit, {profile='full', lookup?}): AiDecision | null`**:
 - пусто → null;
@@ -1374,26 +1398,26 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (754 730 байта ≈ 737 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (755 552 байта ≈ 738 KB, один автономный файл).
 
 ---
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (277)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (280)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `abilities.test.ts` | 13 | activation, targeting/range/AoE, opt-in LOS, timed casts, cooldowns, cancellation and effects |
 | `assembly-render.test.ts` | 3 | data-only assembly rendering and name/HP plate regressions |
 | `assembly.test.ts` | 5 | assembly validation, cloning and primitive construction |
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
-| `definitions.test.ts` | 11 | валидаторы status/ability/actor/pattern; cross-refs; createActor; компоненты; фаза босса; world add/get/remove/spawn-id; сериализация world |
+| `definitions.test.ts` | 12 | валидаторы status/ability/actor/pattern; nested followUp.next shape/cross-refs; createActor; компоненты; фаза босса; world add/get/remove/spawn-id; сериализация world |
 | `combat.test.ts` | 30 | preview без мутаций; apply только по result; resolveEvent=preview+apply; attribution; noop; lethal clamp; иммунитет; pure bonus-vs-immune; mitigation hook; execution (валидный/escape/wrong phase/non-boss/no flag/недоступен в фазе/мёртвая цель/не автоматика); статусы (явность, element не накладывает, кап, неизвестный id); dotTick (collect→resolve, иммунитет, таймеры); spawn (чистый preview, индекс); bossAttack (гейт по фазе) |
 | `status.test.ts` | 13 | apply/remove; slow ×0.5, stun 0; перемножение модификаторов; vulnerability/weakness; модификаторы в dotTick/counterattack; pure игнорит модификаторы; DoT × стаки; истечение; сериализация; collect/commit разделение; perStack slow 0.85/0.70/0.55; stunAtStacks→freeze; валидация freeze-ссылок |
 | `simulation.test.ts` | 21 | fixed step детерминизм (побайтно); invalid dt; deserialize-продолжение; pause/advance-пауза; restart тем же сидом; cadence 1 шаг/кадр; 16 мс кадры; clamp спайков; движение/диагональ/скорость; no intent → vel 0; bounds clamp; расталкивание; resolveMove чистота; spatial hash; commandFromKeys; normalizeCommand; keyboard adapter; ввод через симуляцию; stepWithInputs; DoT через пайплайн в шагах |
 | `locomotion.test.ts` | 7 | validation/deep cloning; ground arrival/retarget; fly over static walls; input ownership and status speed; cast rooting; world and full-session JSON restore |
-| `boss.test.ts` | 27 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей); §6.6 окно смены фазы (неуязвимость/статусы/отложенный переход/leash); §6.7 параллельные угрозы (оба слота, урон, макс. 2, переход отложен любым слотом, leash чистит оба, неуязвимость фона); §6.8 aim-трекинг с локом (слежение/лок/поимка/валидация aimTrackLockMs); Q9 detonation/tickDamage LOS, open-line and opt-out regressions |
-| `ai.test.ts` | 16 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); pull-feasibility |
+| `boss.test.ts` | 28 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей); §6.6 окно смены фазы (неуязвимость/статусы/отложенный переход/leash); §6.7 параллельные угрозы (оба слота, урон, макс. 2, переход отложен любым слотом, leash чистит оба, неуязвимость фона); §6.8 aim-трекинг с локом (слежение/лок/поимка/валидация aimTrackLockMs); §6.9 explicit followUp.next A→B→C; Q9 detonation/tickDamage LOS, open-line and opt-out regressions |
+| `ai.test.ts` | 17 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); followUp.next consumption/fresh TTL; pull-feasibility |
 | `dodge.test.ts` | 8 | dodge direction, invulnerability, cooldown and perfect-dodge state |
 | `perception.test.ts` | 6 | shared sightings and LOS-aware perception |
 | `procedural-animation.test.ts` | 4 | presentation-only procedural view poses |
@@ -1512,6 +1536,13 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
 - **Частично / с явным объёмом:** stagger по Q8 отложен; Q9 реализован как opt-in LOS для ordinary
   boss damage (`detonate` и `tickDamage`, `bolt_hit`/`hook_hit`), а не как универсальный LOS для
   execution или всех damage sources.
+- **Deep AI core — отдельный будущий milestone:** открытое многократное тактическое планирование,
+  групповая координация и адаптивное поведение ещё НЕ реализованы. **Bounded AI v2 increment
+  уже реализован:** явные многошаговые цепочки через optional `followUp.next`; следующий шаг
+  армируется только после consumption текущего `viaChain`-шага. Это не group coordination/adaptive
+  behavior и не big-bang Deep AI core. Текущий AI v2 (`AiSituation`/`AiMemory`, профили
+  `basic`/`full`, скоринг и `followUp`) остаётся фундаментом для последовательных апгрейдов;
+  Q3/Q4 и последующий Q10 могут служить интеграционными проверками этих апгрейдов.
 - **Не реализовано:** Q3 композитные boss pattern zones, Q4 статусные правила-поля, Q10 elite
   content на том же controller и Q11 rogue-награда после боя.
 
@@ -1547,11 +1578,11 @@ Charge spikes/temp walls и phase-3 lava уже существуют как ко
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (277), `npm run build`, `npm run test:browser` (27).
+13. Прогнать `tsc --noEmit`, `npm test` (280), `npm run build`, `npm run test:browser` (27).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 277/277; smoke 27/27; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 280/280; smoke 27/27; hub имеет три видимых портала;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
 порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;
@@ -1564,4 +1595,4 @@ field/boss критерии выше остаются регрессионной
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (277 теста).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (280 теста).

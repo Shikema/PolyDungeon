@@ -411,6 +411,49 @@ test('ai: rememberCast resets the pull flag, counts casts, arms plans, and creat
   assert.equal((mem as AiMemory).pendingFollowUp, null);
 });
 
+test('ai: followUp.next arms only after the current chain step is consumed', () => {
+  const mem = createAiMemory();
+  const patterns = [pat('start', {}), pat('middle', {}), pat('end', {})];
+  rememberCast(mem, 'start', 1000, {
+    patternId: 'middle',
+    next: { patternId: 'end', onlyIfFrozen: true, ttlMs: 500 },
+  });
+  assert.equal(mem.pendingFollowUp?.patternId, 'middle');
+  assert.equal(mem.pendingFollowUp?.armedAtCast, 1);
+  assert.deepEqual(mem.pendingFollowUp?.next, {
+    patternId: 'end', onlyIfFrozen: true, ttlMs: 500,
+  });
+
+  const first = sit({
+    timeMs: 1100,
+    lastPatternId: 'start',
+    recentPatternIds: ['start'],
+    castsTotal: 1,
+    pendingFollowUp: mem.pendingFollowUp ? { ...mem.pendingFollowUp } : null,
+  });
+  assert.equal(choosePattern(patterns, first, { profile: 'full' })?.pattern.id, 'middle');
+
+  // The owner consumes `middle`, then arms its explicit continuation. The next
+  // step gets a fresh decision scope/TTL from this cast, not from `start`.
+  const continuation = mem.pendingFollowUp?.next;
+  dropPendingFollowUp(mem);
+  rememberCast(mem, 'middle', 2000, undefined, { chain: continuation });
+  assert.equal(mem.pendingFollowUp?.patternId, 'end');
+  assert.equal(mem.pendingFollowUp?.fromPatternId, 'middle');
+  assert.equal(mem.pendingFollowUp?.armedAtCast, 2);
+  assert.equal(mem.pendingFollowUp?.expiresAtMs, 2500);
+
+  const second = sit({
+    timeMs: 2100,
+    lastPatternId: 'middle',
+    recentPatternIds: ['start', 'middle'],
+    castsTotal: 2,
+    playerDisabled: true,
+    pendingFollowUp: mem.pendingFollowUp ? { ...mem.pendingFollowUp } : null,
+  });
+  assert.equal(choosePattern(patterns, second, { profile: 'full' })?.pattern.id, 'end');
+});
+
 test('ai: pull feasibility — a hook is not thrown at a wall or beyond its reach', () => {
   const hook = pat('hook', { weight: 1, intents: { hook: 2 } });
   hook.pull = { maxRange: 16, requireLineOfSight: true, pullMs: 400, stopDistance: 3 };
