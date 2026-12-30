@@ -1,6 +1,6 @@
 // game/content/arena-modifiers.ts
-// Arena fight modifiers (Q7): one random modifier is rolled when the boss fight
-// arms (see game/field.ts). Pure data — the session applies the selected
+// Arena fight modifiers (Q7): the modifier is selected when a FieldSession is
+// created (see game/field.ts), using a seeded RNG. Pure data — the session applies the selected
 // modifier to the damage pipeline (element multipliers), the simulation
 // (slippery floor inertia) and the boss controller (echo casts).
 
@@ -42,9 +42,8 @@ export const ARENA_MODIFIERS: ArenaModifierDef[] = [
 ];
 
 /**
- * Roll the modifier for a new fight: 25% none, otherwise one catalog entry.
- * Uses the session's own RNG (seeded from the world seed) so the deterministic
- * world RNG stream of the fight itself is never perturbed.
+ * Roll a modifier with the supplied seeded RNG: 25% none, otherwise one catalog entry.
+ * The caller owns the RNG and seed, so this roll does not perturb the world RNG stream.
  */
 export function rollArenaModifier(rng: RNG): ArenaModifierDef | null {
   const roll = rng.range(0, 1);

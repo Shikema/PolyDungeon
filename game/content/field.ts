@@ -412,7 +412,7 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     telegraphMs: 1600,
     activeMs: 150,
     recoveryMs: 1300,
-    // 12 x 3 lane starting at the boss, aimed at the player (offset = local +x).
+    // 16 x 3 lane starting at the boss, aimed at the player (offset = local +x).
     dangerArea: { shape: 'aabb', w: 16, h: 3, offset: { x: 8, y: 0 } },
     aimAtPlayer: true,
     abilityId: 'bolt_hit',
