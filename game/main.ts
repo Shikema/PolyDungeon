@@ -1,13 +1,11 @@
 // game/main.ts
-// Browser entry point. ONE main map — the 100×100 field with the test sites and the
-// boss court (trigger-gated fight). Plus a DEBUG MENU (⚙) for pause, simulation
-// speed, teleports and test actions. All rules live in engine/; the map exposes the
-// same ViewState to whichever renderer is active.
+// Browser entry point for the replacement multi-scene map. The simulation and scene
+// runtime are DOM-free; this module only wires input, rendering, HUD and debug tools.
 
 import { KeyboardInputAdapter } from '../engine/adapters/input-keyboard.js';
 import { createTouchControls } from '../engine/adapters/input-touch.js';
-import { createField, stepField, type FieldSession } from './field.js';
-import { fieldView } from './field-view.js';
+import { createWorldSession, goToWorldScene, stepWorldSession, type WorldSession } from './world.js';
+import { worldSessionView } from './world-view.js';
 import { createRenderer3D } from './render/renderer3d.js';
 import { createRenderer2D } from './render/renderer2d.js';
 import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
@@ -15,7 +13,6 @@ import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
 import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
-import { BOSS_COURT, FIELD_ZONES } from './content/field.js';
 
 // ---------------------------------------------------------------------------
 // Visible diagnostics — never fail silently.
@@ -51,8 +48,7 @@ function main(): void {
   const canvas = document.getElementById('game') as HTMLCanvasElement | null;
   if (!canvas) throw new Error('canvas #game not found');
 
-  // --- Session state ---
-  let field: FieldSession = createField();
+  let session: WorldSession = createWorldSession();
   let paused = false;
   let simSpeed = 1;
 
@@ -72,7 +68,6 @@ function main(): void {
   const kb = new KeyboardInputAdapter({ actorId: 'player' });
   const touch = createTouchControls({ actorId: 'player' });
 
-  /** Keyboard AND stick both work at once (a touch laptop / phone with a keyboard). */
   function currentCommand(): InputCommand {
     const k = kb.currentCommand();
     if (!touch.enabled) return k;
@@ -90,8 +85,8 @@ function main(): void {
   const hint = document.getElementById('hint');
   if (hint) {
     hint.textContent = touch.enabled
-      ? 'Drag on the left — move (WASD works too). Attack is automatic. ⚙ debug menu.'
-      : 'WASD / arrows — move. Attack is automatic. R — restart. F3/` — debug menu.';
+      ? 'Drag on the left — move (WASD works too). Attack is automatic. Blue portals change scenes. ⚙ debug menu.'
+      : 'WASD / arrows — move. Attack is automatic. Blue portals change scenes. R — restart. F3/` — debug menu.';
   }
 
   const hudRoot = document.querySelector('.hud');
@@ -101,37 +96,37 @@ function main(): void {
 
   function applyView(view: ViewState): void {
     if (hudRoot) {
-      const sig = view.hud.title + '|' + view.hud.lines.map((l) => l.join('=')).join('|');
-      if (sig !== lastHud) {
-        lastHud = sig;
+      const signature = view.hud.title + '|' + view.hud.lines.map((line) => line.join('=')).join('|');
+      if (signature !== lastHud) {
+        lastHud = signature;
         hudRoot.innerHTML =
           `<div style="font-weight:800;color:#fbbf24">${view.hud.title}</div>` +
-          view.hud.lines.map(([k, v]) => `<div>${k}: <b>${v}</b></div>`).join('');
+          view.hud.lines.map(([key, value]) => `<div>${key}: <b>${value}</b></div>`).join('');
       }
     }
     if (hudMsg) hudMsg.textContent = view.hud.msg;
 
     if (overlay) {
-      if (field.flags.won) overlay.textContent = 'VICTORY — boss defeated. Tap here / R to restart.';
-      else if (field.flags.playerDead) overlay.textContent = 'YOU DIED — tap here / R to restart.';
+      if (session.flags.playerDead) overlay.textContent = 'YOU DIED — tap here / R to restart.';
+      else if (session.flags.won) overlay.textContent = 'AREA CLEAR — tap here / R to restart.';
       else overlay.textContent = '';
       overlay.style.display = overlay.textContent ? 'block' : 'none';
     }
   }
 
   function restart(): void {
-    field = createField();
+    session = createWorldSession();
     lastHud = '';
     paused = false;
   }
 
   function currentView(): ViewState {
-    return fieldView(field);
+    return worldSessionView(session);
   }
 
   function stepOnce(cmd: InputCommand): void {
-    if (paused) return;
-    if (!field.flags.playerDead && !field.flags.won) stepField(field, [cmd]);
+    if (paused || session.flags.playerDead || session.flags.won) return;
+    stepWorldSession(session, [cmd]);
   }
 
   // ---------------------------------------------------------------------------
@@ -139,16 +134,15 @@ function main(): void {
   // ---------------------------------------------------------------------------
 
   const teleports: TeleportTarget[] = [
-    { label: 'Main square', x: 0, y: 8 },
-    { label: 'Chill field', x: -30, y: 28 },
-    { label: 'Burn field', x: -30, y: -28 },
-    { label: 'Dummies', x: 0, y: -27 },
-    { label: 'Boss door', x: BOSS_COURT.center.x - BOSS_COURT.w / 2 - 1.5, y: BOSS_COURT.center.y },
-    { label: 'Boss court', x: BOSS_COURT.center.x - 8, y: BOSS_COURT.center.y },
-    { label: 'Court corner', x: BOSS_COURT.center.x + 9.5, y: BOSS_COURT.center.y + 5 },
-    { label: 'Ideas A', x: 28, y: 28 },
-    { label: 'Ideas B', x: -28, y: -6 },
-    { label: 'Far corner', x: 44, y: 44 },
+    { label: 'Hub spawn', x: 0, y: 8, sceneId: 'hub' },
+    { label: 'Hub training portal', x: -10, y: 0, sceneId: 'hub' },
+    { label: 'Hub trial portal', x: 10, y: 0, sceneId: 'hub' },
+    { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
+    { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
+    { label: 'Dummy range', x: 0, y: 9, sceneId: 'training' },
+    { label: 'Trial danger', x: 10, y: 0, sceneId: 'trial' },
+    { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },
+    { label: 'Far corner', x: 18, y: 12, sceneId: 'hub' },
   ];
 
   const debug = createDebugMenu({
@@ -158,25 +152,32 @@ function main(): void {
       paused = p;
     },
     getSpeed: () => simSpeed,
-    setSpeed: (s) => {
-      simSpeed = s;
+    setSpeed: (speed) => {
+      simSpeed = speed;
     },
-    teleportTo: (x, y) => {
-      field.player.pos = { x, y };
+    teleportTo: (x, y, sceneId) => {
+      if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
+      session.player.pos = { x, y };
+      session.player.vel = { x: 0, y: 0 };
+      // A debug teleport onto a portal is an explicit request to use it. Normal
+      // portal transitions still use the runtime's no-bounce guard.
+      session.runtime.state.portalConsumed = false;
     },
     getTeleports: () => teleports,
     applyTestStatus: (statusId) => {
-      field.pipe.resolveEvent(field.world, statusApplyEvent({ sourceId: 'debug', targetId: 'player', statusId }));
+      session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId: 'debug', targetId: 'player', statusId }));
     },
     applyTestDamage: (amount) => {
-      field.pipe.resolveEvent(field.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount }));
+      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount }));
     },
     killPlayer: () => {
-      field.pipe.resolveEvent(field.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount: 99999 }));
+      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount: 99999 }));
     },
     killTargets: () => {
-      for (const t of field.targets) {
-        if (t.alive) field.pipe.resolveEvent(field.world, damageEvent({ sourceId: 'debug', targetId: t.id, damageType: 'physical', amount: 99999 }));
+      for (const target of session.targets) {
+        if (target.alive) {
+          session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: target.id, damageType: 'physical', amount: 99999 }));
+        }
       }
     },
     getView: () => currentView(),
@@ -193,12 +194,11 @@ function main(): void {
     acc += Math.min(100, now - last) * simSpeed;
     last = now;
 
-    // Cap catch-up work per frame even at high debug speeds.
     let steps = 0;
     const maxSteps = 30 * Math.max(1, simSpeed);
     while (acc >= FIXED_STEP_MS && steps < maxSteps) {
       acc -= FIXED_STEP_MS;
-      steps++;
+      steps += 1;
       stepOnce(currentCommand());
     }
     if (steps > 0 && acc > FIXED_STEP_MS) acc %= FIXED_STEP_MS;
@@ -215,45 +215,45 @@ function main(): void {
     requestAnimationFrame(frame);
   }
 
-  window.addEventListener('keydown', (e) => {
-    if (e.key === '`' || e.key === 'F3') {
-      e.preventDefault();
+  window.addEventListener('keydown', (event) => {
+    if (event.key === '`' || event.key === 'F3') {
+      event.preventDefault();
       toggleDebug();
       return;
     }
-    if (e.key === 'p' || e.key === 'P') {
+    if (event.key === 'p' || event.key === 'P') {
       paused = !paused;
       return;
     }
-    kb.onKeyDown(e.key);
-    if (e.key === 'r' || e.key === 'R') restart();
+    kb.onKeyDown(event.key);
+    if (event.key === 'r' || event.key === 'R') restart();
   });
-  window.addEventListener('keyup', (e) => kb.onKeyUp(e.key));
+  window.addEventListener('keyup', (event) => kb.onKeyUp(event.key));
   window.addEventListener('resize', () => renderer.resize());
 
   const overlayEl = document.getElementById('overlay');
   if (overlayEl) {
     overlayEl.style.pointerEvents = 'auto';
-    overlayEl.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
+    overlayEl.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
       restart();
     });
   }
   touch.onTap(() => {
-    if (field.flags.playerDead || field.flags.won) restart();
+    if (session.flags.playerDead || session.flags.won) restart();
   });
 
-  // Debug handle (console + automated visual checks): the live session is exposed
-  // read/write so tests can force patterns, teleport, or tweak boss hp.
-  (window as unknown as { __pd?: { get field(): FieldSession; restart(): void } }).__pd = {
-    get field(): FieldSession {
-      return field;
+  // Console and browser-test handle. `session` exposes the active scene and world;
+  // `goToScene` is useful for deterministic visual probes.
+  (window as unknown as {
+    __pd?: { get session(): WorldSession; restart(): void; goToScene(sceneId: string): void };
+  }).__pd = {
+    get session(): WorldSession {
+      return session;
     },
     restart,
+    goToScene: (sceneId: string) => goToWorldScene(session, sceneId),
   };
-
-  // Silence unused warnings for data used only by tests/debug.
-  void FIELD_ZONES;
 
   renderer.resize();
   requestAnimationFrame(frame);

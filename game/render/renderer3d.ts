@@ -17,10 +17,12 @@ const COLOR_SAFE = 0x22c55e;
 const COLOR_SLOW = 0x38bdf8;
 const COLOR_BURN = 0xf97316;
 const COLOR_IDEAS = 0x64748b;
+const COLOR_PORTAL = 0xa78bfa;
 
 /** Draw priority: static fields < danger footprint < danger fill < safe zones. */
 function zoneOrder(kind: string, outline: boolean | undefined): number {
   if (kind === 'link') return 40;
+  if (kind === 'portal') return 35;
   if (kind === 'safe') return 30;
   if (kind === 'danger') return outline === false ? 20 : 10;
   return 0;
@@ -40,6 +42,8 @@ function zoneColor(kind: string): number {
       return COLOR_IDEAS;
     case 'link':
       return 0x93c5fd;
+    case 'portal':
+      return COLOR_PORTAL;
     default:
       return 0x64748b;
   }

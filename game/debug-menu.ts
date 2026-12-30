@@ -10,6 +10,8 @@ export interface TeleportTarget {
   label: string;
   x: number;
   y: number;
+  /** Optional scene id for multi-scene maps. */
+  sceneId?: string;
 }
 
 export interface DebugMenuOptions {
@@ -18,8 +20,8 @@ export interface DebugMenuOptions {
   setPaused: (p: boolean) => void;
   getSpeed: () => number;
   setSpeed: (s: number) => void;
-  /** Teleport the player to a world point. */
-  teleportTo: (x: number, y: number) => void;
+  /** Teleport the player to a world point, optionally changing scene first. */
+  teleportTo: (x: number, y: number, sceneId?: string) => void;
   /** Named teleport targets (map-specific, provided by the entry point). */
   getTeleports: () => TeleportTarget[];
   /** Apply test actions through the combat pipeline (status/damage). */
@@ -110,7 +112,7 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   // ---- Teleport ----
   const tpSec = section('Teleport (player)');
   for (const t of opts.getTeleports()) {
-    btn(tpSec, t.label, () => opts.teleportTo(t.x, t.y));
+    btn(tpSec, t.label, () => opts.teleportTo(t.x, t.y, t.sceneId));
   }
 
   // ---- Tests ----
