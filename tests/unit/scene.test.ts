@@ -251,6 +251,18 @@ test('world: status zones use the combat pipeline and clear opposing statuses', 
   assert.equal(has('chilled'), true);
 });
 
+test('world: the removed manual frozen pad cannot stun the player', () => {
+  const session = createWorldSession();
+  goToWorldScene(session, 'manual');
+  session.player.pos = { x: 12, y: 14 };
+  run(session, 5);
+  assert.equal(
+    (session.player.components.statuses ?? []).some((status) => status.statusId === 'frozen' && status.remainingMs > 0),
+    false,
+    'the former environmental stun source is inert',
+  );
+});
+
 test('world: safe core suppresses danger damage, danger zone still hurts', () => {
   const session = createWorldSession();
   goToWorldScene(session, 'trial');
@@ -334,4 +346,28 @@ test('world: legacy boss arena arms, telegraphs and leashes through the scene lo
   assert.equal(field.fight.armed, false, 'leaving the court disengages the fight');
   assert.equal(field.ctl.attack, null);
   assert.equal(field.boss.hp, field.boss.maxHp, 'leash restores the original boss');
+});
+
+test('world: hundreds of dead enemies stay in state but do not accumulate in the rendered view', () => {
+  const session = createWorldSession(undefined, { chunks: false });
+  goToWorldScene(session, 'training');
+  const instance = session.scenes.get('training')!;
+  const template = instance.targets[0];
+  for (let i = 0; i < 300; i++) {
+    const dead = {
+      ...template,
+      id: `dead_enemy_${i}`,
+      alive: false,
+      hp: 0,
+      pos: { ...template.pos },
+    };
+    instance.world.actors.set(dead.id, dead);
+    instance.targets.push(dead);
+  }
+
+  const view = worldSessionView(session);
+  assert.equal(instance.targets.length >= 300, true, 'simulation history is retained');
+  assert.equal(instance.world.actors.has('dead_enemy_299'), true, 'dead state is not destructively deleted');
+  assert.equal(view.actors.some((actor) => actor.id.startsWith('dead_enemy_')), false, 'no gray corpse miniatures');
+  assert.ok(view.actors.every((actor) => actor.alive || actor.kind === 'player'));
 });

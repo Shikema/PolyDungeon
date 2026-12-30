@@ -11,8 +11,7 @@
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
-import { formatHp, layoutScreenPlates } from '../actor-label.js';
-import type { ScreenRect } from '../actor-label.js';
+import { formatHp } from '../actor-label.js';
 import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from '../view-state.js';
 
@@ -356,10 +355,15 @@ function createActorStatusSprite(): ActorStatusSprite {
 }
 
 function actorStatusTop(actor: ViewActor): number {
+  // Match the actor mesh's vertical pulse scaling so the plate remains above the
+  // animated assembly rather than intersecting its top during a cast.
+  const pulse = actor.alive ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
+  const verticalScale = actor.alive ? 1 + pulse * 0.18 : 0.12;
   if (actor.parts && actor.parts.length > 0) {
-    return Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2));
+    return Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2)) * verticalScale;
   }
-  return actor.kind === 'boss' ? 1.6 : actor.kind === 'elite' ? 1.2 : actor.kind === 'player' ? 0.8 : 0.7;
+  const baseHeight = actor.kind === 'boss' ? 1.6 : actor.kind === 'elite' ? 1.2 : actor.kind === 'player' ? 0.8 : 0.7;
+  return baseHeight * verticalScale;
 }
 
 function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): void {
@@ -596,84 +600,15 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
 
     if (actors.length > 0) {
       camera.updateMatrixWorld();
-      const viewport = { width: window.innerWidth, height: window.innerHeight };
-      const project = (world: THREE.Vector3): { x: number; y: number; z: number } => {
-        const projected = world.clone().project(camera);
-        return {
-          x: (projected.x + 1) * viewport.width / 2,
-          y: (1 - projected.y) * viewport.height / 2,
-          z: projected.z,
-        };
-      };
+      const viewportHeight = Math.max(1, window.innerHeight);
       const pixelsPerWorld = (world: THREE.Vector3): number => {
         const depth = Math.max(0.1, -world.clone().applyMatrix4(camera.matrixWorldInverse).z);
-        return (viewport.height / 2) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth);
+        return (viewportHeight / 2) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth);
       };
-
-      // Existing map labels are obstacles too. Project their billboard bounds so
-      // status plates do not cover scene instructions in either viewport shape.
-      const labelObstacles: ScreenRect[] = [];
-      for (const child of labelGroup.children) {
-        const sprite = child as THREE.Sprite;
-        const point = project(sprite.position);
-        const ppu = pixelsPerWorld(sprite.position);
-        const width = sprite.scale.x * ppu;
-        const height = sprite.scale.y * ppu;
-        labelObstacles.push({
-          x: point.x - width / 2 - 3,
-          y: point.y - height / 2 - 3,
-          w: width + 6,
-          h: height + 6,
-        });
-      }
-
-      const actorObstacles: ScreenRect[] = [];
-      const compact = viewport.width < 600;
+      const compact = window.innerWidth < 600;
       const plateHeight = compact ? 36 : 44;
-      const anchors = actors.map((actor) => {
-        const ground = new THREE.Vector3(actor.x, 0, actor.y);
-        const top = new THREE.Vector3(actor.x, actorStatusTop(actor), actor.y);
-        const groundScreen = project(ground);
-        const topScreen = project(top);
-        const ppu = pixelsPerWorld(ground);
-        const actorWidth = Math.max(12, actor.half * 2 * ppu);
-        const actorTop = Math.min(groundScreen.y, topScreen.y) - actorWidth / 2;
-        const actorBottom = Math.max(groundScreen.y, topScreen.y) + actorWidth / 2;
-        actorObstacles.push({
-          x: groundScreen.x - actorWidth / 2 - 2,
-          y: actorTop - 2,
-          w: actorWidth + 4,
-          h: actorBottom - actorTop + 4,
-          weight: 2,
-        });
-        return {
-          id: actor.id,
-          x: groundScreen.x,
-          y: groundScreen.y,
-          radius: Math.max(12, Math.abs(groundScreen.y - topScreen.y) + actorWidth / 2 + 4),
-          width: plateHeight * (256 / 96),
-          height: plateHeight,
-        };
-      });
-      const frame = view.focusRect ?? { x: 0, y: 0, w: view.arena.w, h: view.arena.h };
-      const corners = [
-        project(new THREE.Vector3(frame.x - frame.w / 2, 0, frame.y - frame.h / 2)),
-        project(new THREE.Vector3(frame.x + frame.w / 2, 0, frame.y - frame.h / 2)),
-        project(new THREE.Vector3(frame.x - frame.w / 2, 0, frame.y + frame.h / 2)),
-        project(new THREE.Vector3(frame.x + frame.w / 2, 0, frame.y + frame.h / 2)),
-      ];
-      const bounds = {
-        x: Math.min(...corners.map((corner) => corner.x)),
-        y: Math.min(...corners.map((corner) => corner.y)),
-        w: Math.max(...corners.map((corner) => corner.x)) - Math.min(...corners.map((corner) => corner.x)),
-        h: Math.max(...corners.map((corner) => corner.y)) - Math.min(...corners.map((corner) => corner.y)),
-      };
-      const placements = layoutScreenPlates(
-        anchors,
-        [...labelObstacles, ...actorObstacles],
-        viewport,
-        bounds,
-      );
+      const plateWidth = plateHeight * (256 / 96);
+      const gap = 8;
 
       for (const actor of actors) {
         let status = actorStatuses.get(actor.id);
@@ -688,23 +623,17 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
           status.texture.needsUpdate = true;
           status.signature = signature;
         }
-        const rect = placements.get(actor.id);
-        if (!rect) continue;
 
-        // Unproject the desired screen center at the actor's depth. Sprite scale is
-        // then converted back to world units, keeping text readable at any zoom.
-        const reference = new THREE.Vector3(actor.x, actorStatusTop(actor), actor.y);
-        const referenceNdc = reference.clone().project(camera);
-        const centerX = rect.x + rect.w / 2;
-        const centerY = rect.y + rect.h / 2;
-        const world = new THREE.Vector3(
-          centerX / viewport.width * 2 - 1,
-          1 - centerY / viewport.height * 2,
-          referenceNdc.z,
-        ).unproject(camera);
-        status.sprite.position.copy(world);
-        const ppu = pixelsPerWorld(world);
-        status.sprite.scale.set(rect.w / ppu, rect.h / ppu, 1);
+        // Keep the sprite in world space, directly above this actor's model. Screen
+        // collision/fallback placement is deliberately not used: a crowded scene
+        // cannot detach the text from its actor or move it to another screen row.
+        const modelTop = new THREE.Vector3(actor.x, actorStatusTop(actor), actor.y);
+        const ppu = Math.max(1, pixelsPerWorld(modelTop));
+        const height = plateHeight / ppu;
+        const width = plateWidth / ppu;
+        const gapWorld = gap / ppu;
+        status.sprite.position.set(actor.x, modelTop.y + gapWorld + height / 2, actor.y);
+        status.sprite.scale.set(width, height, 1);
         status.sprite.visible = true;
       }
     }
@@ -867,6 +796,9 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     const partIndices: Record<EnemyPartShape, number> = { box: 0, sphere: 0, cylinder: 0, cone: 0 };
     let i = 0;
     for (const a of view.actors) {
+      // Dead enemies are simulation history, not permanent map clutter. Keep a dead
+      // player visible behind the death overlay, but do not draw gray enemy corpses.
+      if (!a.alive && a.kind !== 'player') continue;
       const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
       const verticalScale = a.alive ? 1 + pulse * 0.18 : 0.12;

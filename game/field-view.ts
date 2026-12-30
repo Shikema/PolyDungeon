@@ -159,9 +159,13 @@ export function fieldView(s: FieldSession): ViewState {
     ...(actorStatusMetadata(s.boss) ?? {}),
   });
 
+  // Keep dead actors in the simulation for scene state and save data, but do not
+  // turn every corpse into a permanent gray miniature in the rendered view.
+  const renderActors = actors.filter((actor) => actor.alive || actor.kind === 'player');
+
   // Ability casts are presentation data, not a renderer dependency. The optional
   // animationId is folded into the actor state and can later drive a real rig.
-  for (const viewActor of actors) {
+  for (const viewActor of renderActors) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
     const parts = assemblyViewParts(actor, s.defs, t);
@@ -342,7 +346,7 @@ export function fieldView(s: FieldSession): ViewState {
     focus: { x: s.player.pos.x, y: s.player.pos.y },
     focusRect,
     timeMs: t,
-    actors,
+    actors: renderActors,
     zones,
     walls,
     hud: {
