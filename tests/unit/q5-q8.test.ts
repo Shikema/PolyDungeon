@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createField, stepField, type FieldSession } from '../../game/field.js';
+import { fieldView } from '../../game/field-view.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { dist } from '../../engine/core/math.js';
 import { damageEvent } from '../../engine/core/events.js';
@@ -115,6 +116,11 @@ test('q5: entering phase_3 lays a lava ring that burns the outer court', () => {
   runFor(s, 7000); // through the deferred transition into phase_3
   assert.equal(s.ctl.current, 'phase_3');
   assert.equal(s.fight.lavaLaid, true);
+  const tint = fieldView(s).zones.find(
+    (zone) => zone.color === 'status-burn' && zone.shape.shape === 'aabb' && zone.shape.w === BOSS_COURT.w && zone.shape.h === BOSS_COURT.h,
+  );
+  assert.ok(tint, 'phase-3 court tint is exposed to the renderer');
+  assert.deepEqual(tint.offset, BOSS_COURT.center, 'court tint uses a center offset, not a top-left offset');
   const lava = summonsOf(s, 'lava_pool');
   assert.ok(lava.length >= 20, `lava ring laid (${lava.length} pools)`);
   // Stand in a pool: it pulses damage on a period while the fight stays armed.

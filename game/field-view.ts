@@ -251,10 +251,11 @@ export function fieldView(s: FieldSession): ViewState {
   // Walls (static obstacles of the court).
   const walls: ViewWall[] = (s.world.obstacles ?? []).map((o) => ({ minX: o.minX, minY: o.minY, maxX: o.maxX, maxY: o.maxY }));
   // Shrunken phase-3 arena (Q5): fiery floor tint outside the safe rectangle.
+  // ViewZone.offset is the world-space center, not the rectangle's top-left corner.
   if (s.ctl.current === 'phase_3' && s.fight.lavaLaid) {
     zones.push({
       shape: { shape: 'aabb', w: BOSS_COURT.w, h: BOSS_COURT.h },
-      offset: { x: BOSS_COURT.center.x - BOSS_COURT.w / 2, y: BOSS_COURT.center.y - BOSS_COURT.h / 2 },
+      offset: { ...BOSS_COURT.center },
       color: 'status-burn',
       radius: 0,
       opacity: 0.18,
