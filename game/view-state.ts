@@ -30,6 +30,13 @@ export interface ViewActor {
   alive: boolean;
   /** Attack animation nudge 0..1 (optional scale bump). */
   pulse?: number;
+  /** Data-only ability cast cue for future skeleton/animation adapters. */
+  cast?: {
+    abilityId: string;
+    animationId?: string;
+    progress: number;
+    remainingMs: number;
+  };
 }
 
 /** A blocking wall from the world's obstacle list (drawn as a dark block). */

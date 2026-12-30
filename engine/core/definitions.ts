@@ -123,15 +123,31 @@ export function validateStatusDef(def: unknown): string[] {
 // Ability definitions
 // ---------------------------------------------------------------------------
 
+/** How the ability runtime chooses its primary target. */
+export type AbilityTargetMode = 'self' | 'nearestEnemy' | 'nearest' | 'point';
+
 export interface AbilityDef {
   id: string;
   damageType: DamageType;
   element?: Element;
   baseAmount: number;
   cooldownMs?: number;
+  /** Cast duration before the effect resolves. Zero resolves on the activation step. */
+  castTimeMs?: number;
+  /** Maximum caster-to-primary-target distance. Absent means unlimited range. */
+  range?: number;
+  /** Optional radius around the primary target/point; zero means a single target. */
+  areaRadius?: number;
+  /** Target selection rule. Defaults to nearestEnemy for backwards compatibility. */
+  targeting?: AbilityTargetMode;
+  /** Optional line-of-sight check against world obstacles. Default: false. */
+  requireLineOfSight?: boolean;
+  /** Renderer/animation identifier; gameplay never depends on a mesh or animation. */
+  animationId?: string;
   /**
    * Execution is EXPLICIT and separate from ordinary damage — it is never an automatic
-   * property of a damage type or of a hit. Absent = false.
+   * property of a damage type or of a hit. Absent = false. Generic ability activation
+   * rejects execution abilities: they require an explicit ExecuteEvent context.
    */
   isExecution?: boolean;
   /**
@@ -140,6 +156,8 @@ export interface AbilityDef {
    */
   appliesStatusIds?: string[];
 }
+
+const ABILITY_TARGET_MODES: readonly AbilityTargetMode[] = ['self', 'nearestEnemy', 'nearest', 'point'];
 
 export function validateAbilityDef(def: unknown): string[] {
   const errs: string[] = [];
@@ -155,8 +173,29 @@ export function validateAbilityDef(def: unknown): string[] {
   if (typeof d.baseAmount !== 'number' || !Number.isFinite(d.baseAmount) || d.baseAmount < 0) {
     errs.push('baseAmount must be a finite number >= 0');
   }
-  if (d.cooldownMs !== undefined && (typeof d.cooldownMs !== 'number' || !(d.cooldownMs >= 0))) {
+  if (d.cooldownMs !== undefined && (typeof d.cooldownMs !== 'number' || !Number.isFinite(d.cooldownMs) || d.cooldownMs < 0)) {
     errs.push('cooldownMs must be >= 0 when present');
+  }
+  if (d.castTimeMs !== undefined && (typeof d.castTimeMs !== 'number' || !Number.isFinite(d.castTimeMs) || d.castTimeMs < 0)) {
+    errs.push('castTimeMs must be a finite number >= 0 when present');
+  }
+  if (d.range !== undefined && (typeof d.range !== 'number' || !Number.isFinite(d.range) || d.range < 0)) {
+    errs.push('range must be a finite number >= 0 when present');
+  }
+  if (d.areaRadius !== undefined && (typeof d.areaRadius !== 'number' || !Number.isFinite(d.areaRadius) || d.areaRadius < 0)) {
+    errs.push('areaRadius must be a finite number >= 0 when present');
+  }
+  if (d.targeting !== undefined && (typeof d.targeting !== 'string' || !ABILITY_TARGET_MODES.includes(d.targeting as AbilityTargetMode))) {
+    errs.push(`targeting must be one of ${ABILITY_TARGET_MODES.join(', ')}`);
+  }
+  if (d.requireLineOfSight !== undefined && typeof d.requireLineOfSight !== 'boolean') {
+    errs.push('requireLineOfSight must be boolean when present');
+  }
+  if (d.animationId !== undefined && (typeof d.animationId !== 'string' || d.animationId.length === 0)) {
+    errs.push('animationId must be a non-empty string when present');
+  }
+  if (d.targeting === 'point' && (!(typeof d.areaRadius === 'number') || !(d.areaRadius > 0))) {
+    errs.push('point targeting requires areaRadius > 0');
   }
   if (d.isExecution !== undefined && typeof d.isExecution !== 'boolean') {
     errs.push('isExecution must be boolean when present');

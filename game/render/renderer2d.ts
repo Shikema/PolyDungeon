@@ -266,7 +266,8 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     // Actors — colored squares (placeholder models)
     for (const a of view.actors) {
       const col = `#${a.alive ? a.color.toString(16).padStart(6, '0') : '475569'}`;
-      const s = a.half * 2 * scale * (a.alive ? 1 : 0.5);
+      const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
+      const s = a.half * 2 * scale * (a.alive ? 1 + pulse * 0.18 : 0.5);
       ctx!.fillStyle = col;
       ctx!.globalAlpha = a.alive ? 1 : 0.3;
       ctx!.fillRect(wx(a.x) - s / 2, wy(a.y) - s / 2, s, s);

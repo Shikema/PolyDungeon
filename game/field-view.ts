@@ -4,6 +4,7 @@
 // is resolved here into world-space zones.
 
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
+import { abilityCastView } from '../engine/sim/abilities.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -134,6 +135,17 @@ export function fieldView(s: FieldSession): ViewState {
     color: bossColor,
     alive: s.boss.alive,
   });
+
+  // Ability casts are presentation data, not a renderer dependency. The optional
+  // animationId is folded into the actor state and can later drive a real rig.
+  for (const viewActor of actors) {
+    const actor = s.world.actors.get(viewActor.id);
+    if (!actor) continue;
+    const cast = abilityCastView(actor, t);
+    if (!cast) continue;
+    viewActor.cast = cast;
+    viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
+  }
 
   const zones: ViewZone[] = [];
 

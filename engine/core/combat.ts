@@ -547,6 +547,7 @@ export function createCombatPipeline(deps: CombatPipelineDeps): CombatPipeline {
     preview: (event, world) => preview(event, world, deps),
     apply: (result, world) => apply(result, world),
     resolveEvent: (world, event) => resolveEvent(world, event, deps),
+    definitions: deps.definitions,
   };
 }
 

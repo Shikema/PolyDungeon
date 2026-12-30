@@ -16,6 +16,7 @@ export const WORLD_PLAYER: ActorDef = {
   maxHp: 100,
   radius: 0.5,
   speed: 6,
+  abilityIds: ['slash'],
 };
 
 export const WORLD_DUMMY: ActorDef = {
@@ -57,12 +58,20 @@ export const WORLD_STATUSES: StatusDef[] = [
   },
 ];
 
-export const WORLD_ABILITIES: AbilityDef[] = [
-  { id: 'slash', damageType: 'physical', baseAmount: 25, cooldownMs: 350 },
-];
-
 export const WORLD_PLAYER_ATTACK_RANGE = 1.7;
 export const WORLD_SLASH_COOLDOWN_MS = 350;
+
+export const WORLD_ABILITIES: AbilityDef[] = [
+  {
+    id: 'slash',
+    damageType: 'physical',
+    baseAmount: 25,
+    cooldownMs: WORLD_SLASH_COOLDOWN_MS,
+    range: WORLD_PLAYER_ATTACK_RANGE,
+    targeting: 'nearestEnemy',
+    animationId: 'slash',
+  },
+];
 
 const hub: SceneDef = {
   id: 'hub',

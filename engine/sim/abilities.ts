@@ -1,0 +1,383 @@
+// engine/sim/abilities.ts
+// Data-driven ability activation and lifecycle. This module owns gameplay state only;
+// it does not know about DOM, meshes, skeletons or renderer animation assets.
+//
+// AbilityDef remains data. An actor owns an optional `abilities` component containing
+// absolute-time cooldowns and at most one active cast. Consequently cooldown/cast
+// state is included by the existing world/actor JSON serialization automatically.
+//
+// Effects deliberately use the existing combat events. In particular, execution is
+// NOT emulated as ordinary damage: generic activation rejects `isExecution` abilities
+// because ExecuteEvent requires its explicit boss/pattern/phase/danger-zone context.
+
+import type { Actor, AbilityCastState, AbilityComponent } from './actor.js';
+import { isAlive } from './actor.js';
+import type { AbilityDef, DefinitionSet } from '../core/definitions.js';
+import type { CombatPipeline } from '../core/combat-contracts.js';
+import type { CombatResult } from '../core/results.js';
+import { damageEvent, statusApplyEvent } from '../core/events.js';
+import { clamp, dist, type Vec2 } from '../core/math.js';
+import { isStunned } from '../core/status.js';
+import { segmentBlocked } from './collision.js';
+import type { AbilityAction, AbilityActionInput } from './input.js';
+import type { Simulation } from './simulation.js';
+import type { World } from './world.js';
+
+export interface AbilityActivationResult {
+  actorId: string;
+  abilityId: string;
+  accepted: boolean;
+  reason?: string;
+  /** Present for a timed cast; immediate casts have no persistent cast state. */
+  cast?: AbilityCastState;
+  /** Combat results produced by an immediate cast (empty for a timed cast start). */
+  results: CombatResult[];
+}
+
+export interface AbilityResolution {
+  actorId: string;
+  abilityId: string;
+  results: CombatResult[];
+}
+
+export interface AbilityCastView {
+  abilityId: string;
+  animationId?: string;
+  /** 0 at cast start, 1 at completion. */
+  progress: number;
+  remainingMs: number;
+}
+
+function cloneCast(cast: AbilityCastState): AbilityCastState {
+  return {
+    abilityId: cast.abilityId,
+    startedAtMs: cast.startedAtMs,
+    completesAtMs: cast.completesAtMs,
+    ...(cast.animationId !== undefined ? { animationId: cast.animationId } : {}),
+    ...(cast.targetId !== undefined ? { targetId: cast.targetId } : {}),
+    ...(cast.targetPos !== undefined ? { targetPos: { ...cast.targetPos } } : {}),
+  };
+}
+
+function normalizeAction(input: AbilityActionInput): AbilityAction {
+  if (typeof input === 'string') return { abilityId: input };
+  return {
+    abilityId: input.abilityId,
+    ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
+    ...(input.targetPos !== undefined ? { targetPos: { ...input.targetPos } } : {}),
+  };
+}
+
+function abilityComponent(actor: Actor, create = false): AbilityComponent | undefined {
+  if (!actor.components.abilities && create) actor.components.abilities = { cooldowns: {} };
+  return actor.components.abilities;
+}
+
+/** Remaining cooldown in ms; zero means ready. */
+export function abilityCooldownRemaining(actor: Actor, abilityId: string, nowMs: number): number {
+  const readyAt = actor.components.abilities?.cooldowns?.[abilityId];
+  return readyAt === undefined ? 0 : Math.max(0, readyAt - nowMs);
+}
+
+/** True while an actor has a live, timed cast. */
+export function isAbilityCasting(actor: Actor): boolean {
+  return isAlive(actor) && actor.components.abilities?.cast !== undefined;
+}
+
+/** Cancel an in-progress cast without changing its already-started cooldown. */
+export function cancelAbilityCast(actor: Actor): boolean {
+  const component = abilityComponent(actor);
+  if (!component?.cast) return false;
+  delete component.cast;
+  return true;
+}
+
+/** View-friendly cast state; no renderer object or animation is created here. */
+export function abilityCastView(actor: Actor, nowMs: number): AbilityCastView | undefined {
+  const cast = actor.components.abilities?.cast;
+  if (!cast || !isAlive(actor)) return undefined;
+  const duration = Math.max(0, cast.completesAtMs - cast.startedAtMs);
+  const progress = duration === 0 ? 1 : clamp((nowMs - cast.startedAtMs) / duration, 0, 1);
+  return {
+    abilityId: cast.abilityId,
+    animationId: cast.animationId,
+    progress,
+    remainingMs: Math.max(0, cast.completesAtMs - nowMs),
+  };
+}
+
+function opposing(caster: Actor, target: Actor): boolean {
+  return target.team !== 'neutral' && target.team !== caster.team;
+}
+
+function eligible(caster: Actor, target: Actor, mode: NonNullable<AbilityDef['targeting']>): boolean {
+  if (target.id === caster.id) return mode === 'self';
+  if (mode === 'self' || mode === 'point') return mode === 'point' && opposing(caster, target);
+  if (mode === 'nearestEnemy') return opposing(caster, target);
+  return true;
+}
+
+function finitePoint(point: Vec2 | undefined): point is Vec2 {
+  return point !== undefined && Number.isFinite(point.x) && Number.isFinite(point.y);
+}
+
+function inRange(world: World, caster: Actor, def: AbilityDef, to: Vec2, targetRadius = 0): boolean {
+  if (def.range === undefined) return true;
+  return dist(caster.pos, to) <= def.range + targetRadius;
+}
+
+function hasLineOfSight(world: World, def: AbilityDef, from: Vec2, to: Vec2): boolean {
+  return def.requireLineOfSight !== true || !segmentBlocked(world.obstacles, from, to, 0);
+}
+
+type PrimarySelection =
+  | { ok: true; target: Actor | null; pos: Vec2 }
+  | { ok: false; reason: string };
+
+/**
+ * Resolve a primary target without mutating anything. Explicit targetId is supported
+ * for targeted abilities; nearest modes are deterministic (distance, then actor id).
+ */
+function selectPrimary(
+  world: World,
+  caster: Actor,
+  def: AbilityDef,
+  request: AbilityAction,
+): PrimarySelection {
+  const mode = def.targeting ?? 'nearestEnemy';
+  if (mode === 'self') {
+    if (request.targetId !== undefined && request.targetId !== caster.id) {
+      return { ok: false, reason: 'self ability cannot target another actor' };
+    }
+    return { ok: true, target: caster, pos: { ...caster.pos } };
+  }
+
+  if (mode === 'point') {
+    if (!finitePoint(request.targetPos)) return { ok: false, reason: 'point ability requires targetPos' };
+    if (!inRange(world, caster, def, request.targetPos)) return { ok: false, reason: 'target point is out of range' };
+    if (!hasLineOfSight(world, def, caster.pos, request.targetPos)) {
+      return { ok: false, reason: 'line of sight is blocked' };
+    }
+    return { ok: true, target: null, pos: { ...request.targetPos } };
+  }
+
+  if (request.targetId !== undefined) {
+    const target = world.actors.get(request.targetId);
+    if (!target || !isAlive(target)) return { ok: false, reason: `target '${request.targetId}' is not alive` };
+    if (target.id === caster.id) return { ok: false, reason: 'ability requires another actor as target' };
+    if (!eligible(caster, target, mode)) return { ok: false, reason: 'target is not a valid enemy' };
+    if (!inRange(world, caster, def, target.pos, target.radius)) return { ok: false, reason: 'target is out of range' };
+    if (!hasLineOfSight(world, def, caster.pos, target.pos)) return { ok: false, reason: 'line of sight is blocked' };
+    return { ok: true, target, pos: { ...target.pos } };
+  }
+
+  let best: Actor | null = null;
+  let bestDistance = Infinity;
+  for (const candidate of world.actors.values()) {
+    if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
+    const distance = dist(caster.pos, candidate.pos);
+    if (!inRange(world, caster, def, candidate.pos, candidate.radius)) continue;
+    if (!hasLineOfSight(world, def, caster.pos, candidate.pos)) continue;
+    if (
+      distance < bestDistance - 1e-9 ||
+      (Math.abs(distance - bestDistance) <= 1e-9 && best !== null && candidate.id < best.id)
+    ) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  if (!best) return { ok: false, reason: 'no valid target in range' };
+  return { ok: true, target: best, pos: { ...best.pos } };
+}
+
+/** Recheck a targeted cast at completion; a moved/dead target can make it fizzle. */
+function castTargetsStillValid(world: World, caster: Actor, def: AbilityDef, cast: AbilityCastState): boolean {
+  if (def.range === undefined && def.requireLineOfSight !== true) return true;
+  const center = cast.targetId ? world.actors.get(cast.targetId)?.pos : cast.targetPos;
+  if (!center) return false;
+  const target = cast.targetId ? world.actors.get(cast.targetId) : undefined;
+  if (!inRange(world, caster, def, center, target?.radius ?? 0)) return false;
+  return hasLineOfSight(world, def, caster.pos, center);
+}
+
+function effectTargets(
+  world: World,
+  caster: Actor,
+  def: AbilityDef,
+  cast: AbilityCastState,
+): Actor[] {
+  if (!castTargetsStillValid(world, caster, def, cast)) return [];
+  const mode = def.targeting ?? 'nearestEnemy';
+  if (mode === 'self') return isAlive(caster) ? [caster] : [];
+
+  const primary = cast.targetId ? world.actors.get(cast.targetId) : undefined;
+  if (cast.targetId && (!primary || !isAlive(primary))) return [];
+  const center = primary?.pos ?? cast.targetPos;
+  if (!center) return [];
+
+  const radius = def.areaRadius ?? 0;
+  if (radius <= 0) {
+    if (primary && isAlive(primary)) return [primary];
+    // A valid point definition always has an area radius. This fallback is only for
+    // malformed old snapshots: choose the closest opposing actor at the point.
+    let best: Actor | null = null;
+    let bestDistance = Infinity;
+    for (const candidate of world.actors.values()) {
+      if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
+      const d = dist(center, candidate.pos);
+      if (d < bestDistance) {
+        best = candidate;
+        bestDistance = d;
+      }
+    }
+    return best ? [best] : [];
+  }
+
+  const targets: Actor[] = [];
+  for (const candidate of world.actors.values()) {
+    if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
+    if (dist(center, candidate.pos) <= radius + candidate.radius) targets.push(candidate);
+  }
+  return targets;
+}
+
+function resolveCast(
+  world: World,
+  pipeline: CombatPipeline,
+  caster: Actor,
+  def: AbilityDef,
+  cast: AbilityCastState,
+): CombatResult[] {
+  const results: CombatResult[] = [];
+  for (const target of effectTargets(world, caster, def, cast)) {
+    if (!isAlive(target)) continue;
+    if (def.baseAmount > 0) {
+      results.push(
+        pipeline.resolveEvent(
+          world,
+          damageEvent({
+            sourceId: caster.id,
+            targetId: target.id,
+            damageType: def.damageType,
+            element: def.element,
+            amount: def.baseAmount,
+            abilityId: def.id,
+          }),
+        ),
+      );
+    }
+    // Death from the damage event ends the target's effect chain. Statuses are
+    // explicit and still use the same pipeline for every surviving target.
+    if (!isAlive(target)) continue;
+    for (const statusId of def.appliesStatusIds ?? []) {
+      results.push(
+        pipeline.resolveEvent(
+          world,
+          statusApplyEvent({ sourceId: caster.id, targetId: target.id, statusId, abilityId: def.id }),
+        ),
+      );
+    }
+  }
+  return results;
+}
+
+function rejected(actorId: string, abilityId: string, reason: string): AbilityActivationResult {
+  return { actorId, abilityId, accepted: false, reason, results: [] };
+}
+
+/**
+ * Request an ability activation. Invalid requests are rejected without starting a
+ * cooldown. A successful timed cast starts its cooldown immediately; cancellation
+ * does not refund it. Immediate casts resolve through `CombatPipeline` in this call.
+ */
+export function requestAbility(
+  world: World,
+  defs: DefinitionSet,
+  pipeline: CombatPipeline,
+  actorId: string,
+  input: AbilityActionInput,
+): AbilityActivationResult {
+  const request = normalizeAction(input);
+  const abilityId = request.abilityId;
+  const actor = world.actors.get(actorId);
+  if (!actor) return rejected(actorId, abilityId, `actor '${actorId}' is missing`);
+  if (!isAlive(actor)) return rejected(actorId, abilityId, 'actor is dead');
+  if (isStunned(actor)) return rejected(actorId, abilityId, 'actor is stunned');
+
+  const def = defs.abilities.tryGet(abilityId);
+  if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
+  if (def.isExecution) {
+    return rejected(actorId, abilityId, 'execution requires an explicit ExecuteEvent context');
+  }
+  // An absent actor ability list is backward-compatible/open for generic actors;
+  // an explicitly supplied list is authoritative.
+  const actorDef = defs.actors.tryGet(actor.defId);
+  if (actorDef?.abilityIds && !actorDef.abilityIds.includes(abilityId)) {
+    return rejected(actorId, abilityId, `actor '${actorId}' cannot use '${abilityId}'`);
+  }
+  if (actor.components.abilities?.cast) return rejected(actorId, abilityId, 'cast already in progress');
+  const now = world.timeMs;
+  if (abilityCooldownRemaining(actor, abilityId, now) > 0) {
+    return rejected(actorId, abilityId, 'ability is on cooldown');
+  }
+
+  const selected = selectPrimary(world, actor, def, request);
+  if (!selected.ok) return rejected(actorId, abilityId, selected.reason);
+  const cast: AbilityCastState = {
+    abilityId,
+    startedAtMs: now,
+    completesAtMs: now + (def.castTimeMs ?? 0),
+    ...(def.animationId !== undefined ? { animationId: def.animationId } : {}),
+    ...(selected.target !== null ? { targetId: selected.target.id } : {}),
+    targetPos: { ...selected.pos },
+  };
+
+  const component = abilityComponent(actor, true)!;
+  if (!component.cooldowns) component.cooldowns = {};
+  component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
+  if ((def.castTimeMs ?? 0) <= 0) {
+    const results = resolveCast(world, pipeline, actor, def, cast);
+    return { actorId, abilityId, accepted: true, results };
+  }
+  component.cast = cast;
+  return { actorId, abilityId, accepted: true, cast: cloneCast(cast), results: [] };
+}
+
+/** Convenience API for simulation/adapters that already own a Simulation. */
+export function activateAbility(
+  sim: Simulation,
+  actorId: string,
+  input: AbilityActionInput,
+): AbilityActivationResult {
+  const defs = sim.definitions ?? sim.pipeline.definitions;
+  if (!defs) return rejected(actorId, typeof input === 'string' ? input : input.abilityId, 'ability definitions are required');
+  return requestAbility(sim.world, defs, sim.pipeline, actorId, input);
+}
+
+/**
+ * Complete due casts in deterministic actor iteration order. Dead/stunned casters
+ * cancel; due casts are removed before effects resolve so re-entrant input cannot
+ * accidentally start a second cast in the same actor component.
+ */
+export function tickAbilityCasts(
+  world: World,
+  defs: DefinitionSet,
+  pipeline: CombatPipeline,
+): AbilityResolution[] {
+  const resolutions: AbilityResolution[] = [];
+  for (const actor of [...world.actors.values()]) {
+    const cast = actor.components.abilities?.cast;
+    if (!cast) continue;
+    if (!isAlive(actor) || isStunned(actor)) {
+      cancelAbilityCast(actor);
+      continue;
+    }
+    if (world.timeMs + 1e-9 < cast.completesAtMs) continue;
+    cancelAbilityCast(actor);
+    const def = defs.abilities.tryGet(cast.abilityId);
+    if (!def || def.isExecution) continue;
+    const results = resolveCast(world, pipeline, actor, def, cast);
+    resolutions.push({ actorId: actor.id, abilityId: cast.abilityId, results });
+  }
+  return resolutions;
+}

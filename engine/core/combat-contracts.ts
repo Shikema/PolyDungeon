@@ -31,6 +31,8 @@ export interface CombatPipeline {
   preview: PreviewFn;
   apply: ApplyFn;
   resolveEvent: ResolveEventFn;
+  /** Immutable definitions supplied by the pipeline factory; useful to sim runtimes. */
+  readonly definitions?: DefinitionSet;
 }
 
 export interface CombatPipelineDeps {

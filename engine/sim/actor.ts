@@ -33,6 +33,25 @@ export interface StatusInstance {
   stunAtStacks?: number;
 }
 
+/** Serializable, absolute-time state for one in-progress ability cast. */
+export interface AbilityCastState {
+  abilityId: string;
+  startedAtMs: number;
+  completesAtMs: number;
+  /** Folded from AbilityDef so the view can show a cue without definitions. */
+  animationId?: string;
+  /** Explicit target, when the ability has one. */
+  targetId?: string;
+  /** Captured ground target or target position at activation. */
+  targetPos?: Vec2;
+}
+
+/** Optional ability runtime component. Cooldowns store absolute ready-at timestamps. */
+export interface AbilityComponent {
+  cooldowns: Record<string, number>;
+  cast?: AbilityCastState;
+}
+
 /**
  * Optional components. A generic actor MAY carry any of these; none are required, and
  * minions/deployables/hazards are represented by attached components rather than being
@@ -40,6 +59,7 @@ export interface StatusInstance {
  */
 export interface ActorComponents {
   statuses?: StatusInstance[];
+  abilities?: AbilityComponent;
   ai?: { controllerId: string };
   minion?: { ownerId: string; defId: string };
   deployable?: { ownerId: string; defId: string; expiresAtMs?: number };

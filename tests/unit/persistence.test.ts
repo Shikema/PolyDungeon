@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks } from '../../game/world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
 import { BOSS_COURT } from '../../game/content/field.js';
-import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
+import { enqueueCommands, FIXED_STEP_MS, stepFixed } from '../../engine/sim/simulation.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -75,6 +75,37 @@ test('persistence: legacy boss fight state and deterministic continuation surviv
   assert.equal(restoredField.boss.hp, field.boss.hp);
   assert.equal(restoredField.ctl.attack?.patternId, field.ctl.attack?.patternId);
   assert.ok(Math.abs(restored.world.timeMs - 100 * FIXED_STEP_MS) < 1e-6);
+});
+
+test('persistence: ability action queue and cooldown state survive a full session round-trip', () => {
+  const session = createWorldSession(undefined, { chunks: false });
+  goToWorldScene(session, 'training');
+  const dummy = session.targets.find((target) => target.id === 'training_dummy_0')!;
+  session.player.pos = { x: dummy.pos.x - 1.5, y: dummy.pos.y };
+  enqueueCommands(session.sim, [
+    {
+      actorId: 'player',
+      moveX: 0,
+      moveY: 0,
+      actions: [{ abilityId: 'slash', targetId: dummy.id }],
+    },
+  ]);
+
+  const restored = worldSessionFromJSON(worldSessionToJSON(session));
+  assert.deepEqual(restored.sim.pendingActions[0]?.action, { abilityId: 'slash', targetId: dummy.id });
+  stepFixed(session.sim);
+  stepFixed(restored.sim);
+  assert.equal(restored.targets.find((target) => target.id === dummy.id)?.hp, dummy.hp);
+  assert.equal(
+    restored.player.components.abilities?.cooldowns.slash,
+    session.player.components.abilities?.cooldowns.slash,
+  );
+
+  const restoredAgain = worldSessionFromJSON(worldSessionToJSON(restored));
+  assert.equal(
+    restoredAgain.player.components.abilities?.cooldowns.slash,
+    session.player.components.abilities?.cooldowns.slash,
+  );
 });
 
 test('persistence: snapshots reject unknown scenes instead of silently losing state', () => {
