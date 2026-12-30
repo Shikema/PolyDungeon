@@ -3,13 +3,26 @@
 // raw device events into these commands; simulation consumes commands once per fixed
 // step. Commands carry intent only — never combat formulas.
 
+import type { Vec2 } from '../core/math.js';
+
+/** A discrete ability request. String form is the simple hotkey/auto-target form. */
+export interface AbilityAction {
+  abilityId: string;
+  /** Optional explicit target; otherwise the ability's targeting rule chooses one. */
+  targetId?: string;
+  /** Ground target for `point` abilities, in world coordinates. */
+  targetPos?: Vec2;
+}
+
+export type AbilityActionInput = string | AbilityAction;
+
 export interface InputCommand {
   actorId: string;
   /** Desired movement direction (unit-ish; length is clamped to 1 by simulation). */
   moveX: number;
   moveY: number;
-  /** Optional ability activation requests by ability id. */
-  actions?: string[];
+  /** Optional ability activation requests by id or explicit target request. */
+  actions?: AbilityActionInput[];
 }
 
 /** Neutral command (no movement, no actions). */

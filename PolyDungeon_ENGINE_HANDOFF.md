@@ -27,9 +27,14 @@
   `worldSessionToJSON` / `worldSessionFromJSON`. Снимок включает все сцены, suspended-актёров,
   summons/pulls/knockbacks, perception/flow-field, RNG, simulation queue, zone timers и
   legacy `FieldSession`/`BossController`. Legacy boss arena — один persistent chunk.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **222/222** юнит-тестов
-  (216 существующих + 6 chunk/persistence); браузерный smoke — **24/24**; сборка — один
-  самодостаточный HTML `release/polydungeon.html` (**709 686 байт**).
+- **Ability runtime:** `engine/sim/abilities.ts` реализует discrete activation,
+  targeting/range/AoE, damage/status effects, timed casts, absolute-time cooldowns,
+  cancellation и data-only cast cues. Cast/cooldown state lives in the optional actor
+  `abilities` component and is included in world/session JSON. Modular enemy part
+  registry, attachment points, rig/skeleton and animation clips are still NOT implemented.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **235/235** юнит-тестов
+  (222 предыдущих + 13 ability/persistence); браузерный smoke — **24/24**; сборка — один
+  самодостаточный HTML `release/polydungeon.html` (**717 086 байт**).
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая, кнопки
   атаки нет**; отладочное меню ⚙ (телепорты по сценам, пауза, скорости 1/2/4/8×, тестовые
@@ -83,7 +88,7 @@ engine/
     status.ts       89      — effectiveModifiers, speedMultiplier, damageTaken/DealtMultiplier, isStunned, hasStunStatus
     index.ts        13      — реэкспорт всего core
   sim/                      — живые модели состояния (тоже без DOM)
-    actor.ts       127      — Actor, StatusInstance, компоненты, createActor, attach/detach/hasComponent, isAlive
+    actor.ts       ~150     — Actor, StatusInstance, AbilityComponent/cast state, компоненты, createActor, attach/detach/hasComponent, isAlive
     world.ts        153      — World, Bounds, Obstacle, createWorld, add/get/remove/actorCount, allocateSpawnId, serialize/deserialize
     scene.ts        new      — детерминированный runtime: текущая сцена, enter/exit зон, порталы/no-bounce
     scene-effects.ts new     — status/damage/safe zone rules через combat pipeline
@@ -91,7 +96,8 @@ engine/
     input.ts        55       — InputCommand, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
     collision.ts   ~270     — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked, firstBlockingObstacle, navigationPoint
     pulls.ts       134      — PullState, applyPull, isPulled, clearPulls, tickPulls   (НЕ реэкспортируется из sim/index!)
-    simulation.ts  141      — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
+    simulation.ts  ~190     — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
+    abilities.ts   new      — activation, targeting/effects, casts, absolute-time cooldowns, cast cues
     boss.ts        867      — контроллер босса: state machine, геометрия зон, safeSpawn, tickBoss, detonate, tickDamage, applyBeatPull
     ai.ts          481      — движок решений: память, ситуация, интенты, скоринг, цепочки, профили   (НЕ реэкспортируется из sim/index!)
     summons.ts     276      — SummonInstance/Registry, spawnSummons, tickSummons, clearSummons       (НЕ реэкспортируется из sim/index!)
@@ -288,8 +294,14 @@ perStack boolean; `stunAtStacks` целое ≥1 и ТРЕБУЕТ `freezeStatus
 tick: everyMs>0, amount≥0, damageType валидный. Логика модификаторов: применяются ОДИН раз на
 статус; `perStack` → `1 + (v−1)*stacks`; 0 стаков (съеденный билдап после фриза) → нейтрально.
 
-**`AbilityDef`**: `{id, damageType, element?, baseAmount≥0, cooldownMs?, isExecution?, appliesStatusIds?}`.
-Execution и наложение статусов — явные флаги/ссылки.
+**`AbilityDef`**: `{id, damageType, element?, baseAmount≥0, cooldownMs?, castTimeMs?, range?,
+areaRadius?, targeting?: 'self'|'nearestEnemy'|'nearest'|'point', requireLineOfSight?,
+animationId?, isExecution?, appliesStatusIds?}`. Execution и наложение статусов — явные
+флаги/ссылки. `point` требует `areaRadius>0`; `animationId` — только идентификатор презентации,
+не модель или skeleton. Общий runtime (`engine/sim/abilities.ts`) активирует действия из
+`InputCommand`, выбирает цели, применяет damage/status через `CombatEvent`, ведёт absolute-time
+кулдауны и один cast на актора. `isExecution` в общем activation отклоняется: execution остаётся
+только через явный `ExecuteEvent` с boss/pattern/phase/danger-zone контекстом.
 
 **`SummonBehavior`**: `{armMs?, pulseMs?, lifespanMs?, abilityId?, statusId?, effectRange?, attackEveryMs?}`
 (все числа >0 при наличии). **`SummonSpec`**: `{defId, count (целое ≥1), radius? (≥0, default 5),
@@ -464,7 +476,8 @@ deserializeWorld(sw): World   // rng.setState(rngState); глубокая коп
 ```
 
 ### 5.3 `input.ts`
-`InputCommand {actorId, moveX, moveY, actions?: string[]}`; `idleCommand(actorId)`;
+`InputCommand {actorId, moveX, moveY, actions?: Array<string|{abilityId,targetId?,targetPos?}>}`;
+`idleCommand(actorId)`;
 `commandFromKeys(actorId, keys: Set<string>, mapping?)` — default mapping:
 up `['ArrowUp','w','W']`, down `['ArrowDown','s','S']`, left `['ArrowLeft','a','A']`,
 right `['ArrowRight','d','D']`; диагональ нормализуется; `KeyMapping {up?,down?,left?,right?}`;
@@ -518,22 +531,29 @@ tickPulls(world, dtMs)           // вызывать ПОСЛЕ шага дви�
 (заблокировано геометрией) → vel=0, пулл снимается (сквозь стену НЕ тянет).
 
 ### 5.6 `simulation.ts`
-`FIXED_STEP_MS = 1000 / 60` (≈16.667). `Simulation {world, pipeline, paused, accumulatorMs,
-pendingMoves: Map<actorId,{moveX,moveY}>, pendingActions: Array<{actorId, action}>}`.
-`createSimulation(world, pipeline)`, `pause`, `resume`.
+`FIXED_STEP_MS = 1000 / 60` (≈16.667). `Simulation {world, pipeline, definitions?, paused,
+accumulatorMs, pendingMoves: Map<actorId,{moveX,moveY}>, pendingActions: Array<{actorId, action}>}`.
+`createSimulation(world, pipeline, options?)`, `pause`, `resume`.
 `enqueueCommands(sim, commands)`: нормализует; **движение — персистентное намерение (последний
-победил)** — остаётся в `pendingMoves` до перезаписи; actions — дискретные, копятся в `pendingActions`.
+победил)** — остаётся в `pendingMoves` до перезаписи; actions — дискретные, копируются и копятся
+в `pendingActions` (строковый хоткей или явная цель/точка).
 `stepFixed(sim, dtMs = FIXED_STEP_MS)` (порядок детерминированный; paused → no-op; dt ≤ 0 → throw):
 1. `world.timeMs += dtMs`;
 2. движение: для каждого `[actorId, mv]` из `pendingMoves`: мёртвых/отсутствующих пропустить;
-   нулевой вектор — пропустить (но затем его vel обнулится в конце); `effSpeed = actor.speed *
-   speedMultiplier(actor)` (slow/stun); `vel = mv * effSpeed`; `facing` = нормированный mv;
-   `actor.pos = resolveMove(world, actor, pos + vel*dtSec)`;
+   активный timed cast корнит актора; нулевой вектор — пропустить (но затем его vel обнулится в конце);
+   `effSpeed = actor.speed * speedMultiplier(actor)` (slow/stun); `vel = mv * effSpeed`;
+   `facing` = нормированный mv; `actor.pos = resolveMove(world, actor, pos + vel*dtSec)`;
    затем у всех акторов БЕЗ записи в `pendingMoves` — `vel = {0,0}`;
 3. статусы: для каждого живого актора `collectDotTicks(actor, dtMs)` → `resolveEvent` каждого тика →
    `commitStatusTimers(actor, dtMs)`;
-4. `pendingActions.length = 0` (дискретные действия пока не используются контентом);
-5. `world.tick += 1`.
+4. `tickAbilityCasts` завершает due-касты; мёртвый/стуннутый caster отменяет cast, кулдаун не возвращается;
+5. `pendingActions` потребляются ровно один раз через `requestAbility` (unknown/cooldown/invalid target
+   отклоняются без запуска кулдауна); мгновенные касты обрабатываются через тот же combat pipeline;
+6. `world.tick += 1`.
+`engine/sim/abilities.ts`: `requestAbility`, `activateAbility`, `tickAbilityCasts`,
+`abilityCooldownRemaining`, `abilityCastView`, `cancelAbilityCast`. Cast/cooldown живут в optional
+`actor.components.abilities`, поэтому существующая actor/world JSON-сериализация сохраняет их;
+`game/persistence.ts` также сохраняет explicit actions в `pendingActions`.
 `advance(sim, dtMs)`: paused/≤0 → 0; `accumulatorMs = clamp(acc + dtMs, 0, FIXED_STEP_MS*10)`
 (защита от спирали смерти); выполняет целые шаги `stepFixed(FIXED_STEP_MS)`, возвращает их число.
 `stepWithInputs(sim, dtMs, inputs)` = enqueue + stepFixed.
@@ -840,7 +860,7 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
 `clearSummons(world, ownerId?)` — убить всех (или только принадлежащих владельцу).
 
 ### 5.10 `sim/index.ts`
-Реэкспорт: `actor`, `world`, `input`, `collision`, `simulation`, `boss` + `../core/status.js`.
+Реэкспорт: `actor`, `world`, `input`, `abilities`, `collision`, `simulation`, `boss` + `../core/status.js`.
 **НЕ реэкспортируются**: `ai.ts`, `pulls.ts`, `summons.ts` — импортировать напрямую
 (`../sim/ai.js` и т.д.). Так сделано намеренно (модули добавлялись позже); при рефакторинге можно
 включить, но тесты/импорты уже написаны от прямых путей.
@@ -1299,7 +1319,8 @@ and `.click()` for menu actions.
 10. **Атака автоматическая, кнопки атаки нет**; тач-стик; «ничего не исчезает»; дебаг-меню
     функционально.
 11. Неактивные предложения — только как `INACTIVE_PROPOSAL` в конфиге.
-12. Очередь идей Q1–Q11 и «ситуативные» способности (раздел 13) не реализованы.
+12. Очередь идей Q1–Q11 не реализована. Общий ability runtime уже есть; конкретные
+    «ситуативные» эффекты (gravity/walls/blink и т.п., раздел 13) ещё не реализованы.
 13. AI: одна архитектура скоринга с двумя профилями — `basic` (обычные враги: вес,
     дистанция, анти-спам) и `full` (боссы/элита: интенты и цепочки решений).
 14. Хук: притягивание игрока к боссу (`pull`) с проверкой линии видимости

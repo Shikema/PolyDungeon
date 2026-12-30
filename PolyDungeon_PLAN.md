@@ -190,7 +190,7 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   - `engine/sim/simulation.ts`: fixed-step 60Hz (`FIXED_STEP_MS=1000/60`), `stepFixed`, `advance`
     (accumulator с клэмпом против spiral-of-death), `pause/resume`, `enqueueCommands`
     (persistent movement intent + discrete actions), `stepWithInputs`; порядок шага детерминирован:
-    время → движение → статусы/DoT через боевой pipeline → действия → tick.
+    время → движение → статусы/DoT через боевой pipeline → due ability casts → действия → tick.
   - `engine/sim/collision.ts`: circle separation (`resolveMove` — чистая, 3 итерации релаксации),
     clamp к арене (`World.bounds`, radius-aware), spatial hash grid (`buildGrid`, `queryCircle`).
   - `engine/sim/input.ts`: `InputCommand` (чистый контракт), `commandFromKeys`, `normalizeCommand`.
@@ -603,9 +603,9 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          previewDamage/симуляции; каталог модификаторов в `game/content/`.
      Q8. **Perfect dodge** (реализовано): выход из зоны за <150 мс до детонации —
          бафф скорости/кд («adrenaline»). Наказывает жадность, вознаграждает чтение.
-         **Stagger отложен** до движка способностей (осознанное решение: стан босса
-         за 3 хита в окне наказания не даёт нужного темпа боя на авто-атаке;
-         движковые примитивы `isBossStaggered`/`recoveryCut` сохранены).
+         **Stagger по-прежнему не включён автоматически**: общий ability runtime уже есть,
+         но правило стана босса за 3 хита в окне наказания не даёт нужного темпа боя
+         на авто-атаке; движковые примитивы `isBossStaggered`/`recoveryCut` сохранены.
      Q9. **Линия видимости (бой в тени)**: за колонной/тотемом урон не проходит
          (LOS по Obstacle) — obstacle-инфраструктура уже есть.
      Q10. **Элитники на том же контроллере**: второй набор `defs` для элитного моба —
@@ -621,6 +621,14 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 - **Модели не используются:** актёры отображаются **кубами разного цвета**
   (player — синий, enemy — красный, boss — фиолетовый, recovery-окно — зелёный).
 - Модели и конструкторы врагов (сборка одного врага из нескольких частей) не реализованы.
+- **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
+  `InputCommand.actions`, targeting/range/AoE, damage/status effects, timed casts,
+  absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
+  `animationId`/cast progress передаются в `ViewActor` как data-only cue; реальные
+  skeleton/part meshes для этого ещё не нужны и не реализованы.
+- Для модульных врагов следующим слоем нужны: part registry/content validation,
+  attachment points, rig/skeleton + animation clips и renderer integration. Ability
+  runtime — необходимый фундамент, но сам по себе меш-сборку не создаёт.
 
 ## Ограничение доставки (зафиксировано 2026-12-30)
 

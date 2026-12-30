@@ -8,6 +8,7 @@ import { pointInSceneArea } from '../engine/core/scene.js';
 import type { WorldSceneInstance, WorldSession } from './world.js';
 import { currentWorldScene } from './world.js';
 import { fieldView } from './field-view.js';
+import { abilityCastView } from '../engine/sim/abilities.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
 
 function areaView(area: SceneArea, color: ViewZone['color'], label: string, opacity: number): ViewZone {
@@ -131,6 +132,14 @@ export function worldSessionView(s: WorldSession): ViewState {
       color: actorColor(actor),
       alive: actor.alive,
     });
+  }
+  for (const viewActor of actors) {
+    const actor = s.world.actors.get(viewActor.id);
+    if (!actor) continue;
+    const cast = abilityCastView(actor, s.world.timeMs);
+    if (!cast) continue;
+    viewActor.cast = cast;
+    viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
   }
 
   const zones = sceneZones(scene);

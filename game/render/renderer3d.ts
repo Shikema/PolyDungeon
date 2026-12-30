@@ -557,7 +557,9 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     let i = 0;
     for (const a of view.actors) {
       const isBoss = a.kind === 'boss';
-      const height = a.alive ? (isBoss ? 1.6 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7) : 0.08;
+      const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
+      const baseHeight = isBoss ? 1.6 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7;
+      const height = a.alive ? baseHeight * (1 + pulse * 0.18) : 0.08;
       tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
       tmpMatrix.setPosition(a.x, height / 2, a.y);
       cubeMesh.setMatrixAt(i, tmpMatrix);

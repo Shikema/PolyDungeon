@@ -10,6 +10,7 @@ import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import type { PerceptionState } from '../engine/sim/perception.js';
 import type { SummonInstance } from '../engine/sim/summons.js';
 import type { Simulation } from '../engine/sim/simulation.js';
+import type { AbilityActionInput } from '../engine/sim/input.js';
 import {
   deserializeActor,
   deserializeWorld,
@@ -166,7 +167,7 @@ export interface SavedSimulation {
   paused: boolean;
   accumulatorMs: number;
   pendingMoves: Array<[string, { moveX: number; moveY: number }]>;
-  pendingActions: Array<{ actorId: string; action: string }>;
+  pendingActions: Array<{ actorId: string; action: AbilityActionInput }>;
 }
 
 export function serializeSimulationState(sim: Simulation): SavedSimulation {

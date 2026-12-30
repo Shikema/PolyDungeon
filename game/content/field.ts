@@ -25,6 +25,7 @@ export const FIELD_PLAYER: ActorDef = {
   maxHp: 100,
   radius: 0.5,
   speed: 6,
+  abilityIds: ['slash'],
 };
 
 /** Main square (center of the field) — the player spawns here. */
@@ -270,7 +271,15 @@ export const FIELD_STATUSES: StatusDef[] = [
 ];
 
 export const FIELD_ABILITIES: AbilityDef[] = [
-  { id: 'slash', damageType: 'physical', baseAmount: FIELD_SLASH_DAMAGE, cooldownMs: FIELD_SLASH_COOLDOWN_MS },
+  {
+    id: 'slash',
+    damageType: 'physical',
+    baseAmount: FIELD_SLASH_DAMAGE,
+    cooldownMs: FIELD_SLASH_COOLDOWN_MS,
+    range: FIELD_PLAYER_ATTACK_RANGE,
+    targeting: 'nearestEnemy',
+    animationId: 'slash',
+  },
   { id: 'slam_hit', damageType: 'physical', baseAmount: 12 },
   { id: 'slam_mid_hit', damageType: 'physical', baseAmount: 16 },
   { id: 'slam_far_hit', damageType: 'physical', baseAmount: 20 },

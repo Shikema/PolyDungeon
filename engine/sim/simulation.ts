@@ -6,12 +6,14 @@
 import type { World } from './world.js';
 import type { Actor } from './actor.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
-import type { InputCommand } from './input.js';
+import type { DefinitionSet } from '../core/definitions.js';
+import type { InputCommand, AbilityActionInput } from './input.js';
 import { normalizeCommand } from './input.js';
 import { collectDotTicks, commitStatusTimers } from '../core/combat.js';
 import { pruneExpiredObstacles, resolveMove } from './collision.js';
 import { speedMultiplier } from '../core/status.js';
 import { clamp } from '../core/math.js';
+import { requestAbility, tickAbilityCasts } from './abilities.js';
 
 /** Base fixed timestep: 60 Hz simulation (rendering is decoupled and may run faster). */
 export const FIXED_STEP_MS = 1000 / 60;
@@ -19,19 +21,27 @@ export const FIXED_STEP_MS = 1000 / 60;
 export interface Simulation {
   readonly world: World;
   readonly pipeline: CombatPipeline;
+  /** Optional immutable definitions; normally supplied by the pipeline factory. */
+  readonly definitions?: DefinitionSet;
   paused: boolean;
   /** Wall-time accumulator for variable-rate callers (e.g. requestAnimationFrame). */
   accumulatorMs: number;
   /** Pending per-actor movement intents for the next fixed step. */
   pendingMoves: Map<string, { moveX: number; moveY: number }>;
   /** Pending discrete actions queued via enqueueCommand. */
-  pendingActions: Array<{ actorId: string; action: string }>;
+  pendingActions: Array<{ actorId: string; action: AbilityActionInput }>;
 }
 
-export function createSimulation(world: World, pipeline: CombatPipeline): Simulation {
+export interface SimulationOptions {
+  /** Explicit definitions override (useful for custom pipelines and tests). */
+  definitions?: DefinitionSet;
+}
+
+export function createSimulation(world: World, pipeline: CombatPipeline, options: SimulationOptions = {}): Simulation {
   return {
     world,
     pipeline,
+    definitions: options.definitions ?? pipeline.definitions,
     paused: false,
     accumulatorMs: 0,
     pendingMoves: new Map(),
@@ -58,21 +68,33 @@ export function enqueueCommands(sim: Simulation, commands: readonly InputCommand
     const n = normalizeCommand(c);
     sim.pendingMoves.set(c.actorId, { moveX: n.moveX, moveY: n.moveY });
     if (c.actions && c.actions.length) {
-      for (const a of c.actions) sim.pendingActions.push({ actorId: c.actorId, action: a });
+      for (const a of c.actions) {
+        // Snapshot explicit requests too: callers may reuse/mutate a command object
+        // after enqueueing it, and the fixed-step input must remain deterministic.
+        const action: AbilityActionInput = typeof a === 'string'
+          ? a
+          : {
+              abilityId: a.abilityId,
+              ...(a.targetId !== undefined ? { targetId: a.targetId } : {}),
+              ...(a.targetPos !== undefined ? { targetPos: { ...a.targetPos } } : {}),
+            };
+        sim.pendingActions.push({ actorId: c.actorId, action });
+      }
     }
   }
 }
 
 /**
  * Advance the simulation by exactly one fixed step.
- * Order (deterministic): time → movement intents → movement → status timers/DoT →
- * queued actions → tick counter.
+ * Order (deterministic): time → movement intents/movement → status timers/DoT →
+ * due ability casts → queued ability actions → tick counter.
  */
 export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
   if (sim.paused) return;
   if (!(dtMs > 0)) throw new Error(`stepFixed: dtMs must be > 0, got ${dtMs}`);
 
   const world = sim.world;
+  const definitions = sim.definitions ?? sim.pipeline.definitions;
 
   // 1. Clock
   world.timeMs += dtMs;
@@ -82,6 +104,13 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
   for (const [actorId, mv] of sim.pendingMoves) {
     const actor = world.actors.get(actorId);
     if (!actor || !actor.alive) continue;
+    // A timed cast roots the caster. Forced displacement (pull/knockback) remains
+    // handled by its own systems after the fixed step.
+    if (actor.components.abilities?.cast) {
+      actor.vel.x = 0;
+      actor.vel.y = 0;
+      continue;
+    }
     const dtSec = dtMs / 1000;
     // Slippery floor (arena modifier): the PLAYER's velocity eases toward the
     // desired velocity (inertia) and glides to a stop when input is released.
@@ -131,7 +160,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
     }
   }
 
-  // 3. Status timers + DoT ticks through the SAME combat-event pipeline
+  // 4. Status timers + DoT ticks through the SAME combat-event pipeline
   for (const actor of world.actors.values()) {
     if (!actor.alive) continue;
     const ticks = collectDotTicks(actor, dtMs);
@@ -139,10 +168,20 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
     commitStatusTimers(actor, dtMs);
   }
 
-  // 4. Discrete actions (resolution hooks are content-level; the queue is engine-level)
-  sim.pendingActions.length = 0;
+  // 5. Due casts resolve after status timers, so statuses applied by a cast get
+  //    their full duration starting on the following step.
+  if (definitions) tickAbilityCasts(world, definitions, sim.pipeline);
 
-  // 5. Tick counter
+  // 6. Discrete ability actions. They are consumed exactly once, even when an
+  //    activation is rejected (unknown id, cooldown, invalid target, etc.).
+  const actions = sim.pendingActions.splice(0, sim.pendingActions.length);
+  if (definitions) {
+    for (const { actorId, action } of actions) {
+      requestAbility(world, definitions, sim.pipeline, actorId, action);
+    }
+  }
+
+  // 7. Tick counter
   world.tick += 1;
 }
 
