@@ -63,6 +63,16 @@ export interface SceneActorPlacement {
   pos: Vec2;
 }
 
+/** A visual map label. Labels are presentation only and never affect gameplay. */
+export interface SceneLabelDef {
+  id: string;
+  text: string;
+  pos: Vec2;
+  color?: string;
+  /** Approximate world-space text height. */
+  size?: number;
+}
+
 export interface SceneDef {
   id: string;
   label: string;
@@ -72,6 +82,7 @@ export interface SceneDef {
   portals?: ScenePortalDef[];
   obstacles?: SceneObstacleDef[];
   actors?: SceneActorPlacement[];
+  labels?: SceneLabelDef[];
 }
 
 export interface SceneCatalog {
@@ -162,7 +173,7 @@ export function validateSceneCatalog(catalog: unknown): string[] {
     if (!validVec(s.spawn)) errs.push(`${path}.spawn must be a finite {x,y} point`);
     else if (validBounds(s.bounds) && !pointInSceneBounds(s.spawn, s.bounds)) errs.push(`${path}.spawn is outside bounds`);
 
-    for (const key of ['zones', 'portals', 'obstacles', 'actors'] as const) {
+    for (const key of ['zones', 'portals', 'obstacles', 'actors', 'labels'] as const) {
       if (s[key] !== undefined && !Array.isArray(s[key])) errs.push(`${path}.${key} must be an array when present`);
     }
 
@@ -245,6 +256,25 @@ export function validateSceneCatalog(catalog: unknown): string[] {
         }
         validateVec(a.pos, `${ap}.pos`, errs);
         if (validVec(a.pos) && validBounds(s.bounds) && !pointInSceneBounds(a.pos, s.bounds)) errs.push(`${ap}.pos is outside bounds`);
+      });
+    }
+
+    if (Array.isArray(s.labels)) {
+      const labelIds = new Set<string>();
+      s.labels.forEach((rawLabel, j) => {
+        const lp = `${path}.labels[${j}]`;
+        const label = record(rawLabel);
+        if (!label) {
+          errs.push(`${lp} must be an object`);
+          return;
+        }
+        if (typeof label.id !== 'string' || label.id.length === 0) errs.push(`${lp}.id must be a non-empty string`);
+        else if (labelIds.has(label.id)) errs.push(`${lp}.id duplicates '${label.id}'`);
+        else labelIds.add(label.id);
+        if (typeof label.text !== 'string' || label.text.length === 0) errs.push(`${lp}.text must be a non-empty string`);
+        validateVec(label.pos, `${lp}.pos`, errs);
+        if (label.color !== undefined && typeof label.color !== 'string') errs.push(`${lp}.color must be a string`);
+        if (label.size !== undefined && (!finite(label.size) || label.size <= 0)) errs.push(`${lp}.size must be > 0`);
       });
     }
   });

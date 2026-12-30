@@ -1,9 +1,13 @@
 // game/content/scenes.ts
-// The replacement map: a small hub with two portals, a mechanics range and a
-// crossfire trial. All rules remain in engine/; this file is content data only.
+// The replacement map: a small hub with three portals, a mechanics range, a
+// crossfire trial and the restored legacy boss arena. All rules remain in engine/;
+// this file is content data only.
 
 import type { AbilityDef, ActorDef, StatusDef } from '../../engine/core/definitions.js';
 import type { SceneCatalog, SceneDef } from '../../engine/core/scene.js';
+import { BOSS_ARENA_SPAWN, BOSS_COURT, FIELD_ARENA, bossCourtObstacles } from './field.js';
+
+export const BOSS_SCENE_ID = 'boss';
 
 export const WORLD_PLAYER: ActorDef = {
   id: 'world_hero',
@@ -66,8 +70,14 @@ const hub: SceneDef = {
   bounds: { minX: -20, minY: -14, maxX: 20, maxY: 14 },
   spawn: { x: 0, y: 8 },
   zones: [
-    { id: 'hub_welcome', label: 'Choose a blue portal', area: { shape: 'rect', x: 0, y: -7, w: 16, h: 4 }, kind: 'info' },
+    { id: 'hub_welcome', label: 'Choose a portal', area: { shape: 'rect', x: 0, y: -4, w: 16, h: 4 }, kind: 'info' },
     { id: 'hub_safe', label: 'Safe spawn', area: { shape: 'circle', x: 0, y: 8, radius: 3 }, kind: 'safe' },
+  ],
+  labels: [
+    { id: 'hub_title', text: 'HUB · CHOOSE A PORTAL', pos: { x: 0, y: 12 }, color: '#fbbf24', size: 1.2 },
+    { id: 'hub_training_sign', text: 'TRAINING', pos: { x: -10, y: -4 }, color: '#93c5fd', size: 0.9 },
+    { id: 'hub_trial_sign', text: 'CROSSFIRE', pos: { x: 10, y: -4 }, color: '#93c5fd', size: 0.9 },
+    { id: 'hub_boss_sign', text: 'BOSS ARENA', pos: { x: 0, y: -4 }, color: '#c4b5fd', size: 0.9 },
   ],
   portals: [
     {
@@ -83,6 +93,13 @@ const hub: SceneDef = {
       area: { shape: 'rect', x: 10, y: 0, w: 4, h: 4 },
       toSceneId: 'trial',
       spawn: { x: -17, y: 0 },
+    },
+    {
+      id: 'hub_to_boss',
+      label: 'Boss arena',
+      area: { shape: 'rect', x: 0, y: 0, w: 4, h: 4 },
+      toSceneId: BOSS_SCENE_ID,
+      spawn: { ...BOSS_ARENA_SPAWN },
     },
   ],
 };
@@ -111,6 +128,10 @@ const training: SceneDef = {
     },
     { id: 'training_dummies', label: 'Dummy range · auto-attack', area: { shape: 'rect', x: 0, y: 7, w: 20, h: 8 }, kind: 'info' },
     { id: 'training_safe', label: 'Safe practice island', area: { shape: 'circle', x: 0, y: 7, radius: 3 }, kind: 'safe' },
+  ],
+  labels: [
+    { id: 'training_title', text: 'TRAINING RANGE', pos: { x: 0, y: -13 }, color: '#fbbf24', size: 1.2 },
+    { id: 'training_cover_sign', text: 'COVER', pos: { x: 0, y: 4 }, color: '#94a3b8', size: 0.8 },
   ],
   portals: [
     {
@@ -148,6 +169,10 @@ const trial: SceneDef = {
     },
     { id: 'trial_safe', label: 'Safe core · damage suppressed', area: { shape: 'circle', x: 4, y: 0, radius: 2.5 }, kind: 'safe' },
   ],
+  labels: [
+    { id: 'trial_title', text: 'CROSSFIRE TRIAL', pos: { x: 0, y: -13 }, color: '#fbbf24', size: 1.2 },
+    { id: 'trial_warning_sign', text: 'RED = DAMAGE · GREEN = SAFE', pos: { x: 4, y: -9 }, color: '#fca5a5', size: 0.8 },
+  ],
   portals: [
     {
       id: 'trial_to_hub',
@@ -165,7 +190,32 @@ const trial: SceneDef = {
   ],
 };
 
+const boss: SceneDef = {
+  id: BOSS_SCENE_ID,
+  label: 'Legacy boss arena',
+  bounds: { ...FIELD_ARENA },
+  spawn: { ...BOSS_ARENA_SPAWN },
+  // The boss and its summons are created by the legacy FieldSession adapter in
+  // game/world.ts; keeping them out of generic scene placements avoids duplicate actors.
+  zones: [],
+  labels: [
+    { id: 'boss_title', text: 'LEGACY BOSS ARENA', pos: { x: 14, y: -5 }, color: '#fbbf24', size: 1.3 },
+    { id: 'boss_court_sign', text: 'BOSS COURT · STEP INSIDE TO ARM', pos: { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y - BOSS_COURT.h / 2 - 2 }, color: '#fbbf24', size: 1.1 },
+    { id: 'boss_mechanics_sign', text: 'FULL PHASES · TELEGRAPHS · SUMMONS', pos: { x: 14, y: 5 }, color: '#93c5fd', size: 0.8 },
+  ],
+  portals: [
+    {
+      id: 'boss_to_hub',
+      label: 'Back to hub',
+      area: { shape: 'rect', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, w: 4, h: 4 },
+      toSceneId: 'hub',
+      spawn: { x: 0, y: -5 },
+    },
+  ],
+  obstacles: bossCourtObstacles(),
+};
+
 export const WORLD_SCENE_CATALOG: SceneCatalog = {
   initialSceneId: 'hub',
-  scenes: [hub, training, trial],
+  scenes: [hub, training, trial, boss],
 };

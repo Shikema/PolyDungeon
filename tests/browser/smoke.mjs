@@ -163,6 +163,40 @@ try {
   });
   ok(painted, 'canvas context exists');
 
+  // The old boss court is a separate, fully simulated portal scene with map labels.
+  // Use the real hub portal so this also covers the visible central portal layout.
+  await openDebug(page);
+  await debugClick(page, 'Hub boss portal');
+  await closeDebug(page);
+  await page.waitForTimeout(350);
+  ok((await currentScene(page)) === 'boss', 'hub opens the separate legacy boss arena');
+  const bossBoot = await page.evaluate(() => ({
+    hud: document.querySelector('.hud')?.textContent ?? '',
+    labels: window.__pd.getView().labels?.map((label) => label.text) ?? [],
+    bossKind: window.__pd.session.scenes.get('boss')?.field?.boss.kind ?? 'missing',
+    armed: window.__pd.session.scenes.get('boss')?.field?.fight.armed ?? true,
+  }));
+  ok(bossBoot.hud.includes('Legacy boss arena'), 'boss arena HUD identifies the legacy scene');
+  ok(bossBoot.labels.some((text) => text.includes('BOSS COURT')), 'map labels include the boss court sign');
+  ok(bossBoot.bossKind === 'boss' && bossBoot.armed === false, 'legacy boss starts dormant outside the court');
+
+  await openDebug(page);
+  await debugClick(page, 'Boss court');
+  await closeDebug(page);
+  await page.waitForTimeout(500);
+  const bossFight = await page.evaluate(() => {
+    const field = window.__pd.session.scenes.get('boss')?.field;
+    return { armed: field?.fight.armed ?? false, attack: field?.ctl.attack?.patternId ?? null };
+  });
+  ok(bossFight.armed === true, 'entering the old court arms the boss fight');
+  ok(bossFight.attack !== null, 'legacy boss AI starts a telegraph');
+
+  await openDebug(page);
+  await debugClick(page, 'Boss arena spawn');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'hub', 'boss return portal brings the player back to the hub');
+
   await browser.close();
 } finally {
   server.kill();

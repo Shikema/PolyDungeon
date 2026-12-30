@@ -8,7 +8,7 @@ import { createDefinitionSet, type DefinitionSet } from '../engine/core/definiti
 import { createRNG } from '../engine/core/rng.js';
 import { createCombatPipeline } from '../engine/core/combat.js';
 import type { CombatPipeline } from '../engine/core/combat-contracts.js';
-import { createWorld, addActor, type World } from '../engine/sim/world.js';
+import { createWorld, addActor, type Bounds, type World } from '../engine/sim/world.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { createBossController, tickBoss, bossStage, resetBossFight, type BossController } from '../engine/sim/boss.js';
@@ -37,6 +37,7 @@ import {
   FIELD_SLASH_COOLDOWN_MS,
   FIELD_LAVA_SPEC,
   BOSS_COURT,
+  BOSS_ARENA_SPAWN,
   FIELD_PERFECT_DODGE_WINDOW_MS,
   bossCourtObstacles,
   isInBossCourt,
@@ -75,7 +76,17 @@ export interface FieldSession {
   flags: { playerDead: boolean; bossDead: boolean; won: boolean };
 }
 
-export function createField(): FieldSession {
+export interface FieldOptions {
+  /** Reuse a player transferred from another scene. The actor id must be `player`. */
+  player?: Actor;
+  /** The legacy field includes its test sites by default; boss-arena scenes disable them. */
+  includeTestSites?: boolean;
+  bounds?: Bounds;
+  spawn?: { x: number; y: number };
+  obstacles?: World['obstacles'];
+}
+
+export function createField(options: FieldOptions = {}): FieldSession {
   const defs = createDefinitionSet();
   for (const s of FIELD_STATUSES) defs.statuses.register(s);
   for (const a of FIELD_ABILITIES) defs.abilities.register(a);
@@ -87,16 +98,26 @@ export function createField(): FieldSession {
   const errs = defs.validateReferences();
   if (errs.length) throw new Error(`field definitions invalid: ${errs.join('; ')}`);
 
-  const world = createWorld({ seed: 20261230, bounds: FIELD_ARENA, obstacles: bossCourtObstacles() });
-  const player = createActor({ id: 'player', def: FIELD_PLAYER, pos: { ...FIELD_PLAYER_START } });
+  const world = createWorld({
+    seed: 20261230,
+    bounds: options.bounds ?? FIELD_ARENA,
+    obstacles: options.obstacles ?? bossCourtObstacles(),
+  });
+  const player = options.player ?? createActor({
+    id: 'player',
+    def: FIELD_PLAYER,
+    pos: options.spawn ?? FIELD_PLAYER_START,
+  });
   addActor(world, player);
 
   const targets: Actor[] = [];
-  FIELD_DUMMY_POSITIONS.forEach((p, i) => {
-    const d = createActor({ id: `dummy_${i}`, def: FIELD_DUMMY, pos: { ...p } });
-    addActor(world, d);
-    targets.push(d);
-  });
+  if (options.includeTestSites !== false) {
+    FIELD_DUMMY_POSITIONS.forEach((p, i) => {
+      const d = createActor({ id: `dummy_${i}`, def: FIELD_DUMMY, pos: { ...p } });
+      addActor(world, d);
+      targets.push(d);
+    });
+  }
   const boss = createActor({ id: 'boss', def: FIELD_BOSS, pos: { ...FIELD_BOSS_POS } });
   addActor(world, boss);
   targets.push(boss);
@@ -128,8 +149,8 @@ export function createField(): FieldSession {
     targets,
     boss,
     ctl,
-    zones: FIELD_ZONES,
-    zoneTimers: FIELD_ZONES.map(() => 0),
+    zones: options.includeTestSites === false ? [] : FIELD_ZONES,
+    zoneTimers: options.includeTestSites === false ? [] : FIELD_ZONES.map(() => 0),
     attackCooldownMs: 0,
     fight: {
       armed: false,
@@ -141,6 +162,14 @@ export function createField(): FieldSession {
     dodge: { wasInDanger: false },
     flags: { playerDead: false, bossDead: false, won: false },
   };
+}
+
+/**
+ * Dedicated legacy boss-arena session. It keeps the original court, boss AI,
+ * patterns, phases, summons and leash rules, but omits the old test-site zones.
+ */
+export function createBossArena(player?: Actor): FieldSession {
+  return createField({ player, includeTestSites: false, spawn: BOSS_ARENA_SPAWN });
 }
 
 /** Zone triggers: standing in a hazard field applies its status through the SAME

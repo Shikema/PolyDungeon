@@ -7,7 +7,7 @@ import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotation
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
-import { FIELD_ARENA, FIELD_DUMMY_POSITIONS, BOSS_COURT, inRect } from './content/field.js';
+import { FIELD_ARENA, BOSS_COURT, inRect } from './content/field.js';
 
 /** Rotate a local-frame vector by `deg` degrees (positive = +x toward +y). */
 function rotate(v: { x: number; y: number }, deg: number): { x: number; y: number } {
@@ -228,7 +228,8 @@ export function fieldView(s: FieldSession): ViewState {
   // HUD
   const pStatuses = s.player.components.statuses ?? [];
   const statusNames = pStatuses.filter((x) => x.remainingMs > 0).map((x) => `${x.statusId}×${x.stacks}`);
-  const dummyAlive = s.targets.filter((d) => d !== s.boss && d.alive).length;
+  const dummies = s.targets.filter((d) => d !== s.boss);
+  const dummyAlive = dummies.filter((d) => d.alive).length;
 
   // The cue text belongs to the CURRENT telegraph only (content `hint`), or to the
   // punish window. Dormant boss → no text at all.
@@ -291,7 +292,7 @@ export function fieldView(s: FieldSession): ViewState {
     hud: {
       title: 'TEST FIELD',
       lines: [
-        ['Dummies alive', `${dummyAlive} / ${FIELD_DUMMY_POSITIONS.length}`],
+        ['Dummies alive', `${dummyAlive} / ${dummies.length}`],
         ['Boss', `${fightLine} · ${Math.max(0, Math.round(s.boss.hp))} / ${s.boss.maxHp}`],
         ['Player HP', `${Math.max(0, Math.round(s.player.hp))}`],
         ['Statuses', statusNames.length ? statusNames.join(' ') : '—'],
