@@ -42,10 +42,15 @@
   Data-only primitive assemblies, skeleton joints/sockets, static pose resolution,
   view/renderer integration and presentation-only procedural view animation are implemented.
   Serializable biped/quadruped/flyer/crawler examples are registered; flyer/crawler are
-  content definitions only (not scene placements, speed 0). Animated rigs, gameplay
-  locomotion, external models and Q10 elite content are still NOT implemented.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **265/265** юнит-тестов
-  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton and procedural content); браузерный smoke — **27/27**; сборка — один
+  content definitions only (not scene placements, speed 0). Opt-in `ActorDef.locomotion` and
+  `Actor.components.locomotion` ground/fly patrol are implemented; current scene content does
+  not activate them. Fly ignores static walls in the existing 2D plane while retaining bounds
+  and actor separation; vertical/full 3D flight is still NOT implemented. Animated rigs,
+  external models and Q10 elite content are also still NOT implemented. Locomotion state is
+  included in actor/world/session JSON. Primitive assembly remains definition/view-only; its
+  Actor/world assembly serialization is still unreconciled.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **272/272** юнит-тестов
+  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content); браузерный smoke — **27/27**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
@@ -98,19 +103,21 @@ engine/
     definitions.ts 844      — ВСЕ определения + валидаторы + DefinitionSet + cross-refs
     assembly.ts     new     — data-only parts/assemblies, pure constructor, validation, cloning
     skeleton.ts     new     — data-only joints/sockets, validation, static pose resolver
+    locomotion.ts   new     — serializable ground/fly patrol definitions, validation and cloning
     scene.ts        new     — SceneCatalog/SceneDef/SceneArea/zone/portal data + validation
     combat-contracts.ts 49  — PreviewFn/ApplyFn/ResolveEventFn/CombatPipeline(Deps)/PureDamageOptions
     combat.ts      595      — preview/apply/resolveEvent/createCombatPipeline/collectDotTicks/commitStatusTimers
     status.ts       89      — effectiveModifiers, speedMultiplier, damageTaken/DealtMultiplier, isStunned, hasStunStatus
     index.ts        13      — реэкспорт всего core
   sim/                      — живые модели состояния (тоже без DOM)
-    actor.ts       ~150     — Actor, StatusInstance, AbilityComponent/cast state, DodgeComponent, компоненты, createActor, attach/detach/hasComponent, isAlive
+    actor.ts       ~180     — Actor, StatusInstance, Ability/Dodge/Locomotion components, createActor, attach/detach/hasComponent, isAlive
     world.ts        153      — World, Bounds, Obstacle, createWorld, add/get/remove/actorCount, allocateSpawnId, serialize/deserialize
     scene.ts        new      — детерминированный runtime: текущая сцена, enter/exit зон, порталы/no-bounce
     scene-effects.ts new     — status/damage/safe zone rules через combat pipeline
     chunks.ts       new      — chunk grid, loaded neighbourhood and JSON chunk snapshots
     input.ts        55       — InputCommand (+dodge), DodgeRequest, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
     dodge.ts        new      — discrete movement dodge, 0.2 s invulnerability, 2000 ms cooldown, serializable state
+    locomotion.ts   new      — deterministic ground/fly waypoint movement, collision and status/cast/dodge ownership
     collision.ts   ~270     — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked, firstBlockingObstacle, navigationPoint
     pulls.ts       134      — PullState, applyPull, isPulled, clearPulls, tickPulls   (НЕ реэкспортируется из sim/index!)
     simulation.ts  ~190     — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
@@ -118,7 +125,7 @@ engine/
     boss.ts        867      — контроллер босса: state machine, геометрия зон, safeSpawn, tickBoss, detonate, tickDamage, applyBeatPull
     ai.ts          481      — движок решений: память, ситуация, интенты, скоринг, цепочки, профили   (НЕ реэкспортируется из sim/index!)
     summons.ts     276      — SummonInstance/Registry, spawnSummons, tickSummons, clearSummons       (НЕ реэкспортируется из sim/index!)
-    index.ts        new      — exports actor/world/input/abilities/dodge/collision/simulation/boss/scene/chunks + core/status
+    index.ts        new      — exports actor/world/input/abilities/dodge/locomotion/collision/simulation/boss/scene/chunks + core/status
   adapters/                 — DOM-адаптеры (вне чистого ядра)
     input-keyboard.ts  60   — KeyboardInputAdapter
     input-touch.ts    142   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
@@ -143,7 +150,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   265 тестов, включая chunks/persistence и skeleton content (см. §10)
+  unit/*.test.ts   272 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
   browser/smoke.mjs new     — Playwright smoke: boss portal, labels, chunks и localStorage save/load
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -208,7 +215,7 @@ release/polydungeon.html    — собранный однофайловый би
 - Явные `SceneLabelDef` попадают в `ViewState.labels` и рисуются Canvas2D и Three.js;
   labels порталов/зон продолжают использовать существующие zone labels.
 - Приёмка: `tests/unit/scene.test.ts` (11 тестов), `chunks.test.ts` (3), `persistence.test.ts`
-  (3) + browser smoke (24 проверки). Старые field/boss тесты продолжают проверять legacy-модель
+  (3) + browser smoke (27 проверок). Старые field/boss тесты продолжают проверять legacy-модель
   и не удаляются.
 
 ## 4. Ядро (`engine/core`)
@@ -472,11 +479,13 @@ interface CombatPipelineDeps { definitions: DefinitionSet;
 interface Stats { attack: number; defense: number }               // формулы не утверждены; default 0
 interface StatusInstance { statusId, sourceId, remainingMs, stacks, tickAccumMs, tickIndex,
   abilityId?, tickEveryMs?, tickAmount?, tickDamageType?, modifiers?, perStack?, stunAtStacks? }
-interface ActorComponents { statuses?: StatusInstance[]; ai?: {controllerId};
-  minion?: {ownerId, defId}; deployable?: {ownerId, defId, expiresAtMs?}; hazard?: {ownerId, defId, armedAtMs?} }
+interface ActorComponents { statuses?: StatusInstance[]; abilities?: AbilityComponent; dodge?: DodgeComponent;
+  locomotion?: { mode: 'ground'|'fly'; waypoints: Vec2[]; waypointIndex: number; speed: number; arrivalRadius: number };
+  ai?: {controllerId}; minion?: {ownerId, defId}; deployable?: {ownerId, defId, expiresAtMs?}; hazard?: {ownerId, defId, armedAtMs?} }
 interface Actor { id, defId, kind, team, pos: Vec2, vel: Vec2, hp, maxHp, stats, facing: Vec2,
   radius, speed, alive, immuneTo: DamageType[], invulnerable?, phase?: PhaseId, components }
-createActor({id, def, pos?, stats?})  // hp=maxHp, facing {0,1}, alive true, immuneTo копия def
+createActor({id, def, pos?, stats?})  // hp=maxHp, facing {0,1}, alive true, immuneTo копия def;
+  // def.locomotion создаёт owned LocomotionComponent; без него components остаётся {}
 attach/detach/hasComponent (компоненты; двойной attach бросает)
 isAlive(actor) = actor.alive && actor.hp > 0
 ```
@@ -513,10 +522,11 @@ right `['ArrowRight','d','D']`; диагональ нормализуется; `
   точная проверка dist < radius + a.radius после бродфазы.
 - `pushOutOfRect(p, radius, minX,minY,maxX,maxY)`: ближайшая точка rect; если центр внутри — выталкивание
   через ближайшую сторону.
-- **`resolveMove(world, actor, to): Vec2`** (чистая; вызывают симуляция, пуллы и миньоны):
+- **`resolveMove(world, actor, to, options?): Vec2`** (чистая; вызывают симуляция, пуллы и миньоны):
+  `options.ignoreObstacles` используется только fly locomotion и пропускает static walls;
   1. `clampToBounds(to, radius, world.bounds)`;
   2. статические препятствия: 2 прохода `pushOutOfRect`, затем снова clamp к bounds;
-  3. расталкивание с другими живыми акторами: 3 итерации; игрок (`team==='player'`) выталкивается
+  3. расталкивание с другими живыми акторами всегда остаётся: 3 итерации; игрок (`team==='player'`) выталкивается
      только из НЕ-игроков (`skipTeam = 'player'` — статичные враги не сдвигаются); при нулевом
      расстоянии сдвиг детерминированно по +x; после каждой итерации clamp к bounds.
 - **`segmentBlocked(obstacles, a, b, radius=0)`** — Liang–Barsky проверка пересечения отрезка с
@@ -534,6 +544,27 @@ right `['ArrowRight','d','D']`; диагональ нормализуется; `
 - **`resolveMove`** при ≥96 акторах разделяет тела через кэшированный пространственный хэш
   (ячейка 4, перестройка по штампу тика; кандидаты берутся живыми) вместо полного скана: на 1000
   врагах скан стоил ~340 мс/тик, хэш — ~11 мс/тик вместе с остальным тиком миньонов.
+
+### 5.4b `locomotion.ts` — opt-in autonomous patrol
+
+`engine/core/locomotion.ts` содержит serializable `LocomotionDef`:
+`{ mode: 'ground'|'fly', waypoints: Vec2[] (non-empty), speed?, arrivalRadius? }`.
+`createLocomotionDef` validates and deep-clones waypoints. `createActor` creates an owned
+`Actor.components.locomotion` only when `ActorDef.locomotion` is present; absent components
+preserve all legacy/input-driven behavior. `speed` defaults to `ActorDef.speed`, and
+`arrivalRadius` defaults to `0.25` world units.
+
+`tickLocomotion(world, dtMs)` runs inside `stepFixed` after ordinary input/dodge ownership
+and before status timers. Ground movement uses normal `resolveMove`; fly movement passes
+`ignoreObstacles: true`, so static walls are crossed while bounds and actor separation remain.
+Waypoints cycle in order; one waypoint is a destination that holds within arrival radius.
+`setLocomotionTarget(actor, target)` replaces the patrol with one destination. Casts root the
+actor, active dodge keeps its velocity, and `speedMultiplier` applies slow/stun rules. The
+view receives actual resolved velocity through `Actor.vel`, so procedural poses can use it
+without any renderer/gameplay coupling. The component is plain JSON data and survives
+actor/world/session snapshots. Current scene content does not activate it; vertical/full 3D
+flight and AI-driven target selection remain separate future stages. Primitive assembly
+serialization is not part of this locomotion contract and remains unreconciled.
 
 ### 5.5 `pulls.ts` (форсированное перемещение; НЕ в sim/index)
 ```ts
@@ -567,22 +598,26 @@ pendingDodges: DodgeRequest[]}`.
    direction; активный dodge движется по сохранённому direction через `resolveMove`, не перезаписывая
    `facing`; обычный movement во время этого окна пропускается;
 3. обычное движение: для каждого `[actorId, mv]` из `pendingMoves`: мёртвых/отсутствующих/активно
-   dodging пропустить; активный timed cast корнит актора; нулевой вектор — пропустить (но затем его
-   vel обнулится в конце); `effSpeed = actor.speed * speedMultiplier(actor)` (slow/stun);
-   `vel = mv * effSpeed`; `facing` = нормированный mv; `actor.pos = resolveMove(world, actor, pos + vel*dtSec)`;
-   затем у всех акторов БЕЗ записи в `pendingMoves` и без активного dodge — `vel = {0,0}`;
-4. статусы: для каждого живого актора `collectDotTicks(actor, dtMs)` → `resolveEvent` каждого тика →
+   dodging пропустить; активный timed cast корнит актора; акторы с `components.locomotion` пропускаются,
+   чтобы autonomous tick не двигал их дважды; нулевой вектор — пропустить (но затем его vel обнулится
+   в конце); `effSpeed = actor.speed * speedMultiplier(actor)` (slow/stun); `vel = mv * effSpeed`;
+   `facing` = нормированный mv; `actor.pos = resolveMove(world, actor, pos + vel*dtSec)`; затем у всех
+   акторов БЕЗ записи в `pendingMoves` и без активного dodge — `vel = {0,0}`;
+4. `tickLocomotion(world, dtMs)` двигает только actors с opt-in component (§5.4b);
+5. статусы: для каждого живого актора `collectDotTicks(actor, dtMs)` → `resolveEvent` каждого тика →
    `commitStatusTimers(actor, dtMs)`;
-5. `tickAbilityCasts` завершает due-касты; мёртвый/стуннутый caster отменяет cast, кулдаун не возвращается;
-6. `pendingActions` потребляются ровно один раз через `requestAbility` (unknown/cooldown/invalid target
+6. `tickAbilityCasts` завершает due-касты; мёртвый/стуннутый caster отменяет cast, кулдаун не возвращается;
+7. `pendingActions` потребляются ровно один раз через `requestAbility` (unknown/cooldown/invalid target
    отклоняются без запуска кулдауна); мгновенные касты обрабатываются через тот же combat pipeline;
-7. `world.tick += 1`.
+8. `world.tick += 1`.
 `engine/sim/abilities.ts`: `requestAbility`, `activateAbility`, `tickAbilityCasts`,
 `abilityCooldownRemaining`, `abilityCastView`, `cancelAbilityCast`. Cast/cooldown живут в optional
 `actor.components.abilities`, поэтому существующая actor/world JSON-сериализация сохраняет их;
 `game/persistence.ts` также сохраняет explicit actions в `pendingActions` и `pendingDodges`.
 Dodge state живёт в optional `actor.components.dodge` (`cooldownUntilMs`, `activeUntilMs`,
 `direction`, `speed`), поэтому actor/world/session JSON сохраняет и active window, и cooldown.
+`components.locomotion` также является plain JSON data и сохраняется теми же actor/world/session
+snapshot путями; это не меняет definition/view-only boundary для primitive assembly.
 `advance(sim, dtMs)`: paused/≤0 → 0; `accumulatorMs = clamp(acc + dtMs, 0, FIXED_STEP_MS*10)`
 (защита от спирали смерти); выполняет целые шаги `stepFixed(FIXED_STEP_MS)`, возвращает их число.
 `stepWithInputs(sim, dtMs, inputs)` = enqueue + stepFixed.
@@ -1303,7 +1338,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (222)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (272)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1311,6 +1346,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 | `combat.test.ts` | 30 | preview без мутаций; apply только по result; resolveEvent=preview+apply; attribution; noop; lethal clamp; иммунитет; pure bonus-vs-immune; mitigation hook; execution (валидный/escape/wrong phase/non-boss/no flag/недоступен в фазе/мёртвая цель/не автоматика); статусы (явность, element не накладывает, кап, неизвестный id); dotTick (collect→resolve, иммунитет, таймеры); spawn (чистый preview, индекс); bossAttack (гейт по фазе) |
 | `status.test.ts` | 13 | apply/remove; slow ×0.5, stun 0; перемножение модификаторов; vulnerability/weakness; модификаторы в dotTick/counterattack; pure игнорит модификаторы; DoT × стаки; истечение; сериализация; collect/commit разделение; perStack slow 0.85/0.70/0.55; stunAtStacks→freeze; валидация freeze-ссылок |
 | `simulation.test.ts` | 21 | fixed step детерминизм (побайтно); invalid dt; deserialize-продолжение; pause/advance-пауза; restart тем же сидом; cadence 1 шаг/кадр; 16 мс кадры; clamp спайков; движение/диагональ/скорость; no intent → vel 0; bounds clamp; расталкивание; resolveMove чистота; spatial hash; commandFromKeys; normalizeCommand; keyboard adapter; ввод через симуляцию; stepWithInputs; DoT через пайплайн в шагах |
+| `locomotion.test.ts` | 7 | validation/deep cloning; ground arrival/retarget; fly over static walls; input ownership and status speed; cast rooting; world and full-session JSON restore |
 | `boss.test.ts` | 25 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей); §6.6 окно смены фазы (неуязвимость/статусы/отложенный переход/leash); §6.7 параллельные угрозы (оба слота, урон, макс. 2, переход отложен любым слотом, leash чистит оба, неуязвимость фона); §6.8 aim-трекинг с локом (слежение/лок/поимка/валидация aimTrackLockMs) |
 | `ai.test.ts` | 16 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); pull-feasibility |
 | `field.test.ts` | 56 | вся полевая логика: валидация дефов; дремлющий босс/триггер; подсказки только в телеграф; leash-сброс; стены/дверь; chill→5 стаков→frozen; burn DoT; авто-атака (досягаемость/кд/мёртвая зона); босса нельзя бить спящим; геометрия всех форм; aim-повороты; покрытие enrage; execution в nova; полный лут-луп «спавн safe → выжил → победа»; фаза_2 на 50% (как в тесте) через отложенный переход; victory/death; ViewState-полнота/детерминизм; slam-танец (3 волны, красный/зелёный меняются); порядок волн; view: след+наливка; валидация стадий; cross «+»/«X»; crossfire чередование; геометрия битов; валидация cross/bar; спин: zoneRotationAt, спин-бар (стоит на зарядке, бьёт по живой ротации), персистентный тик, view-ротация; safeSpawn (рядом с игроком, внутри enrage∩радиуса, детерминизм); выживание в spawned safe; персистентный урон только внутри; случайный порядок паттернов без немедленного повтора; phase gating (p1 aimed+AoE, p2 +спины, p3 +enrage и ускорение); random active в [min,max]; неуязвимость кастера + повторное открытие окна; очистка неуязвимости при leash/окончании; конвейер саммонов (события+материализация); миньон (ходит, бьёт, убиваем, умирает с хозяином); хазард (арм, пульсы, истечение); деплой (пульс статуса, истечение); хук паттерна (спавн на телеграфе, leash чистит аддов, HUD «adds N»); валидация summon; **хук: тянет и стопит на stopDistance; колонна блокирует (LoS), открытое место — нет; уворот не ловится, ИИ не повторяет хук на кд; успешный хук планирует cleave (chain), промах — нет; ИИ: ranged-ответ на далёкого, melee вблизи (cleave на дистанции — только как chain-шаг)** |
@@ -1327,7 +1363,7 @@ debug teleport в training + применение chill; реальный hub po
 far-corner screenshot keeps the blue player visible. Реальный центральный hub portal открывает
 `boss`: проверяются legacy HUD/labels, dormant boss, arm в court, telegraph AI и return portal.
 Также проверяются HUD chunk count и реальный localStorage save → restart → load с сохранением
-сцены и suspended actor HP. Итого **24 проверки**. Debug buttons use `pointerdown` for open/close
+сцены и suspended actor HP. Итого **27 проверок**. Debug buttons use `pointerdown` for open/close
 and `.click()` for menu actions.
 Вызов: `npm run test:browser` (требуется Playwright Chromium).
 
@@ -1450,11 +1486,11 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (259), `npm run build`, `npm run test:browser` (27).
+13. Прогнать `tsc --noEmit`, `npm test` (272), `npm run build`, `npm run test:browser` (27).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 259/259; smoke 27/27; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 272/272; smoke 27/27; hub имеет три видимых портала;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
 порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;
@@ -1467,4 +1503,4 @@ field/boss критерии выше остаются регрессионной
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (222 теста: 216 существующих + 6 chunk/persistence).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (272 теста).

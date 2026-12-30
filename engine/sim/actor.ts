@@ -5,6 +5,8 @@
 import type { ActorDef, StatusModifiers } from '../core/definitions.js';
 import type { ActorKind, DamageType, PhaseId, Team } from '../core/types.js';
 import type { Vec2 } from '../core/math.js';
+import type { LocomotionDef } from '../core/locomotion.js';
+import { createLocomotionDef } from '../core/locomotion.js';
 
 /** Live stat block. Rates/scaling formulas are UNDECIDED — no balance constants here. */
 export interface Stats {
@@ -62,6 +64,29 @@ export interface DodgeComponent {
   speed?: number;
 }
 
+/** Serializable autonomous patrol state. Waypoints are cycled in order. */
+export interface LocomotionComponent {
+  mode: 'ground' | 'fly';
+  waypoints: Vec2[];
+  waypointIndex: number;
+  speed: number;
+  arrivalRadius: number;
+}
+
+export const DEFAULT_LOCOMOTION_ARRIVAL_RADIUS = 0.25;
+
+/** Create an owned live component from a validated serializable definition. */
+export function createLocomotionComponent(def: LocomotionDef, defaultSpeed: number): LocomotionComponent {
+  const locomotion = createLocomotionDef(def);
+  return {
+    mode: locomotion.mode,
+    waypoints: locomotion.waypoints,
+    waypointIndex: 0,
+    speed: locomotion.speed ?? defaultSpeed,
+    arrivalRadius: locomotion.arrivalRadius ?? DEFAULT_LOCOMOTION_ARRIVAL_RADIUS,
+  };
+}
+
 /**
  * Optional components. A generic actor MAY carry any of these; none are required, and
  * minions/deployables/hazards are represented by attached components rather than being
@@ -71,6 +96,7 @@ export interface ActorComponents {
   statuses?: StatusInstance[];
   abilities?: AbilityComponent;
   dodge?: DodgeComponent;
+  locomotion?: LocomotionComponent;
   ai?: { controllerId: string };
   minion?: { ownerId: string; defId: string };
   deployable?: { ownerId: string; defId: string; expiresAtMs?: number };
@@ -129,7 +155,9 @@ export function createActor(opts: CreateActorOptions): Actor {
     alive: true,
     immuneTo: def.immuneTo ? [...def.immuneTo] : [],
     phase: def.phase,
-    components: {},
+    components: def.locomotion
+      ? { locomotion: createLocomotionComponent(def.locomotion, def.speed) }
+      : {},
   };
 }
 

@@ -635,9 +635,15 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   presentation-only procedural idle/walk poses; generic flyer/crawler joint motion подготовлен
   для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped.
   Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet,
-  но намеренно не добавлены в scene placements: они имеют speed 0 и не означают flight
-  или gameplay locomotion. Анимационный rig, gameplay locomotion, внешние 3D-модели и Q10
-  elite content пока не реализованы. External assets не копируются.
+  но намеренно не добавлены в scene placements: они имеют speed 0 и не активируют locomotion.
+- **Opt-in locomotion (2026-12-30):** `ActorDef.locomotion` описывает serializable waypoints,
+  а `Actor.components.locomotion` хранит live patrol state. `ground` использует обычную
+  wall/actor collision; `fly` игнорирует static walls в существующей 2D flat, сохраняя bounds и actor
+  separation. Casts root movement, dodge сохраняет приоритет, statuses меняют speed. Component
+  включается в actor/world/session JSON; текущие scene content его не активируют. Vertical/full
+  3D flight, animated rig, внешние 3D-модели и Q10 elite content пока не реализованы.
+  Primitive assembly остаётся definition/view-only; его Actor/world serialization ещё не согласована.
+  External assets не копируются.
 - **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
   `InputCommand.actions`, targeting/range/AoE, damage/status effects, timed casts,
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
@@ -650,10 +656,11 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   через `requestAutoCast`; остальные способности пассивные/автоматические, других
   активных ability-контролов нет. Мобильный shell, настройки и codex можно готовить
   постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
-- Для модульных врагов следующим слоем нужны: animation clips/full 3D rig и отдельная
-  gameplay locomotion system. Базовая content validation, data-only primitive assembly,
-  skeleton contract, examples для всех четырёх категорий, статический renderer integration
-  и procedural view animation уже есть; ability runtime сам по себе меш-сборку не создаёт.
+- Для модульных врагов следующим слоем нужны: animation clips/full 3D rig, vertical flight
+  и AI/Q10 content. Opt-in ground/fly patrol runtime уже есть. Базовая content validation,
+  data-only primitive assembly, skeleton contract, examples для всех четырёх категорий,
+  статический renderer integration и procedural view animation также уже есть; ability runtime
+  сам по себе меш-сборку не создаёт.
 
 ## Ограничение доставки (зафиксировано 2026-12-30)
 

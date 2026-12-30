@@ -113,11 +113,6 @@ function estimateCellSize(world: World): number {
   return Math.max(16, maxR * 2);
 }
 
-/**
- * Resolve a proposed move for `actor` from `from` to `to` against static obstacles
- * (other living actors as circles) and arena bounds. Pure: returns the resolved
- * position. Movement blocking is positional only — damage/rules stay in the pipeline.
- */
 /** Push a circle out of an axis-aligned rectangle (nearest-edge resolution). */
 export function pushOutOfRect(p: Vec2, radius: number, minX: number, minY: number, maxX: number, maxY: number): Vec2 {
   // Nearest point of the rect to the circle center
@@ -189,13 +184,24 @@ export function spawnWallSegment(world: World, a: Vec2, b: Vec2, thickness: numb
   return addTemporaryObstacles(world, rects, ttlMs);
 }
 
-export function resolveMove(world: World, actor: Actor, to: Vec2): Vec2 {
+export interface ResolveMoveOptions {
+  /** Fly mode ignores static walls, while bounds and actor separation still apply. */
+  ignoreObstacles?: boolean;
+}
+
+/**
+ * Resolve a proposed move for `actor` to `to` against static obstacles (unless
+ * `ignoreObstacles` is set), other living actors as circles, and arena bounds. Pure:
+ * returns the resolved position. Movement blocking is positional only — damage/rules
+ * stay in the pipeline.
+ */
+export function resolveMove(world: World, actor: Actor, to: Vec2, options: ResolveMoveOptions = {}): Vec2 {
   pruneExpiredObstacles(world);
   let p = clampToBounds(to, actor.radius, world.bounds);
 
   // Static obstacles (walls): push the circle out (2 passes handles corners).
   const obstacles = world.obstacles;
-  if (obstacles && obstacles.length) {
+  if (!options.ignoreObstacles && obstacles && obstacles.length) {
     for (let pass = 0; pass < 2; pass++) {
       for (const o of obstacles) {
         p = pushOutOfRect(p, actor.radius, o.minX, o.minY, o.maxX, o.maxY);
