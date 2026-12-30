@@ -1,6 +1,7 @@
 // game/render/renderer2d.ts
-// Canvas2D fallback renderer — top-down flat view driven by the same ViewState as the
-// 3D renderer. Used when WebGL2 is unavailable (old devices, restrictive iframes).
+// Alternate Canvas2D adapter — top-down flat view driven by the same ViewState as the
+// 3D renderer. The main runtime always uses renderer3d; this adapter remains covered by
+// unit tests and is not an automatic WebGL fallback.
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
 import { layoutScreenPlates } from '../actor-label.js';

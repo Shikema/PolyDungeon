@@ -163,7 +163,7 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
   **280/280 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (755 552 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  (747 779 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
@@ -177,11 +177,18 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   имеет приоритет над собственным `followUp` паттерна для этого шага. Валидация проверяет все
   уровни `next` и их cross-references. Это bounded tactical-chain upgrade, а не group
   coordination, adaptive behavior или завершённый Deep AI core.
+- [x] **Always 3D runtime (2026-12-30):** `game/main.ts` всегда создаёт
+  `createRenderer3D(canvas)`, включая телефоны и touch-устройства. Touch-стик и DODGE
+  остаются независимыми от рендера. Автоматический выбор Canvas2D по touch и fallback
+  при ошибке WebGL отключены: ошибка инициализации показывается через startup banner.
+  `renderer2d.ts` сохранён как отдельный unit-tested адаптер, но не используется runtime;
+  browser smoke проверяет WebGL2 в touch-сценарии.
 - [x] **Playground readability pass (2026-12-30):** scene view now supplies explicit camera
   framing for hub/training/trial and frames the dormant boss court together with its entrance.
   Retained suspended actors are visible in the view without becoming simulation-active;
-  portal/info labels are decluttered, and touch devices use the readable top-down Canvas2D
-  adapter while desktop retains Three.js. No future game scene or combat rules were added.
+  portal/info labels are decluttered. The original readability pass used the readable top-down
+  Canvas2D adapter on touch devices; the current runtime always uses Three.js (see the always-3D
+  increment above). No future game scene or combat rules were added.
 - [x] **Playground accents (2026-12-30):** both renderers now have a subtle 4-unit floor grid
   and restrained neutral target rings for live targets. Player, hazards and deployables are excluded;
   the accents are presentation-only and do not change combat or scene rules.
@@ -246,7 +253,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
     интерпретировал `$&`/`$'` в минифицированном three.js и вставлял HTML внутрь скрипта;
     исправлено на функцию-замену; сборка → `release/polydungeon.html`, копия `polydungeon_slice.html`.
   - добавлена видимая диагностика ошибок (баннер #err + перехват error/unhandledrejection);
-  - Canvas2D-фолбэк рендера (плоские квадраты/зоны) при недоступном WebGL2 — `game/render/renderer2d.ts`;
+  - в исходном fix был добавлен Canvas2D-фолбэк (`game/render/renderer2d.ts`); текущий runtime
+    всегда использует 3D, поэтому этот адаптер больше не вызывается автоматически;
   - тач-управление: виртуальный стик (левая часть экрана) + кнопка ⚔ — `engine/adapters/input-touch.ts`;
   - §8-требование «browser smoke tests»: `tests/browser/smoke.mjs` (`npm run test:browser`,
     headless Chromium через playwright: ошибки/канвас/HUD/тач-кнопка). Всё зелёное.

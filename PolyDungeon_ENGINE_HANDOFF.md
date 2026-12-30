@@ -156,7 +156,7 @@ game/
   view-state.ts     93      — ViewState/ViewZone/ViewActor/ViewWall/ViewLabel
   debug-menu.ts    186     — DOM-меню отладки + Save session / Load session
   render/renderer3d.ts 1027 — three.js: legacy cubes + instanced primitive part pools, zones, camera
-  render/renderer2d.ts 465  — Canvas2D fallback with legacy squares and primitive parts
+  render/renderer2d.ts 465  — alternate Canvas2D adapter (unit-tested; not used by main runtime)
   main.ts          334     — точка входа: цикл, ввод, HUD, overlay, debug, localStorage save/load, window.__pd
   index.html        ~35     — каркас страницы + маркер <script src="./bundle.js"></script>
 scripts/
@@ -178,7 +178,9 @@ release/polydungeon.html    — собранный однофайловый би
 ## 3. Инварианты архитектуры (жёсткие правила проекта)
 
 1. **Разделение симуляции и рендера**: движок — 2D-симуляция в мировых координатах;
-   desktop рендер — 3D-кубы (three.js), touch/fallback — top-down Canvas2D.
+   runtime рендер — всегда 3D-кубы (three.js), включая touch-устройства. Canvas2D
+   adapter остаётся отдельным unit-tested адаптером, но main не переключается на него
+   автоматически и не использует его как WebGL fallback.
 2. **Чистое ядро**: в `engine/` нет DOM/canvas/three; всё детерминировано сидом
    (`world.rng`, mulberry32) — одинаковый ввод ⇒ побайтно одинаковое состояние.
 3. **Один боевой путь**: прямой урон, DoT-тики, контратаки, execute, статусы, спавны,
@@ -229,8 +231,9 @@ release/polydungeon.html    — собранный однофайловый би
 - Явные `SceneLabelDef` попадают в `ViewState.labels` и рисуются Canvas2D и Three.js;
   portal map labels используют destination name, а info-zone instructions вынесены в явные scene signs.
 - Playground framing (2026-12-30): `worldSessionView` задаёт `focusRect` для hub/training/trial,
-  а dormant boss scene frames both the court and its entrance. Touch devices use the top-down
-  Canvas2D adapter for readable portrait composition; desktop keeps the Three.js view.
+  а dormant boss scene frames both the court and its entrance. The runtime always uses the
+  Three.js view, including on touch devices; touch input is independent of the renderer.
+  The Canvas2D adapter is not selected automatically.
 - Playground accents (2026-12-30): both renderers draw a subtle 4-unit floor grid and neutral
   target rings for live targets. Player, hazards and deployables are excluded; this is presentation only.
 - Enemy status plates (2026-12-30): ordinary enemies/dummies and bosses receive optional display
@@ -1331,7 +1334,7 @@ link 0x93c5fd`. `zoneOrder`: link 40 > safe 30 > danger-наливка 20 > dang
 `resize()` читает window.innerWidth/Height, ставит `camera.aspect`; `render(view)` при изменении
 arena/focusRect/focus пересчитывает камеру. Экспорт `createRenderer3D(canvas) → {resize, render, dispose}`.
 
-### 8.6 `render/renderer2d.ts` (Canvas2D фолбэк)
+### 8.6 `render/renderer2d.ts` (alternate Canvas2D adapter; not used by main)
 Тот же ViewState; палитра строковая (`'#ef4444'` и т.д.). Камера: rectFit → `scale = min(cssW/
 (rect.w+1), cssH/(rect.h+1))`, центр rect; большая карта → `scale = min(cssW/34, cssH/30)`, оффсет
 следует focus; малая → `scale = min(cssW/(arenaW+1), cssH/(arenaH+1))`, центр (0,0) (2D считает
@@ -1349,8 +1352,10 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 «Active multi-scene map».
 - `showNotice(text, kind)` — баннер `#err` внизу; глобальные `error` и `unhandledrejection` тоже
   показываются; запуск `main()` в try/catch («Ошибка запуска: …»).
-- Создание: `field = createField()`; `paused=false; simSpeed=1`; рендер — `createRenderer3D(canvas)`,
-  при исключении — `createRenderer2D` + info-баннер «WebGL недоступен…».
+- Создание: `field = createField()`; `paused=false; simSpeed=1`; рендер — всегда
+  `createRenderer3D(canvas)`, включая touch-устройства. При ошибке инициализации WebGL
+  внешний startup handler показывает «Ошибка запуска»; автоматического перехода в
+  `createRenderer2D` нет.
 - Ввод: `kb = new KeyboardInputAdapter({actorId:'player'})`, `touch = createTouchControls({actorId:
   'player'})`; `currentCommand()` складывает клавиатуру и стик (если enabled), длина клэмпится к 1.
 - `hint.textContent`: тач — «Drag on the left — move (WASD works too). Attack is automatic. ⚙ debug /
@@ -1398,7 +1403,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (755 552 байта ≈ 738 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (747 779 байта ≈ 730 KB, один автономный файл).
 
 ---
 
