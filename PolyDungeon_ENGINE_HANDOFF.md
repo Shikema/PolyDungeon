@@ -41,8 +41,10 @@
   prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
   Data-only primitive assemblies, skeleton joints/sockets, static pose resolution,
   view/renderer integration and presentation-only procedural view animation are implemented.
-  Animated rigs, gameplay locomotion, external models and Q10 elite content are still NOT implemented.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **264/264** юнит-тестов
+  Serializable biped/quadruped/flyer/crawler examples are registered; flyer/crawler are
+  content definitions only (not scene placements, speed 0). Animated rigs, gameplay
+  locomotion, external models and Q10 elite content are still NOT implemented.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **265/265** юнит-тестов
   (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton and procedural content); браузерный smoke — **27/27**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
@@ -122,7 +124,7 @@ engine/
     input-touch.ts    142   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
 game/
   content/scenes.ts new     — ACTIVE MAP: hub + training + trial + boss, portals, zones and labels
-  content/skeletons.ts new  — original biped/quadruped skeletons and ordinary enemy assemblies
+  content/skeletons.ts new  — serializable biped/quadruped/flyer/crawler skeletons and assemblies
   assembly-view.ts new      — view-only assembly cloning, socket resolution and procedural pose input
   procedural-animation.ts new — presentation-only idle/walk/fly/crawler joint overrides
   world.ts         new      — multi-scene session + chunk load/unload and suspended actor state
@@ -141,7 +143,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   259 теста, включая chunks/persistence и skeleton content (см. §10)
+  unit/*.test.ts   265 тестов, включая chunks/persistence и skeleton content (см. §10)
   browser/smoke.mjs new     — Playwright smoke: boss portal, labels, chunks и localStorage save/load
 release/polydungeon.html    — собранный однофайловый билд
 ```

@@ -11,6 +11,8 @@ import type { SkeletonDef, SkeletonJointDef, SkeletonSocketDef } from '../../eng
 
 export const BIPED_SKELETON_ID = 'trial_biped_sentinel';
 export const QUADRUPED_SKELETON_ID = 'trial_quadruped_sentinel';
+export const FLYER_SKELETON_ID = 'trial_flyer_sentinel';
+export const CRAWLER_SKELETON_ID = 'trial_crawler_sentinel';
 
 function joint(id: string, offset: EnemyPartVec3, parentId?: string): SkeletonJointDef {
   return { id, offset: { ...offset }, ...(parentId !== undefined ? { parentId } : {}) };
@@ -90,7 +92,58 @@ export const QUADRUPED_SKELETON = createSkeleton({
   ],
 });
 
-export const WORLD_SKELETONS: SkeletonDef[] = [BIPED_SKELETON, QUADRUPED_SKELETON];
+export const FLYER_SKELETON = createSkeleton({
+  id: FLYER_SKELETON_ID,
+  kind: 'flyer',
+  joints: [
+    joint('root', { x: 0, y: 0, z: 0 }),
+    joint('body', { x: 0, y: 0, z: 0.9 }, 'root'),
+    joint('head', { x: 0, y: -0.55, z: 0.18 }, 'body'),
+    joint('wing_left', { x: -0.65, y: 0, z: 0.12 }, 'body'),
+    joint('wing_right', { x: 0.65, y: 0, z: 0.12 }, 'body'),
+    joint('tail', { x: 0, y: 0.55, z: 0 }, 'body'),
+  ],
+  sockets: [
+    socket('body_socket', 'body'),
+    socket('head_socket', 'head'),
+    socket('wing_left_socket', 'wing_left'),
+    socket('wing_right_socket', 'wing_right'),
+    socket('tail_socket', 'tail'),
+  ],
+});
+
+export const CRAWLER_SKELETON = createSkeleton({
+  id: CRAWLER_SKELETON_ID,
+  kind: 'crawler',
+  joints: [
+    joint('root', { x: 0, y: 0, z: 0 }),
+    joint('body', { x: 0, y: 0, z: 0.35 }, 'root'),
+    joint('head', { x: 0, y: -0.55, z: 0.1 }, 'body'),
+    joint('segment_0', { x: 0, y: 0.55, z: 0 }, 'body'),
+    joint('segment_1', { x: 0, y: 0.55, z: 0 }, 'segment_0'),
+    joint('leg_0', { x: -0.55, y: -0.2, z: -0.12 }, 'body'),
+    joint('leg_1', { x: 0.55, y: -0.2, z: -0.12 }, 'body'),
+    joint('leg_2', { x: -0.6, y: 0.1, z: -0.12 }, 'segment_0'),
+    joint('leg_3', { x: 0.6, y: 0.1, z: -0.12 }, 'segment_0'),
+  ],
+  sockets: [
+    socket('body_socket', 'body'),
+    socket('head_socket', 'head'),
+    socket('segment_0_socket', 'segment_0'),
+    socket('segment_1_socket', 'segment_1'),
+    socket('leg_0_socket', 'leg_0'),
+    socket('leg_1_socket', 'leg_1'),
+    socket('leg_2_socket', 'leg_2'),
+    socket('leg_3_socket', 'leg_3'),
+  ],
+});
+
+export const WORLD_SKELETONS: SkeletonDef[] = [
+  BIPED_SKELETON,
+  QUADRUPED_SKELETON,
+  FLYER_SKELETON,
+  CRAWLER_SKELETON,
+];
 
 export const WORLD_BIPED: ActorDef = {
   id: 'trial_biped',
@@ -136,6 +189,53 @@ export const WORLD_QUADRUPED: ActorDef = {
       part('leg_fr', 'box', 'leg_fr_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
       part('leg_bl', 'box', 'leg_bl_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
       part('leg_br', 'box', 'leg_br_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
+    ],
+  }),
+};
+
+export const WORLD_FLYER: ActorDef = {
+  id: 'trial_flyer',
+  kind: 'enemy',
+  team: 'enemy',
+  maxHp: 80,
+  radius: 0.7,
+  speed: 0,
+  assembly: createEnemyAssembly({
+    id: 'trial_flyer_assembly',
+    skeletonId: FLYER_SKELETON_ID,
+    parts: [
+      part('body', 'cylinder', 'body_socket', { x: 1, y: 1.25, z: 0.55 }, 0x475569),
+      part('head', 'sphere', 'head_socket', { x: 0.5, y: 0.5, z: 0.45 }, 0x94a3b8),
+      part('wing_left', 'box', 'wing_left_socket', { x: 1.1, y: 0.45, z: 0.12 }, 0x64748b, {
+        offset: { x: -0.45, y: 0, z: 0 },
+      }),
+      part('wing_right', 'box', 'wing_right_socket', { x: 1.1, y: 0.45, z: 0.12 }, 0x64748b, {
+        offset: { x: 0.45, y: 0, z: 0 },
+      }),
+      part('tail', 'cone', 'tail_socket', { x: 0.22, y: 0.22, z: 0.65 }, 0xf59e0b, { rotationYDeg: 45 }),
+    ],
+  }),
+};
+
+export const WORLD_CRAWLER: ActorDef = {
+  id: 'trial_crawler',
+  kind: 'enemy',
+  team: 'enemy',
+  maxHp: 80,
+  radius: 0.7,
+  speed: 0,
+  assembly: createEnemyAssembly({
+    id: 'trial_crawler_assembly',
+    skeletonId: CRAWLER_SKELETON_ID,
+    parts: [
+      part('body', 'cylinder', 'body_socket', { x: 1, y: 1.25, z: 0.45 }, 0x475569),
+      part('head', 'sphere', 'head_socket', { x: 0.5, y: 0.5, z: 0.4 }, 0x94a3b8),
+      part('segment_0', 'sphere', 'segment_0_socket', { x: 0.65, y: 0.65, z: 0.5 }, 0x64748b),
+      part('segment_1', 'sphere', 'segment_1_socket', { x: 0.55, y: 0.55, z: 0.45 }, 0x64748b),
+      part('leg_0', 'box', 'leg_0_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
+      part('leg_1', 'box', 'leg_1_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
+      part('leg_2', 'box', 'leg_2_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
+      part('leg_3', 'box', 'leg_3_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
     ],
   }),
 };

@@ -7,7 +7,7 @@ import type { AbilityDef, ActorDef, StatusDef } from '../../engine/core/definiti
 import { createEnemyAssembly } from '../../engine/core/assembly.js';
 import type { SceneCatalog, SceneDef } from '../../engine/core/scene.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT, FIELD_ARENA, bossCourtObstacles } from './field.js';
-import { WORLD_BIPED, WORLD_QUADRUPED } from './skeletons.js';
+import { WORLD_BIPED, WORLD_CRAWLER, WORLD_FLYER, WORLD_QUADRUPED } from './skeletons.js';
 
 export const BOSS_SCENE_ID = 'boss';
 
@@ -69,7 +69,15 @@ export const WORLD_GUARD: ActorDef = {
   }),
 };
 
-export const WORLD_ACTOR_DEFS: ActorDef[] = [WORLD_PLAYER, WORLD_DUMMY, WORLD_GUARD, WORLD_BIPED, WORLD_QUADRUPED];
+export const WORLD_ACTOR_DEFS: ActorDef[] = [
+  WORLD_PLAYER,
+  WORLD_DUMMY,
+  WORLD_GUARD,
+  WORLD_BIPED,
+  WORLD_QUADRUPED,
+  WORLD_FLYER,
+  WORLD_CRAWLER,
+];
 
 export const WORLD_STATUSES: StatusDef[] = [
   {
