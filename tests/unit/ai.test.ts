@@ -231,24 +231,28 @@ test('ai: the boss does not stack adds while adjutants are alive', () => {
   stepField(s, IDLE);
   s.pipe.resolveEvent(s.world, damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 290 }));
   stepField(s, IDLE);
+  // Count adjutants CASTS (main-rotation starts), not sampled steps: a cast is
+  // "stacking" only when adds were already up BEFORE the deciding step — the cast's
+  // own summons appear during its telegraph and must not count against it.
   let castsWithAdds = 0;
-  let totalWithAdds = 0;
+  let totalCasts = 0;
+  let lastCursor = -1;
   for (let i = 0; i < 90000; i++) {
     s.player.hp = 100;
     s.boss.hp = 110;
     // Keep the player alive and standing still so only the AI behaviour is measured.
-    for (const a of s.world.actors.values()) if (a.team === 'enemy' && a.alive === false) { /* dead is fine */ }
+    const addsBefore = s.world.summons?.byId.size ?? 0;
     stepField(s, IDLE);
-    const adds = s.world.summons?.byId.size ?? 0;
-    if (adds > 0) {
-      totalWithAdds += 1;
-      const id = s.ctl.lastPatternId;
-      if (id === 'adjutants') castsWithAdds += 1;
+    if (s.ctl.patternCursor !== lastCursor) {
+      lastCursor = s.ctl.patternCursor;
+      if (s.ctl.lastPatternId === 'adjutants') {
+        totalCasts += 1;
+        if (addsBefore > 0) castsWithAdds += 1;
+      }
     }
   }
   // While adds are up the boss should almost never choose the summon pattern again.
-  assert.ok(castsWithAdds <= 2, `adjutants re-cast while adds alive: ${castsWithAdds}`);
-  assert.ok(totalWithAdds >= 0);
+  assert.ok(castsWithAdds <= 1, `adjutants re-cast while adds alive: ${castsWithAdds} of ${totalCasts} casts`);
 });
 
 test('ai: determinism — the same seed replays the same decisions', () => {
@@ -291,6 +295,8 @@ test('ai: evaluateIntents — the situation asks for the right intents', () => {
   // Far player → zone + hook (visible, in band), no engage.
   const far = ids({ playerDist: 11 });
   assert.ok(far.includes('zone') && far.includes('hook') && !far.includes('engage'));
+  // Just beyond melee reach the hook intent already applies (punish the retreat).
+  assert.ok(ids({ playerDist: 4.5 }).includes('hook'));
   // Blocked sight → no hook intent.
   assert.ok(!ids({ playerDist: 11, losBlocked: true }).includes('hook'));
   // Out of hook band → no hook intent.

@@ -446,6 +446,14 @@ export interface BossPatternStage {
   randomActiveMs?: { min: number; max: number };
   /** Forced displacement on the active window (hook/drag). See PullSpec. */
   pull?: PullSpec;
+  /**
+   * Aim tracking (requires aimAtPlayer on the pattern): while the beat telegraphs,
+   * the aim rotation follows the first living player-team actor until this many ms
+   * BEFORE the active window, then locks. Gives aimed casts (e.g. a hook) a
+   * readable tracking windup with a final dodge window. Absent = aim fixed at cast
+   * start. Must be < telegraphMs.
+   */
+  aimTrackLockMs?: number;
 }
 
 /**
@@ -484,6 +492,8 @@ export interface BossPatternDef {
   randomActiveMs?: { min: number; max: number };
   /** Forced displacement on the active window (single-shot patterns): see PullSpec. */
   pull?: PullSpec;
+  /** Aim tracking lock (single-shot patterns): see BossPatternStage.aimTrackLockMs. */
+  aimTrackLockMs?: number;
   /**
    * Multi-stage pattern: an ordered list of `telegraph → active` beats. Each stage has
    * its own telegraph, geometry and hit. When present, it REPLACES the single-shot
@@ -504,6 +514,14 @@ export interface BossPatternDef {
    * starts: the zones are rotated by (aim angle). Shapes face +x before rotation.
    */
   aimAtPlayer?: boolean;
+  /**
+   * Background threat: when the controller enables parallel threats
+   * (`parallelThreats`), this pattern is cast in the BACKGROUND slot concurrently
+   * with a main pattern (max 2 attacks live: one main + one background). Without
+   * parallel threats it is never cast, and it is never part of the main rotation.
+   * A phase must keep at least one non-parallel pattern as its main rotation.
+   */
+  parallel?: boolean;
   /**
    * AI hints: how attractive this pattern is in a given situation (player distance,
    * recent usage, adds). Absent = neutral (score 1).  See engine/sim/ai.ts.
@@ -528,6 +546,7 @@ export function validateBossPatternDef(def: unknown): string[] {
     }
   }
   if (typeof d.recoveryMs !== 'number' || !(d.recoveryMs > 0)) errs.push('recoveryMs must be > 0');
+  if (d.parallel !== undefined && typeof d.parallel !== 'boolean') errs.push('parallel must be a boolean when present');
   const hasStages = d.stages !== undefined;
   if (!hasStages) {
     for (const k of ['telegraphMs', 'activeMs'] as const) {
@@ -631,6 +650,13 @@ export function validateBossPatternDef(def: unknown): string[] {
         if (typeof ra.min === 'number' && typeof ra.max === 'number' && !(ra.max >= ra.min)) {
           errs.push(`${path}.randomActiveMs.max must be >= min`);
         }
+      }
+    }
+    if (obj.aimTrackLockMs !== undefined) {
+      if (typeof obj.aimTrackLockMs !== 'number' || !Number.isFinite(obj.aimTrackLockMs) || obj.aimTrackLockMs < 0) {
+        errs.push(`${path}.aimTrackLockMs must be a finite number >= 0 when present`);
+      } else if (typeof obj.telegraphMs === 'number' && obj.aimTrackLockMs >= obj.telegraphMs) {
+        errs.push(`${path}.aimTrackLockMs must be < telegraphMs when present`);
       }
     }
     if (obj.pull !== undefined) {

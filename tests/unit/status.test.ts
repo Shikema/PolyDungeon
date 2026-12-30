@@ -218,7 +218,7 @@ test('status: collectDotTicks/commitStatusTimers stay pure-read vs timer-commit 
 });
 
 // ---------------------------------------------------------------------------
-// Stack-proportional slow + freeze-into-stun (user round 2026-12-30).
+// Stack-proportional slow + freeze-into-stun.
 // ---------------------------------------------------------------------------
 
 test('status: perStack slow is PROPORTIONAL to stacks — 1 → 0.85, 2 → 0.70, 3 → 0.55; capped at 0', () => {

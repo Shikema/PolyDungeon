@@ -20,8 +20,7 @@ export type ActorKind =
 
 export type Team = 'player' | 'enemy' | 'neutral';
 
-// Explicit boss phase identity. DO NOT inherit v4's zero-based `e.ph === 1` implicit
-// contract — phase ids are named and their order is defined explicitly here.
+// Explicit boss phase identity: phase ids are named and their order is defined here.
 export type PhaseId = 'phase_1' | 'phase_2' | 'phase_3' | 'phase_4';
 export const PHASE_ORDER: readonly PhaseId[] = ['phase_1', 'phase_2', 'phase_3', 'phase_4'];
 

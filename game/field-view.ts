@@ -3,7 +3,7 @@
 // depends on the concrete map. All fuzzy geometry (aim rotation, telegraph growth)
 // is resolved here into world-space zones.
 
-import { bossStage, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
+import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -110,7 +110,9 @@ export function fieldView(s: FieldSession): ViewState {
 
   const stage = bossStage(s.ctl);
   let bossColor = 0xa855f7;
+  const phaseShift = isPhaseTransition(s.ctl);
   if (!s.fight.armed) bossColor = 0x6d5a8f; // dormant: dimmed purple
+  else if (phaseShift) bossColor = 0x38bdf8; // cyan: phase shift
   else if (s.boss.invulnerable === true) bossColor = 0xfbbf24; // golden: casting, untouchable
   else if (stage === 'recovery') bossColor = 0x22c55e;
   else if (stage === 'active') bossColor = 0xef4444;
@@ -141,37 +143,43 @@ export function fieldView(s: FieldSession): ViewState {
   // of the cast (so you know where it lands), while the bright fill inside it grows
   // with the cast progress and reaches full size exactly at detonation.
   const atk = s.fight.armed ? s.ctl.attack : null;
-  if (atk) {
-    const pattern: BossPatternDef = s.defs.bossPatterns.get(atk.patternId);
+  const bgAtk = s.fight.armed ? s.ctl.backgroundAttack : null;
+  // Both slots draw their telegraphs (main first, then the background threat).
+  let anyRecovery = false;
+  for (const a of s.fight.armed ? activeAttacks(s.ctl) : []) {
+    const pattern: BossPatternDef = s.defs.bossPatterns.get(a.patternId);
     const beats = patternBeats(pattern);
-    const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
-    const o = atk.origin;
-    if (beat && (atk.stage === 'telegraph' || atk.stage === 'active')) {
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, a.stageIndex))];
+    const o = a.origin;
+    if (beat && (a.stage === 'telegraph' || a.stage === 'active')) {
       const progress =
-        atk.stage === 'telegraph' ? Math.min(1, Math.max(0, atk.stageElapsedMs / beat.telegraphMs)) : 1;
+        a.stage === 'telegraph' ? Math.min(1, Math.max(0, a.stageElapsedMs / beat.telegraphMs)) : 1;
       // Rotation time: charge-spin beats turn during the telegraph and freeze at the
       // telegraph-end angle when detonating; persistent spin beats (`spinDuring:
       // 'active'`) charge still and rotate LIVE through the active window.
-      const elapsed = beatSpinElapsed(beat, atk.stage, atk.stageElapsedMs);
+      const elapsed = beatSpinElapsed(beat, a.stage, a.stageElapsedMs);
       // 1) Footprint: full-size outline + faint fill — visible from the first frame.
-      zones.push(toViewZone(beat.dangerArea, o, atk.aimDeg, 1, 'danger', atk.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+      zones.push(toViewZone(beat.dangerArea, o, a.aimDeg, 1, 'danger', a.stage === 'active' ? 0.28 : 0.08, true, elapsed));
       // 2) Filling core: bright fill that GROWS with the cast (no extra outline).
-      const fillGrowth = atk.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
+      const fillGrowth = a.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
       const fillOpacity =
-        atk.stage === 'telegraph' ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(t / 90)) : 0.62;
-      zones.push(toViewZone(beat.dangerArea, o, atk.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
+        a.stage === 'telegraph' ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(t / 90)) : 0.62;
+      zones.push(toViewZone(beat.dangerArea, o, a.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
       for (const safe of beat.safeSegments ?? []) {
-        zones.push(toViewZone(safe, o, atk.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(t / 140), true, elapsed));
+        zones.push(toViewZone(safe, o, a.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(t / 140), true, elapsed));
       }
       // Random safe circle spawned near the player (safeSpawn rule): origin-relative,
       // not aim-rotated. Full size immediately at beat entry.
-      for (const safe of atk.spawnedSafe ?? []) {
+      for (const safe of a.spawnedSafe ?? []) {
         zones.push(toViewZone(safe, o, 0, 1, 'safe', 0.34 + 0.08 * Math.sin(t / 140), true, 0));
       }
-    } else if (atk.stage === 'recovery') {
-      const r = s.boss.radius * 2.4;
-      zones.push({ shape: { shape: 'circle', radius: r }, offset: { x: s.boss.pos.x, y: s.boss.pos.y }, color: 'safe', radius: r, opacity: 0.16 });
+    } else if (a.stage === 'recovery') {
+      anyRecovery = true;
     }
+  }
+  if (anyRecovery) {
+    const r = s.boss.radius * 2.4;
+    zones.push({ shape: { shape: 'circle', radius: r }, offset: { x: s.boss.pos.x, y: s.boss.pos.y }, color: 'safe', radius: r, opacity: 0.16 });
   }
 
   // Active pulls (hooks/drags): draw the tether from the caster to the dragged actor
@@ -205,19 +213,29 @@ export function fieldView(s: FieldSession): ViewState {
 
   // The cue text belongs to the CURRENT telegraph only (content `hint`), or to the
   // punish window. Dormant boss → no text at all.
-  let msg = '';
-  if (atk) {
-    if (atk.stage === 'telegraph') {
-      const pattern = s.defs.bossPatterns.get(atk.patternId);
+  // One cue line: the MAIN cast's text wins; the background threat's hint shows only
+  // when the main slot has no cue of its own (its telegraph still draws on the floor).
+  const cueOf = (a: NonNullable<typeof atk>): string => {
+    if (a.stage === 'telegraph') {
+      const pattern = s.defs.bossPatterns.get(a.patternId);
       const beats = patternBeats(pattern);
-      const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
-      msg = beat?.hint ?? pattern.hint ?? '';
-    } else if (atk.stage === 'active') {
-      const pattern = s.defs.bossPatterns.get(atk.patternId);
-      const b = patternBeats(pattern)[Math.max(0, Math.min(patternBeats(pattern).length - 1, atk.stageIndex))];
-      msg = b?.damageTickMs !== undefined ? (b?.hint ?? pattern.hint ?? '') : '';
+      const beat = beats[Math.max(0, Math.min(beats.length - 1, a.stageIndex))];
+      return beat?.hint ?? pattern.hint ?? '';
     }
-    else if (atk.stage === 'recovery') msg = 'PUNISH WINDOW — attack!';
+    if (a.stage === 'active') {
+      const pattern = s.defs.bossPatterns.get(a.patternId);
+      const b = patternBeats(pattern)[Math.max(0, Math.min(patternBeats(pattern).length - 1, a.stageIndex))];
+      return b?.damageTickMs !== undefined ? (b?.hint ?? pattern.hint ?? '') : '';
+    }
+    return 'PUNISH WINDOW — attack!';
+  };
+  let msg = '';
+  if (phaseShift) {
+    msg = 'PHASE SHIFT — boss invulnerable!';
+  } else if (atk) {
+    msg = cueOf(atk) || (bgAtk ? cueOf(bgAtk) : '');
+  } else if (bgAtk) {
+    msg = cueOf(bgAtk);
   }
 
   let zoneNote = '';
@@ -234,7 +252,7 @@ export function fieldView(s: FieldSession): ViewState {
   const fightLine = !s.boss.alive
     ? 'defeated'
     : s.fight.armed
-      ? `engaged (${s.ctl.current})${s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}`
+      ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}`
       : 'dormant';
   // While the fight is armed, the whole court (with a small margin) must be visible:
   // the safe circle of the enrage can be far from the player, so the camera fits the

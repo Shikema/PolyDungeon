@@ -308,8 +308,11 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
   },
   {
     id: 'bolt',
+    // BACKGROUND THREAT: lobbed alongside the main cast (e.g. it detonates while a
+    // spin or the slam dance resolves) — see BossPatternDef.parallel.
+    parallel: true,
     phases: ['phase_1', 'phase_2', 'phase_3'],
-    ai: { weight: 1.0, range: { min: 6, max: 16 }, farBonus: 0.5, farAt: 9, cooldownMs: 5000, intents: { zone: 0.8 } },
+    ai: { weight: 1.0, range: { min: 6, max: 16 }, farBonus: 0.5, farAt: 9, cooldownMs: 9000, intents: { zone: 0.8 } },
     telegraphMs: 1600,
     activeMs: 150,
     recoveryMs: 1300,
@@ -325,17 +328,20 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     telegraphMs: 900,
     activeMs: 150,
     recoveryMs: 1300,
-    // HOOK: aimed catch-line (16 long, 2 wide). Anyone on it (within maxRange of the
-    // caster, WITH a line of sight — an obstacle in between blocks the catch) is
-    // dragged to the boss over pullMs and stopped stopDistance away.
+    // HOOK: aimed catch-line (16 long, 2 wide). The aim TRACKS the player during the
+    // telegraph and locks 300 ms before the active window (aimTrackLockMs), so a
+    // moving player is read, not instantly caught — sidestep after the lock, or hide
+    // behind a pillar. Anyone on the locked line (within maxRange of the caster,
+    // WITH a line of sight) is dragged to the boss and stopped stopDistance away.
     // The follow-up plan: a successful catch is answered by CLEAVE (see ai.followUp).
     dangerArea: { shape: 'line', length: 16, width: 2 },
     aimAtPlayer: true,
-    pull: { maxRange: 16, requireLineOfSight: true, pullMs: 420, stopDistance: 3.4 },
+    aimTrackLockMs: 300,
+    pull: { maxRange: 16, requireLineOfSight: true, pullMs: 650, stopDistance: 3.4 },
     abilityId: 'hook_hit',
     ai: {
       weight: 1.0,
-      range: { min: 5, max: 16 },
+      range: { min: 4, max: 16 },
       cooldownMs: 5000,
       intents: { hook: 1.4, zone: 0.35 },
       followUp: { patternId: 'cleave', onlyIfPulled: true },
@@ -430,6 +436,8 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
   },
   {
     id: 'acid_trail',
+    // BACKGROUND THREAT: the acid pools keep pulsing while the main rotation casts.
+    parallel: true,
     phases: ['phase_2', 'phase_3'],
     ai: { weight: 1.0, range: { min: 4, max: 14 }, addsPenalty: -0.5, addsAt: 2, cooldownMs: 6000, intents: { summon: 0.6, zone: 0.5 } },
     telegraphMs: 1300,
@@ -447,6 +455,9 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
   },
   {
     id: 'frost_totem',
+    // BACKGROUND THREAT: the totem stacks chill while the main rotation casts; its
+    // chain plan (freeze → nova) is read by the next MAIN decision.
+    parallel: true,
     phases: ['phase_3'],
     ai: {
       weight: 1.15, range: { min: 0, max: 9 }, addsPenalty: -0.6, addsAt: 1, cooldownMs: 9000,
@@ -494,6 +505,9 @@ export const FIELD_PHASE_TRIGGERS = [
   { hpBelow: 0.6, to: 'phase_2' as const },
   { hpBelow: 0.3, to: 'phase_3' as const },
 ];
+
+/** Invulnerable phase-shift window (ms) on every phase transition. */
+export const FIELD_PHASE_TRANSITION_MS = 1200;
 
 /** Per-phase tempo: the punish window (recovery) shrinks — phase 3 swaps patterns faster. */
 export const FIELD_RECOVERY_SCALE: Partial<Record<'phase_1' | 'phase_2' | 'phase_3', number>> = {

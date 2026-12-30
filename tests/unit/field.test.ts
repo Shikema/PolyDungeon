@@ -16,8 +16,8 @@ import { createField, stepField, type FieldSession } from '../../game/field.js';
 import { fieldView } from '../../game/field-view.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { damageEvent } from '../../engine/core/events.js';
-import { isInDanger, pointInZone, bossStage, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
-import { spawnSummons, tickSummons } from '../../engine/sim/summons.js';
+import { isInDanger, isPhaseTransition, pointInZone, bossStage, activeAttacks, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
+import { spawnSummons, tickSummons, clearSummons } from '../../engine/sim/summons.js';
 import { dist } from '../../engine/core/math.js';
 import { createDefinitionSet, validateBossPatternDef } from '../../engine/core/definitions.js';
 import { serializeWorld } from '../../engine/sim/world.js';
@@ -480,6 +480,7 @@ test('field: slam is a 3-wave position dance — red and green zones swap each b
 
 test('field: slam waves run in order and each detonates with its own rule', () => {
   const s = createField();
+  s.ctl.parallelThreats = false; // isolate the main cast: no background bolt damage
   armWith(s, 'slam');
   assert.equal(s.ctl.attack?.patternId, 'slam');
   // Stand CLOSE (2.5 from the boss): wave 1 (red inner circle) hits, wave 2 (red far
@@ -504,6 +505,7 @@ test('field: slam waves run in order and each detonates with its own rule', () =
 
 test('field: view — full danger footprint from the first frame + a growing fill core', () => {
   const s = createField();
+  s.ctl.parallelThreats = false; // isolate the main cast: only its zones are drawn/asserted
   armWith(s, 'slam');
   // Very start of the telegraph.
   stepField(s, idle);
@@ -736,6 +738,7 @@ test('field: spin bar — still while charging, then sweeps: the damage zone fol
 
 test('field: spin patterns — charging does not hurt; the spinning active window ticks damage while you stand inside', () => {
   const s = createField();
+  s.ctl.parallelThreats = false; // isolate spin tick damage: no background bolt hits
   const ids = ['spin_bar_cw', 'spin_bar_ccw', 'spin_cross_cw', 'spin_cross_ccw'];
   for (const id of ids) {
     const p = s.defs.bossPatterns.get(id);
@@ -768,6 +771,7 @@ test('field: spin patterns — charging does not hurt; the spinning active windo
         curSpin = a.patternId;
         spinId = a.patternId;
         s.player.hp = 100; // measure THIS pattern only
+        clearSummons(s.world, s.boss.id); // leftover minions must not add damage to the measurement
       }
       if (a.activeMsRolled !== null) rollMs = a.activeMsRolled;
       s.player.pos = { x: a.origin.x, y: a.origin.y }; // always inside the sweeping zone
@@ -1422,7 +1426,9 @@ test('field: hook — a caught player is dragged to the boss, stopped at stopDis
   }
   assert.equal(sawPull, true, 'the hook caught the player (pull state existed)');
   const pull = s.defs.bossPatterns.get('hook').pull!;
-  assert.ok(Math.abs(minD - pull.stopDistance) < 0.15, `drag stops at stopDistance ${pull.stopDistance} (got ${minD.toFixed(2)})`);
+  // Tolerance = about one fixed step of drag: the pull timer can expire a step before
+  // the final approach lands exactly on stopDistance.
+  assert.ok(Math.abs(minD - pull.stopDistance) < 0.25, `drag stops at stopDistance ${pull.stopDistance} (got ${minD.toFixed(2)})`);
   assert.equal(s.ctl.aiMemory.pulledLastCast, true, 'the successful catch is remembered');
 });
 
@@ -1469,12 +1475,14 @@ test('field: hook — a dodging player is not caught; the AI does not repeat the
   let hookCasts = 0;
   let lastCursor = s.ctl.patternCursor;
   for (let i = 0; i < 2400; i++) {
-    // Sidestep the catch line while it telegraphs (the aimed lane is 2 wide).
-    const dodging = s.ctl.attack?.patternId === 'hook';
-    s.player.pos = { x: c.x + 10, y: c.y + (dodging ? 4 : 0) };
+    // The hook aim TRACKS during the telegraph and locks 300 ms before the active
+    // window — so the dodge is continuous movement north through the whole cast
+    // (a one-off sidestep-and-stop lands back on the tracked line).
+    const dodging = s.ctl.attack?.patternId === 'hook' && s.ctl.attack.stage === 'telegraph';
+    if (!dodging) s.player.pos = { x: c.x + 10, y: c.y };
     s.player.hp = 100;
     s.boss.hp = s.boss.maxHp;
-    stepField(s, idle);
+    stepField(s, dodging ? [{ actorId: 'player', moveX: 0, moveY: 1 }] : idle);
     if (s.ctl.patternCursor !== lastCursor) {
       lastCursor = s.ctl.patternCursor;
       if (s.ctl.lastDecision?.patternId === 'hook') hookCasts += 1;
@@ -1571,4 +1579,133 @@ test('field: AI decisions — the boss picks a ranged answer for a far player an
   assert.ok(nearPicks.length >= 3, `several near picks (got ${nearPicks.length})`);
   assert.ok(nearPicks.some((p) => p === 'cleave' || p === 'slam'), `melee answers up close: ${nearPicks.join(',')}`);
   assert.ok(!nearPicks.slice(0, 2).includes('bolt'), `no bolt at point blank: ${nearPicks.join(',')}`);
+});
+
+test('field: phase shift shows a cyan boss + cue and blocks damage for 1.2 s', () => {
+  const s = createField();
+  s.player.pos = { x: BOSS_COURT.center.x - 2, y: BOSS_COURT.center.y };
+  stepField(s, idle);
+  s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: Math.ceil(s.boss.maxHp * 0.41) }),
+  );
+  // The hp trigger fires once the current attack ends (transitions never cut a swing).
+  for (let i = 0; i < 2000 && !isPhaseTransition(s.ctl); i++) stepField(s, idle);
+  assert.equal(s.ctl.current, 'phase_2');
+  assert.equal(isPhaseTransition(s.ctl), true);
+  assert.equal(s.boss.invulnerable, true);
+
+  const v = fieldView(s);
+  assert.equal(v.hud.msg, 'PHASE SHIFT — boss invulnerable!');
+  assert.equal(v.actors.find((a) => a.id === 'boss')?.color, 0x38bdf8);
+  assert.match(v.hud.lines.find((l) => l[0] === 'Boss')?.[1] ?? '', /phase shift/);
+  assert.equal(s.ctl.attack, null, 'no attack during the phase shift');
+
+  const hp = s.boss.hp;
+  s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 40 }),
+  );
+  assert.equal(s.boss.hp, hp, 'boss takes no damage during the shift');
+
+  // Let the 1.2 s phase-shift window elapse.
+  for (let i = 0; i < 200 && isPhaseTransition(s.ctl); i++) stepField(s, idle);
+  assert.equal(isPhaseTransition(s.ctl), false);
+  assert.equal(s.boss.invulnerable, false);
+  s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 40 }),
+  );
+  assert.equal(s.boss.hp, hp - 40, 'damage lands again once the shift ends');
+});
+
+test('field: parallel threat — a background bolt telegraphs and detonates alongside the main cast', () => {
+  const s = createField();
+  s.ctl.forceNextPattern = 'slam';
+  s.ctl.forceNextParallelPattern = 'bolt';
+  s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
+  stepField(s, idle);
+  assert.equal(s.ctl.attack?.patternId, 'slam', 'main slot holds the forced slam');
+  assert.equal(s.ctl.backgroundAttack?.patternId, 'bolt', 'background slot holds the forced bolt');
+  assert.deepEqual(
+    activeAttacks(s.ctl).map((a) => a.patternId),
+    ['slam', 'bolt'],
+    'max 2 concurrent threats: main first, background second',
+  );
+  const bossLine = fieldView(s).hud.lines.find((l) => l[0] === 'Boss')?.[1] ?? '';
+  assert.ok(bossLine.includes('bg bolt'), `HUD names the background threat (${bossLine})`);
+
+  // The background bolt reaches its active window while the slam dance is still running.
+  let sawBgActive = false;
+  for (let i = 0; i < 400 && !sawBgActive; i++) {
+    s.player.hp = 100; // survive scripted hits; only slot progression is asserted
+    stepField(s, idle);
+    if (s.ctl.backgroundAttack?.patternId === 'bolt' && s.ctl.backgroundAttack.stage === 'active') sawBgActive = true;
+  }
+  assert.equal(sawBgActive, true, 'background bolt detonated during the main cast');
+});
+
+test('field: hook — aim tracks a strafing player, then locks; a player who stops on the line is caught', () => {
+  const s = createField();
+  const c = BOSS_COURT.center;
+  s.player.pos = { x: c.x + 10, y: c.y };
+  stepField(s, idle);
+  assert.equal(s.fight.armed, true);
+  s.ctl.forceNextPattern = 'hook';
+  // Wait for the hook telegraph to start (forced once the boss is idle).
+  let started = false;
+  for (let i = 0; i < 600 && !started; i++) {
+    s.player.hp = 100;
+    s.boss.hp = s.boss.maxHp;
+    stepField(s, idle);
+    started = s.ctl.attack?.patternId === 'hook' && s.ctl.attack.stage === 'telegraph';
+  }
+  assert.equal(started, true, 'hook telegraph running');
+  // Strafe to the diagonal inside the tracking window, then stop and stay there.
+  // With a cast-start-locked aim (east) this spot is 7+ units off the line; the
+  // tracking aim (locks at telegraph-300ms onto this diagonal) must catch it.
+  const diag = { x: c.x + 7.1, y: c.y + 7.1 };
+  let sawPull = false;
+  for (let i = 0; i < 400; i++) {
+    s.player.hp = 100;
+    s.boss.hp = s.boss.maxHp;
+    s.player.pos = { ...diag };
+    stepField(s, idle);
+    if ((s.world.pulls ?? []).length > 0) sawPull = true;
+    if (sawPull && (s.world.pulls ?? []).length === 0) break;
+  }
+  assert.equal(sawPull, true, 'tracked hook caught the player who strafed then stopped');
+});
+
+test('field: minion navigation — rounds a court pillar instead of walking through it', () => {
+  const s = createField();
+  const c = BOSS_COURT.center;
+  // pillar_s occupies x [c.x-7.2, c.x-4.8], y [c.y+5.8, c.y+8.2].
+  const west = { x: c.x - 10, y: c.y + 7 };
+  const east = { x: c.x - 2, y: c.y + 7 };
+  s.player.pos = { ...east };
+  const [id] = spawnSummons(s.world, s.defs, s.pipe, { ...west }, 'boss', [
+    { defId: 'adjutant', count: 1, radius: 0.1, jitter: 0 },
+  ]);
+  const m = s.world.actors.get(id)!;
+  m.pos = { ...west };
+  const reach = m.radius + s.player.radius + 0.35;
+  const insideObstacle = (p: { x: number; y: number }): boolean =>
+    (s.world.obstacles ?? []).some((o) => {
+      const nx = Math.min(o.maxX, Math.max(o.minX, p.x));
+      const ny = Math.min(o.maxY, Math.max(o.minY, p.y));
+      return Math.hypot(p.x - nx, p.y - ny) < m.radius - 1e-6;
+    });
+  let reached = false;
+  for (let i = 0; i < 60 * 12; i++) {
+    s.player.hp = 100;
+    s.world.timeMs += FIXED_STEP_MS;
+    tickSummons(s.world, s.defs, s.pipe, FIXED_STEP_MS);
+    assert.equal(insideObstacle(m.pos), false, `minion must never overlap a wall (step ${i}, pos ${m.pos.x.toFixed(2)},${m.pos.y.toFixed(2)})`);
+    if (dist(m.pos, s.player.pos) <= reach + 0.05) {
+      reached = true;
+      break;
+    }
+  }
+  assert.equal(reached, true, 'minion rounded the pillar and reached the player');
 });

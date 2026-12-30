@@ -10,10 +10,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createDefinitionSet, type DefinitionSet } from '../../engine/core/definitions.js';
+import { createDefinitionSet, validateBossPatternDef, type DefinitionSet } from '../../engine/core/definitions.js';
 import { createCombatPipeline } from '../../engine/core/combat.js';
 import type { CombatPipeline } from '../../engine/core/combat-contracts.js';
-import { damageEvent } from '../../engine/core/events.js';
+import { damageEvent, statusApplyEvent } from '../../engine/core/events.js';
 import { createWorld, addActor, type World } from '../../engine/sim/world.js';
 import { createActor, type Actor } from '../../engine/sim/actor.js';
 import {
@@ -23,6 +23,9 @@ import {
   isPunishWindow,
   bossStage,
   isInDanger,
+  isPhaseTransition,
+  activeAttacks,
+  resetBossFight,
   pointInZone,
   type BossController,
 } from '../../engine/sim/boss.js';
@@ -53,9 +56,17 @@ interface Setup {
 }
 
 function makeSetup(
-  opts: { playerPos?: { x: number; y: number }; triggers?: { hpBelow: number; to: 'phase_3' }[]; firstPattern?: string } = {},
+  opts: {
+    playerPos?: { x: number; y: number };
+    triggers?: { hpBelow: number; to: 'phase_3' }[];
+    firstPattern?: string;
+    phaseTransitionMs?: number;
+    parallelThreats?: boolean;
+    withHook?: boolean;
+  } = {},
 ): Setup {
   const defs = createDefinitionSet();
+  defs.statuses.register({ id: 'chilled', kind: 'slow', durationMs: 5000, modifiers: { speedMult: 0.5 } });
   defs.abilities.register({ id: 'slam_hit', damageType: 'physical', baseAmount: 12 });
   defs.bossPatterns.register({
     id: 'nova',
@@ -71,6 +82,32 @@ function makeSetup(
     execution: true,
     abilityId: 'annihilation',
   });
+  defs.abilities.register({ id: 'meteor_hit', damageType: 'magical', baseAmount: 7 });
+  defs.bossPatterns.register({
+    id: 'meteor',
+    phases: ['phase_2'],
+    parallel: true, // background slot only (see BossPatternDef.parallel)
+    telegraphMs: 1000,
+    activeMs: 150,
+    recoveryMs: 800,
+    dangerArea: { shape: 'aabb', w: 120, h: 120 },
+    abilityId: 'meteor_hit',
+    invulnerableWhileCasting: true,
+  });
+  if (opts.withHook) {
+    defs.bossPatterns.register({
+      id: 'hook',
+      phases: ['phase_2'],
+      telegraphMs: 900,
+      activeMs: 150,
+      recoveryMs: 1000,
+      dangerArea: { shape: 'line', length: 300, width: 20 },
+      aimAtPlayer: true,
+      aimTrackLockMs: 300,
+      pull: { maxRange: 300, requireLineOfSight: false, pullMs: 400, stopDistance: 50 },
+      abilityId: 'slam_hit',
+    });
+  }
   defs.bossPatterns.register({
     id: 'slam',
     phases: ['phase_2'],
@@ -95,7 +132,13 @@ function makeSetup(
   addActor(world, boss);
   addActor(world, player);
   const pipe = createCombatPipeline({ definitions: defs });
-  const ctl = createBossController(world, { bossId: 'boss', defs, phaseTriggers: opts.triggers });
+  const ctl = createBossController(world, {
+    bossId: 'boss',
+    defs,
+    phaseTriggers: opts.triggers,
+    phaseTransitionMs: opts.phaseTransitionMs ?? 0,
+    parallelThreats: opts.parallelThreats ?? false,
+  });
   // Pattern ORDER in the controller is random (seeded); tests that exercise a specific
   // pattern force the first pick through the debug hook.
   ctl.forceNextPattern = opts.firstPattern ?? 'nova';
@@ -315,4 +358,219 @@ test('§6.5d pattern rotation: clean stage sequence, no duplicate or skipped att
   ]);
   // After the cycle the machine is idle and starts the next pattern deterministically.
   assert.ok(active.length >= 6);
+});
+
+// ---------------------------------------------------------------------------
+// §6.6 — phase transition as an event (invulnerable shift window + reset)
+// ---------------------------------------------------------------------------
+
+test('§6.6a phase shift: boss is invulnerable, no pattern starts until the window ends', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, phaseTransitionMs: 1000 });
+  const res = requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
+  assert.equal(res.ok, true);
+  assert.equal(res.deferred, false);
+  assert.equal(isPhaseTransition(s.ctl), true);
+  assert.equal(s.ctl.transition!.from, 'phase_2');
+  assert.equal(s.ctl.transition!.to, 'phase_3');
+  assert.equal(s.ctl.transition!.totalMs, 1000);
+  assert.equal(s.boss.invulnerable, true);
+
+  // Damage and execution through the pipeline are blocked by invulnerability.
+  const hpBefore = s.boss.hp;
+  const hit = s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 50 }),
+  );
+  assert.equal(hit.kind === 'damage', true);
+  assert.equal(hit.kind === 'damage' && hit.dealt, 0);
+  assert.equal(hit.kind === 'damage' && hit.blocked, 50);
+  assert.equal(s.boss.hp, hpBefore);
+
+  tickBossFor(s, 900);
+  assert.equal(isPhaseTransition(s.ctl), true);
+  assert.equal(s.ctl.attack, null, 'no attack starts during the shift');
+  assert.equal(s.boss.invulnerable, true);
+
+  tickBossFor(s, 150);
+  assert.equal(isPhaseTransition(s.ctl), false);
+  assert.equal(s.boss.invulnerable, false, 'invulnerability ends with the shift');
+  assert.equal(s.ctl.current, 'phase_3');
+});
+
+test('§6.6b phase shift clears active statuses through the statusRemove path', () => {
+  const s = makeSetup({ phaseTransitionMs: 500 });
+  s.pipe.resolveEvent(
+    s.world,
+    statusApplyEvent({ sourceId: 'player', targetId: 'boss', statusId: 'chilled' }),
+  );
+  assert.equal(s.boss.components.statuses?.length, 1);
+  requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
+  assert.equal(s.boss.components.statuses?.length ?? 0, 0);
+});
+
+test('§6.6c a transition requested during a shift is deferred until it ends', () => {
+  const s = makeSetup({ phaseTransitionMs: 600 });
+  assert.equal(requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe).ok, true);
+  const next = requestPhaseTransition(s.world, s.ctl, 'phase_4', s.pipe);
+  assert.equal(next.ok, true);
+  assert.equal(next.deferred, true);
+  assert.equal(s.ctl.current, 'phase_3');
+  tickBossFor(s, 650);
+  assert.equal(s.ctl.current, 'phase_4');
+  assert.equal(isPhaseTransition(s.ctl), true);
+});
+
+test('§6.6d leash reset clears the phase-shift state and invulnerability', () => {
+  const s = makeSetup({ phaseTransitionMs: 1000 });
+  requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
+  resetBossFight(s.world, s.ctl);
+  assert.equal(isPhaseTransition(s.ctl), false);
+  assert.equal(s.ctl.current, 'phase_2');
+  assert.equal(s.boss.invulnerable, false);
+});
+
+// ---------------------------------------------------------------------------
+// §6.7 — parallel threats (main cast + one background cast, max 2 live)
+// ---------------------------------------------------------------------------
+
+test('§6.7a parallel: a background meteor runs alongside the main slam cast', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, firstPattern: 'slam', parallelThreats: true });
+  s.ctl.forceNextParallelPattern = 'meteor';
+  tickBoss(s.world, s.ctl, 50, s.pipe);
+  assert.equal(s.ctl.attack?.patternId, 'slam', 'main slot holds the forced slam');
+  assert.equal(s.ctl.backgroundAttack?.patternId, 'meteor', 'background slot holds the forced meteor');
+  assert.equal(activeAttacks(s.ctl).length, 2, 'two concurrent threats');
+  assert.equal(bossStage(s.ctl), 'telegraph', 'bossStage still reports the MAIN slot');
+
+  const bgState = s.ctl.backgroundAttack;
+  tickBossFor(s, 500);
+  assert.equal(s.ctl.backgroundAttack, bgState, 'background cast is not replaced mid-flight');
+  assert.equal(s.ctl.backgroundAttack?.patternId, 'meteor');
+});
+
+test('§6.7b parallel damage: both slots detonate through the pipeline in the same fight', () => {
+  const s = makeSetup({ playerPos: { x: 10, y: 10 }, firstPattern: 'slam', parallelThreats: true });
+  s.ctl.forceNextParallelPattern = 'meteor';
+  // Player stands inside BOTH 120x120 aabbs: slam (tele 800, hit 12) detonates first,
+  // then the background meteor (tele 1000, hit 7).
+  tickBossFor(s, 1100);
+  assert.equal(s.player.hp, 100 - 12 - 7, 'main hit + background hit both landed');
+  assert.equal(s.player.alive, true);
+});
+
+test('§6.7c max two: never more than main+background live; slots recycle independently', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, firstPattern: 'slam', parallelThreats: true });
+  s.ctl.forceNextParallelPattern = 'meteor';
+  let sawBoth = false;
+  let sawMeteorAgain = false;
+  let meteorCasts = 0;
+  let prevBg: string | null = null;
+  for (let i = 0; i < 160; i++) {
+    tickBoss(s.world, s.ctl, 50, s.pipe);
+    const live = activeAttacks(s.ctl);
+    assert.ok(live.length <= 2, `at most 2 concurrent attacks (saw ${live.length})`);
+    if (live.length === 2) sawBoth = true;
+    const bgId = s.ctl.backgroundAttack?.patternId ?? null;
+    if (bgId === 'meteor' && prevBg !== 'meteor') meteorCasts += 1;
+    if (meteorCasts >= 2) sawMeteorAgain = true;
+    prevBg = bgId;
+  }
+  assert.equal(sawBoth, true, 'main and background overlapped');
+  assert.equal(sawMeteorAgain, true, 'background slot restarted after its recovery while main rotated on');
+});
+
+test('§6.7d disabled by default: parallel patterns never cast without parallelThreats', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, firstPattern: 'slam' });
+  s.ctl.forceNextParallelPattern = 'meteor';
+  for (let i = 0; i < 60; i++) {
+    tickBoss(s.world, s.ctl, 50, s.pipe);
+    assert.equal(s.ctl.backgroundAttack, null, 'no background cast while parallel threats are off');
+  }
+  assert.equal(s.ctl.forceNextParallelPattern, 'meteor', 'background force-hook is never consumed');
+});
+
+test('§6.7e a phase transition is deferred while EITHER slot is casting', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, firstPattern: 'slam', parallelThreats: true });
+  s.ctl.forceNextParallelPattern = 'meteor';
+  tickBossFor(s, 1000); // main slam in recovery (950..2150), meteor still live (until 1950)
+  const req = requestPhaseTransition(s.world, s.ctl, 'phase_3');
+  assert.equal(req.ok, true);
+  assert.equal(req.deferred, true, 'background cast blocks the transition like a main cast');
+  assert.equal(s.ctl.current, 'phase_2');
+  assert.equal(s.ctl.pendingPhase, 'phase_3');
+  tickBossFor(s, 1500); // both slots finish (2150) → transition applies
+  assert.equal(s.ctl.current, 'phase_3');
+  assert.equal(s.boss.phase, 'phase_3');
+});
+
+test('§6.7f leash reset clears BOTH slots and casting invulnerability', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, firstPattern: 'slam', parallelThreats: true });
+  s.ctl.forceNextParallelPattern = 'meteor';
+  tickBossFor(s, 500);
+  assert.equal(activeAttacks(s.ctl).length, 2);
+  resetBossFight(s.world, s.ctl);
+  assert.equal(s.ctl.attack, null);
+  assert.equal(s.ctl.backgroundAttack, null);
+  assert.equal(activeAttacks(s.ctl).length, 0);
+  assert.equal(s.boss.invulnerable, false);
+});
+
+test('§6.7g background invulnerableWhileCasting covers the boss; both recoveries open the punish window', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, firstPattern: 'slam', parallelThreats: true });
+  s.ctl.forceNextParallelPattern = 'meteor'; // invulnerableWhileCasting: true
+  tickBossFor(s, 500); // both telegraphing; main slam alone would NOT grant invulnerability
+  assert.equal(s.boss.invulnerable, true, 'background cast makes the boss untouchable while it charges');
+  tickBossFor(s, 1000); // t=1500: slam recovery (950..2150) AND meteor recovery (1150..1950)
+  assert.equal(s.ctl.attack?.stage, 'recovery');
+  assert.equal(s.ctl.backgroundAttack?.stage, 'recovery');
+  assert.equal(s.boss.invulnerable, false, 'recovery beats never grant casting invulnerability');
+  assert.equal(isPunishWindow(s.ctl), true, 'either slot in recovery is a punish window');
+});
+
+// ---------------------------------------------------------------------------
+// §6.8 — aim tracking with a lock point (hook telegraph follows, then locks)
+// ---------------------------------------------------------------------------
+
+test('§6.8a aim tracking: the aim follows a moving player during the telegraph, then locks', () => {
+  const s = makeSetup({ playerPos: { x: 100, y: 0 }, firstPattern: 'hook', withHook: true });
+  tickBoss(s.world, s.ctl, 50, s.pipe);
+  assert.equal(s.ctl.attack?.patternId, 'hook');
+  assert.ok(Math.abs(s.ctl.attack!.aimDeg) < 1e-9, 'aim starts on the player (east)');
+
+  // The player sidesteps to the diagonal DURING the tracking window (first 600 ms):
+  // the aim must swing after them.
+  s.player.pos = { x: 70.7, y: 70.7 };
+  tickBossFor(s, 100);
+  assert.ok(Math.abs(s.ctl.attack!.aimDeg - 45) < 2, `aim tracked to the diagonal (got ${s.ctl.attack!.aimDeg.toFixed(1)})`);
+
+  // Past the lock point (last 300 ms) the aim is frozen, even if the player moves on.
+  tickBossFor(s, 550); // telegraph elapsed ≈ 700 > 600 lock point
+  s.player.pos = { x: 0, y: 100 };
+  tickBossFor(s, 100);
+  assert.ok(Math.abs(s.ctl.attack!.aimDeg - 45) < 2, `aim locked before the active window (got ${s.ctl.attack!.aimDeg.toFixed(1)})`);
+});
+
+test('§6.8b tracked hook catches a player who strafed early then stopped', () => {
+  const s = makeSetup({ playerPos: { x: 100, y: 0 }, firstPattern: 'hook', withHook: true });
+  tickBoss(s.world, s.ctl, 50, s.pipe);
+  // Strafe to the diagonal inside the tracking window, then stay there.
+  s.player.pos = { x: 70.7, y: 70.7 };
+  tickBossFor(s, 1000); // through telegraph (900) into active
+  assert.ok((s.world.pulls ?? []).length > 0, 'the tracked line catches the strafed player');
+});
+
+test('§6.8c aimTrackLockMs validation: negative and >= telegraphMs are rejected', () => {
+  const base = {
+    id: 'h', phases: ['phase_1'] as const, recoveryMs: 500,
+    telegraphMs: 900, activeMs: 150,
+    dangerArea: { shape: 'line', length: 10, width: 2 } as const,
+  };
+  assert.deepEqual(validateBossPatternDef({ ...base, aimTrackLockMs: 300 }), []);
+  assert.ok(validateBossPatternDef({ ...base, aimTrackLockMs: -1 }).some((e) => e.includes('aimTrackLockMs')));
+  assert.ok(validateBossPatternDef({ ...base, aimTrackLockMs: 900 }).some((e) => e.includes('aimTrackLockMs')));
+  const staged = {
+    ...base, telegraphMs: undefined, activeMs: undefined,
+    stages: [{ telegraphMs: 800, activeMs: 100, dangerArea: { shape: 'circle', radius: 2 } as const, aimTrackLockMs: 800 }],
+  };
+  assert.ok(validateBossPatternDef(staged).some((e) => e.includes('aimTrackLockMs')), 'stage-level lock is validated too');
 });

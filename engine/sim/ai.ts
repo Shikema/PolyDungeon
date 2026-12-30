@@ -89,8 +89,8 @@ export const AI_RECENT_WINDOW = 4;
 /** Novelty bonus per skipped decision (capped). */
 export const AI_NOVELTY_PER_PICK = 0.12;
 export const AI_NOVELTY_CAP = 6;
-/** Hook intent band (world units): beyond melee, inside a typical hook reach. */
-export const AI_HOOK_MIN_DIST = 5;
+/** Hook intent band (world units): just beyond melee reach, inside a typical hook reach. */
+export const AI_HOOK_MIN_DIST = 4;
 export const AI_HOOK_MAX_DIST = 16;
 
 /**
@@ -100,16 +100,30 @@ export const AI_HOOK_MAX_DIST = 16;
  * A plan whose TTL has not expired survives unrelated casts — that is what lets a
  * slow condition (a totem stacking a freeze) ripen into its planned answer.
  */
-export function rememberCast(mem: AiMemory, patternId: string, timeMs: number, followUp?: AiFollowUp): void {
-  mem.lastPatternId = patternId;
+export function rememberCast(
+  mem: AiMemory,
+  patternId: string,
+  timeMs: number,
+  followUp?: AiFollowUp,
+  opts?: { background?: boolean },
+): void {
+  // Background casts (parallel threats) share cooldowns/recency with the main
+  // rotation, but must not disturb the MAIN chain bookkeeping: lastPatternId,
+  // pulled/frozen flags and castsTotal drive decision-scoped follow-ups, which a
+  // background cast interleaved between the main casts would otherwise invalidate.
+  // A background cast's own followUp still arms a plan (read by the next main pick).
+  const background = opts?.background === true;
+  if (!background) mem.lastPatternId = patternId;
   mem.recentPatternIds.push(patternId);
   if (mem.recentPatternIds.length > AI_RECENT_WINDOW) mem.recentPatternIds.shift();
   mem.lastCastAtMs[patternId] = timeMs;
   for (const id of Object.keys(mem.castsSince)) mem.castsSince[id] = (mem.castsSince[id] ?? 0) + 1;
   mem.castsSince[patternId] = 0;
-  mem.pulledLastCast = false; // a fresh cast has not pulled anyone yet
-  mem.frozenSinceLastCast = false;
-  mem.castsTotal += 1;
+  if (!background) {
+    mem.pulledLastCast = false; // a fresh cast has not pulled anyone yet
+    mem.frozenSinceLastCast = false;
+    mem.castsTotal += 1;
+  }
   if (followUp) {
     mem.pendingFollowUp = {
       patternId: followUp.patternId,
@@ -337,7 +351,9 @@ export function scorePattern(pattern: BossPatternDef, sit: AiSituation, opts: Sc
   if (score > 0 && pattern.pull !== undefined) {
     const inRange = sit.playerDist <= pattern.pull.maxRange + 1e-9;
     const needsLos = pattern.pull.requireLineOfSight !== false;
-    const canCatch = inRange && !(needsLos && sit.losBlocked);
+    // A target already inside stopDistance cannot be dragged any closer (applyPull
+    // would no-op), so a point-blank hook is never worth casting.
+    const canCatch = inRange && sit.playerDist > pattern.pull.stopDistance + 1e-9 && !(needsLos && sit.losBlocked);
     if (!canCatch) score *= 0.05;
   }
 
