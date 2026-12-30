@@ -13,6 +13,7 @@ import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
 import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
+import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 
 // ---------------------------------------------------------------------------
 // Visible diagnostics — never fail silently.
@@ -85,8 +86,8 @@ function main(): void {
   const hint = document.getElementById('hint');
   if (hint) {
     hint.textContent = touch.enabled
-      ? 'Drag on the left — move (WASD works too). Attack is automatic. Blue portals change scenes. ⚙ debug menu.'
-      : 'WASD / arrows — move. Attack is automatic. Blue portals change scenes. R — restart. F3/` — debug menu.';
+      ? 'Drag on the left — move (WASD works too). Attack is automatic. Portals change scenes. ⚙ debug menu.'
+      : 'WASD / arrows — move. Attack is automatic. Portals change scenes. R — restart. F3/` — debug menu.';
   }
 
   const hudRoot = document.querySelector('.hud');
@@ -137,11 +138,14 @@ function main(): void {
     { label: 'Hub spawn', x: 0, y: 8, sceneId: 'hub' },
     { label: 'Hub training portal', x: -10, y: 0, sceneId: 'hub' },
     { label: 'Hub trial portal', x: 10, y: 0, sceneId: 'hub' },
+    { label: 'Hub boss portal', x: 0, y: 0, sceneId: 'hub' },
     { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
     { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
     { label: 'Dummy range', x: 0, y: 9, sceneId: 'training' },
     { label: 'Trial danger', x: 10, y: 0, sceneId: 'trial' },
     { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },
+    { label: 'Boss arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'boss' },
+    { label: 'Boss court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'boss' },
     { label: 'Far corner', x: 18, y: 12, sceneId: 'hub' },
   ];
 
@@ -246,13 +250,14 @@ function main(): void {
   // Console and browser-test handle. `session` exposes the active scene and world;
   // `goToScene` is useful for deterministic visual probes.
   (window as unknown as {
-    __pd?: { get session(): WorldSession; restart(): void; goToScene(sceneId: string): void };
+    __pd?: { get session(): WorldSession; restart(): void; goToScene(sceneId: string): void; getView(): ViewState };
   }).__pd = {
     get session(): WorldSession {
       return session;
     },
     restart,
     goToScene: (sceneId: string) => goToWorldScene(session, sceneId),
+    getView: () => currentView(),
   };
 
   renderer.resize();

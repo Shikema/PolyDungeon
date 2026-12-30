@@ -40,6 +40,16 @@ export interface ViewWall {
   maxY: number;
 }
 
+/** A world-space map label, rendered by both renderer adapters. */
+export interface ViewLabel {
+  text: string;
+  x: number;
+  y: number;
+  color?: string;
+  /** Approximate world-space text height. */
+  size?: number;
+}
+
 export interface ViewState {
   arena: { w: number; h: number };
   /** Camera focus (player position) — large maps follow it instead of fitting all. */
@@ -54,5 +64,6 @@ export interface ViewState {
   actors: ViewActor[];
   zones: ViewZone[];
   walls: ViewWall[];
+  labels?: ViewLabel[];
   hud: { title: string; lines: Array<[string, string]>; msg: string };
 }

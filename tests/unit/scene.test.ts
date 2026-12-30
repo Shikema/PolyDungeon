@@ -14,7 +14,8 @@ import {
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { createWorldSession, goToWorldScene, stepWorldSession, type WorldSession } from '../../game/world.js';
 import { worldSessionView } from '../../game/world-view.js';
-import { WORLD_SCENE_CATALOG } from '../../game/content/scenes.js';
+import { BOSS_SCENE_ID, WORLD_SCENE_CATALOG } from '../../game/content/scenes.js';
+import { BOSS_ARENA_SPAWN, BOSS_COURT } from '../../game/content/field.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -70,6 +71,10 @@ test('scene: catalog validation and area geometry', () => {
   const invalid = tinyCatalog();
   invalid.scenes[0].portals![0].toSceneId = 'missing';
   assert.ok(validateSceneCatalog(invalid).some((error) => error.includes('missing scene')));
+
+  const invalidLabels = tinyCatalog();
+  invalidLabels.scenes[0].labels = [{ id: 'empty', text: '', pos: { x: 0, y: 0 } }];
+  assert.ok(validateSceneCatalog(invalidLabels).some((error) => error.includes('labels[0].text')));
 });
 
 test('scene: portals change scene and destination portal cannot bounce instantly', () => {
@@ -102,7 +107,7 @@ test('scene: zone enter/exit and runtime snapshot round-trip', () => {
 test('world: replacement map starts in hub and exposes scene view', () => {
   const session = createWorldSession();
   assert.equal(session.currentSceneId, 'hub');
-  assert.equal(session.scenes.size, 3);
+  assert.equal(session.scenes.size, 4);
   assert.equal(session.targets.length, 0);
   const view = worldSessionView(session);
   assert.equal(view.hud.title, 'POLYDUNGEON');
@@ -188,4 +193,47 @@ test('world: fixed-step scene simulation is deterministic', () => {
   assert.deepEqual(a.player.pos, b.player.pos);
   assert.equal(a.world.timeMs, b.world.timeMs);
   assert.ok(Math.abs(a.world.timeMs - 30 * FIXED_STEP_MS) < 1e-6);
+});
+
+test('world: legacy boss arena is a labelled portal scene with the original boss session', () => {
+  const session = createWorldSession();
+  const hub = session.catalog.scenes.find((scene) => scene.id === 'hub')!;
+  assert.ok(hub.portals?.some((portal) => portal.toSceneId === BOSS_SCENE_ID));
+
+  session.player.hp = 73;
+  goToWorldScene(session, BOSS_SCENE_ID);
+  const bossScene = session.scenes.get(BOSS_SCENE_ID)!;
+  assert.ok(bossScene.field);
+  assert.equal(session.currentSceneId, BOSS_SCENE_ID);
+  assert.equal(session.player.hp, 73, 'player HP survives the portal');
+  assert.equal(session.player.pos.x, BOSS_ARENA_SPAWN.x);
+  assert.equal(bossScene.field!.world.actors.get('player'), session.player, 'no duplicate player actor');
+  assert.equal(session.targets.length, 1);
+  assert.equal(session.targets[0].kind, 'boss');
+  assert.equal(bossScene.field!.fight.armed, false, 'boss starts dormant outside the court');
+
+  const view = worldSessionView(session);
+  assert.ok(view.labels?.some((label) => label.text.includes('BOSS COURT')));
+  assert.ok(view.zones.some((zone) => zone.color === 'portal'));
+
+  goToWorldScene(session, 'hub');
+  assert.equal(session.player.hp, 73, 'player HP survives the return portal');
+});
+
+test('world: legacy boss arena arms, telegraphs and leashes through the scene loop', () => {
+  const session = createWorldSession();
+  goToWorldScene(session, BOSS_SCENE_ID);
+  const field = session.scenes.get(BOSS_SCENE_ID)!.field!;
+  session.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
+  stepWorldSession(session, idle);
+  assert.equal(field.fight.armed, true, 'entering the old court arms the fight');
+
+  for (let i = 0; i < 60; i++) stepWorldSession(session, idle);
+  assert.ok(field.ctl.attack !== null, 'the original boss AI starts a telegraph');
+
+  session.player.pos = { x: 0, y: 8 };
+  stepWorldSession(session, idle);
+  assert.equal(field.fight.armed, false, 'leaving the court disengages the fight');
+  assert.equal(field.ctl.attack, null);
+  assert.equal(field.boss.hp, field.boss.maxHp, 'leash restores the original boss');
 });

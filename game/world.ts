@@ -1,7 +1,8 @@
 // game/world.ts
-// Browser-independent session for the replacement multi-scene map. Each scene keeps
-// its own World and actors; the player is transferred between them through portals.
-// All damage and status effects use the existing combat pipeline.
+// Browser-independent session for the multi-scene map. Each regular scene keeps its
+// own World and actors; the player is transferred between them through portals.
+// The legacy boss court is a scene backed by the original FieldSession, so its AI,
+// phases, summons and leash rules remain intact. All combat uses the combat pipeline.
 
 import { createDefinitionSet, type DefinitionSet } from '../engine/core/definitions.js';
 import type { CombatPipeline } from '../engine/core/combat-contracts.js';
@@ -14,6 +15,7 @@ import { addActor, createWorld, removeActor, type World } from '../engine/sim/wo
 import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
+import { resetBossFight } from '../engine/sim/boss.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
 import {
   createSceneRuntime,
@@ -23,7 +25,9 @@ import {
   type SceneTransition,
 } from '../engine/sim/scene.js';
 import { validateSceneCatalog, type SceneCatalog, type SceneDef } from '../engine/core/scene.js';
+import { createBossArena, stepField, type FieldSession } from './field.js';
 import {
+  BOSS_SCENE_ID,
   WORLD_ACTOR_DEFS,
   WORLD_ABILITIES,
   WORLD_PLAYER,
@@ -40,6 +44,11 @@ export interface WorldSceneInstance {
   targets: Actor[];
   /** Per-zone effect timers, index-aligned with def.zones. */
   zoneTimers: number[];
+  /** Definitions and pipeline used by this scene (the boss arena has its own set). */
+  defs: DefinitionSet;
+  pipe: CombatPipeline;
+  /** Optional legacy boss-arena delegate. */
+  field?: FieldSession;
 }
 
 export interface WorldSession {
@@ -65,7 +74,7 @@ export function currentWorldScene(s: WorldSession): WorldSceneInstance {
   return scene;
 }
 
-function makeSceneInstances(catalog: SceneCatalog, defs: DefinitionSet): Map<string, WorldSceneInstance> {
+function makeSceneInstances(catalog: SceneCatalog, defs: DefinitionSet, pipe: CombatPipeline): Map<string, WorldSceneInstance> {
   const scenes = new Map<string, WorldSceneInstance>();
   catalog.scenes.forEach((def, sceneIndex) => {
     const world = createWorld({
@@ -83,9 +92,34 @@ function makeSceneInstances(catalog: SceneCatalog, defs: DefinitionSet): Map<str
       addActor(world, actor);
       if (actor.team === 'enemy') targets.push(actor);
     });
-    scenes.set(def.id, { def, world, targets, zoneTimers: (def.zones ?? []).map(() => 0) });
+    scenes.set(def.id, { def, world, targets, zoneTimers: (def.zones ?? []).map(() => 0), defs, pipe });
   });
   return scenes;
+}
+
+/** Attach the original boss session to its catalog scene without duplicating actors. */
+function prepareBossScene(instance: WorldSceneInstance): void {
+  const field = createBossArena();
+  instance.field = field;
+  instance.world = field.world;
+  instance.targets = field.targets;
+  instance.zoneTimers = field.zoneTimers;
+  instance.defs = field.defs;
+  instance.pipe = field.pipe;
+}
+
+/** Transfer the shared player into a boss scene, replacing its inactive placeholder. */
+function activateBossScene(instance: WorldSceneInstance, player: Actor): void {
+  const field = instance.field;
+  if (!field) return;
+  const placeholder = field.world.actors.get(field.player.id);
+  if (placeholder && placeholder !== player) removeActor(field.world, placeholder.id);
+  field.player = player;
+  if (!field.world.actors.has(player.id)) addActor(field.world, player);
+  field.sim = createSimulation(field.world, field.pipe);
+  field.flags.playerDead = !isAlive(player);
+  field.flags.bossDead = !isAlive(field.boss);
+  field.flags.won = field.flags.bossDead && !field.flags.playerDead;
 }
 
 export function createWorldSession(catalog: SceneCatalog = WORLD_SCENE_CATALOG): WorldSession {
@@ -110,29 +144,35 @@ export function createWorldSession(catalog: SceneCatalog = WORLD_SCENE_CATALOG):
   if (referenceErrors.length) throw new Error(`world references invalid: ${referenceErrors.join('; ')}`);
 
   const pipe = createCombatPipeline({ definitions: defs });
-  const scenes = makeSceneInstances(catalog, defs);
+  const scenes = makeSceneInstances(catalog, defs, pipe);
+  for (const scene of catalog.scenes) {
+    if (scene.id === BOSS_SCENE_ID) prepareBossScene(scenes.get(scene.id)!);
+  }
+
   const initial = scenes.get(catalog.initialSceneId);
   if (!initial) throw new Error(`createWorldSession: missing initial scene '${catalog.initialSceneId}'`);
   const playerDef = defs.actors.tryGet(WORLD_PLAYER.id);
   if (!playerDef) throw new Error(`world player definition missing '${WORLD_PLAYER.id}'`);
   const player = createActor({ id: 'player', def: playerDef, pos: initial.def.spawn });
-  addActor(initial.world, player);
+  if (initial.field) activateBossScene(initial, player);
+  else addActor(initial.world, player);
+
   const runtime = createSceneRuntime(catalog);
-  const sim = createSimulation(initial.world, pipe);
+  const sim = createSimulation(initial.world, initial.pipe);
   return {
-    defs,
+    defs: initial.defs,
     catalog,
     runtime,
     scenes,
     currentSceneId: initial.def.id,
     world: initial.world,
     sim,
-    pipe,
+    pipe: initial.pipe,
     player,
     targets: [...initial.targets],
     attackCooldownMs: 0,
     lastTransition: '',
-    flags: { playerDead: false, won: false },
+    flags: { playerDead: false, won: initial.field?.flags.won ?? false },
   };
 }
 
@@ -141,8 +181,27 @@ function syncSceneClocks(s: WorldSession): void {
   for (const scene of s.scenes.values()) scene.world.timeMs = now;
 }
 
+/** Leaving an active boss fight is a leash reset, just like leaving the old court. */
+function disengageBossScene(scene: WorldSceneInstance): void {
+  const field = scene.field;
+  if (!field) return;
+  const hasLiveFight = field.fight.armed || field.ctl.attack !== null || field.ctl.backgroundAttack !== null || field.ctl.transition !== null;
+  if (hasLiveFight && isAlive(field.boss)) {
+    field.fight.armed = false;
+    field.fight.justReset = true;
+    field.fight.lavaLaid = false;
+    field.dodge.wasInDanger = false;
+    resetBossFight(scene.world, field.ctl);
+  }
+  field.flags.playerDead = !isAlive(field.player);
+  field.flags.bossDead = !isAlive(field.boss);
+  field.flags.won = field.flags.bossDead && !field.flags.playerDead;
+}
+
 function applyTransition(s: WorldSession, transition: SceneTransition): void {
   const previous = currentWorldScene(s);
+  disengageBossScene(previous);
+  if (previous.field) s.attackCooldownMs = previous.field.attackCooldownMs;
   removeActor(previous.world, s.player.id);
   // A forced movement owned by the old scene must not follow the player through a
   // portal. Other scene actors and their world state remain untouched.
@@ -153,13 +212,22 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   if (!next) throw new Error(`applyTransition: missing '${transition.toSceneId}'`);
   s.player.pos = { ...transition.spawn };
   s.player.vel = { x: 0, y: 0 };
-  addActor(next.world, s.player);
+  if (next.field) {
+    next.field.attackCooldownMs = s.attackCooldownMs;
+    activateBossScene(next, s.player);
+  } else {
+    addActor(next.world, s.player);
+  }
   syncSceneClocks(s);
 
   s.world = next.world;
-  s.sim = createSimulation(next.world, s.pipe);
+  s.sim = next.field ? next.field.sim : createSimulation(next.world, next.pipe);
   s.currentSceneId = next.def.id;
   s.targets = next.targets;
+  s.defs = next.defs;
+  s.pipe = next.pipe;
+  s.flags.playerDead = !isAlive(s.player);
+  s.flags.won = next.field?.flags.won ?? false;
   s.lastTransition = `${previous.def.label} → ${next.def.label}`;
 }
 
@@ -201,6 +269,22 @@ function autoAttack(s: WorldSession): boolean {
 
 /** Advance exactly one fixed simulation step, including scene and zone rules. */
 export function stepWorldSession(s: WorldSession, commands: readonly InputCommand[]): void {
+  const active = currentWorldScene(s);
+  if (active.field) {
+    const field = active.field;
+    field.player = s.player;
+    field.attackCooldownMs = s.attackCooldownMs;
+    stepField(field, commands);
+    s.attackCooldownMs = field.attackCooldownMs;
+    s.flags.playerDead = field.flags.playerDead;
+    s.flags.won = field.flags.won;
+    if (!isAlive(s.player) || s.flags.won) return;
+
+    const sceneResult = tickScene(s.runtime, s.player.pos);
+    if (sceneResult.transition) applyTransition(s, sceneResult.transition);
+    return;
+  }
+
   enqueueCommands(s.sim, commands);
   stepFixed(s.sim, FIXED_STEP_MS);
   tickPulls(s.world, FIXED_STEP_MS);
@@ -230,8 +314,8 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
     dtMs: FIXED_STEP_MS,
   });
   autoAttack(s);
-  // Kept in the scene loop for future hazard/minion placements; empty registries are
-  // a cheap no-op in the current content.
+  // Kept in the regular scene loop for future hazard/minion placements; the boss
+  // arena delegates this to stepField so its original summon rules stay authoritative.
   tickSummons(s.world, s.defs, s.pipe, FIXED_STEP_MS);
   s.flags.playerDead = !isAlive(s.player);
 }

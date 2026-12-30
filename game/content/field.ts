@@ -198,6 +198,9 @@ export const BOSS_COURT = {
   doorHalf: 2,
 };
 
+/** Portal arrival point just outside the legacy court's west door. */
+export const BOSS_ARENA_SPAWN = { x: BOSS_COURT.center.x - BOSS_COURT.w / 2 - 4, y: BOSS_COURT.center.y };
+
 const WALL = BOSS_COURT.wall;
 
 export function bossCourtObstacles(): Obstacle[] {

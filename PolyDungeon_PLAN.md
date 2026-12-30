@@ -153,13 +153,16 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 
 ## Статус выполнения (обновлено 2026-12-30)
 
-- [x] **Multi-scene engine + новая карта (2026-12-30):** активная карта заменена на
-  `hub` + `training` + `trial`. `engine/core/scene.ts` содержит data contracts и валидацию,
-  `engine/sim/scene.ts` — детерминированный scene runtime (enter/exit зон, порталы, защита
-  от instant-bounce), `engine/sim/scene-effects.ts` — эффекты зон через combat pipeline,
-  `game/world.ts` — World каждой сцены и перенос игрока, `game/content/scenes.ts` — контент.
-  Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки; старая field/boss
-  модель остаётся legacy-регрессией. **214/214 unit tests**; browser smoke обновлён.
+- [x] **Multi-scene engine + карта (2026-12-30):** активная карта содержит
+  `hub` + `training` + `trial` + `boss`. `engine/core/scene.ts` содержит data contracts,
+  включая visual labels, и валидацию; `engine/sim/scene.ts` — детерминированный scene runtime
+  (enter/exit зон, порталы, защита от instant-bounce), `engine/sim/scene-effects.ts` — эффекты
+  зон через combat pipeline, `game/world.ts` — World каждой сцены и перенос игрока,
+  `game/content/scenes.ts` — контент. В hub три портала; центральный ведёт в отдельную
+  `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
+  telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
+  Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
+  **216/216 unit tests**, **22/22 browser smoke**, сборка — один самодостаточный HTML.
   Chunk loading, сохранение между save-сессиями и экономика/лут остаются будущей работой.
 - [x] **Шаг 1 — каркас проекта** — `package.json`, `tsconfig.json`, зависимости.
 - [x] **Шаг 2 — Engine definitions + model interfaces + validation-тесты** — ВЫПОЛНЕНО:

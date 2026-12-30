@@ -10,7 +10,7 @@
 
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
-import type { ViewState } from '../view-state.js';
+import type { ViewLabel, ViewState, ViewZone } from '../view-state.js';
 
 const COLOR_DANGER = 0xef4444;
 const COLOR_SAFE = 0x22c55e;
@@ -253,6 +253,82 @@ function shapeKey(z: ZoneShape): string {
   }
 }
 
+interface LabelDescriptor {
+  text: string;
+  x: number;
+  y: number;
+  color: string;
+  size: number;
+}
+
+function zoneLabelRadius(zone: ViewZone): number {
+  if (zone.shape.shape === 'circle') return zone.radius > 0 ? zone.radius : zone.shape.radius;
+  if (zone.shape.shape === 'aabb') return zone.shape.h / 2;
+  if (zone.shape.shape === 'ring') return zone.shape.outerRadius;
+  if (zone.shape.shape === 'cone') return zone.shape.radius;
+  return 1.5;
+}
+
+function zoneCssColor(zone: ViewZone): string {
+  return `#${zoneColor(zone.color).toString(16).padStart(6, '0')}`;
+}
+
+/** Collect both explicit scene labels and labels attached to map zones/portals. */
+function labelDescriptors(view: ViewState): LabelDescriptor[] {
+  const labels: LabelDescriptor[] = view.zones.flatMap((zone) => {
+    if (!zone.label) return [];
+    const offset = zone.offset ?? { x: 0, y: 0 };
+    return [{
+      text: zone.label,
+      x: offset.x,
+      y: offset.y - zoneLabelRadius(zone) - 0.8,
+      color: zoneCssColor(zone),
+      size: 0.75,
+    }];
+  });
+  for (const label of view.labels ?? []) labels.push(labelDescriptor(label));
+  return labels;
+}
+
+function labelDescriptor(label: ViewLabel): LabelDescriptor {
+  return {
+    text: label.text,
+    x: label.x,
+    y: label.y,
+    color: label.color ?? '#e2e8f0',
+    size: label.size ?? 1,
+  };
+}
+
+function makeLabelSprite(label: LabelDescriptor): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Canvas2D context unavailable for map labels');
+  const font = '700 44px system-ui, sans-serif';
+  context.font = font;
+  const width = Math.max(64, Math.ceil(context.measureText(label.text).width) + 32);
+  const height = 72;
+  canvas.width = width;
+  canvas.height = height;
+  context.font = font;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.lineWidth = 6;
+  context.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+  context.strokeText(label.text, width / 2, height / 2);
+  context.fillStyle = label.color;
+  context.fillText(label.text, width / 2, height / 2);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(label.size * (width / height), label.size, 1);
+  sprite.position.set(label.x, 0.35, label.y);
+  sprite.renderOrder = 1000;
+  sprite.frustumCulled = false;
+  return sprite;
+}
+
 export interface Renderer3D {
   resize(): void;
   render(view: ViewState): void;
@@ -277,6 +353,25 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(6, 12, 4);
   scene.add(sun);
+
+  // Text sprites are rebuilt only when the visible label set changes, not every frame.
+  const labelGroup = new THREE.Group();
+  scene.add(labelGroup);
+  let labelSignature = '';
+  function refreshLabels(view: ViewState): void {
+    const descriptors = labelDescriptors(view);
+    const signature = JSON.stringify(descriptors);
+    if (signature === labelSignature) return;
+    labelSignature = signature;
+    for (const child of [...labelGroup.children]) {
+      labelGroup.remove(child);
+      const sprite = child as THREE.Sprite;
+      const material = sprite.material as THREE.SpriteMaterial;
+      material.map?.dispose();
+      material.dispose();
+    }
+    for (const descriptor of descriptors) labelGroup.add(makeLabelSprite(descriptor));
+  }
 
   // Apron: a big dark plane under the arena. The follow-camera on large maps can look
   // past the arena edge — an apron keeps the horizon consistent instead of raw void.
@@ -535,6 +630,7 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     for (; ci < circles.length; ci++) circles[ci].group.visible = false;
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
 
+    refreshLabels(view);
     renderer.render(scene, camera);
   }
 
@@ -542,6 +638,13 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     resize,
     render,
     dispose(): void {
+      for (const child of [...labelGroup.children]) {
+        const sprite = child as THREE.Sprite;
+        const material = sprite.material as THREE.SpriteMaterial;
+        material.map?.dispose();
+        material.dispose();
+      }
+      labelGroup.clear();
       for (const g of shapeGeos.values()) {
         g.fill.dispose();
         g.edge.dispose();

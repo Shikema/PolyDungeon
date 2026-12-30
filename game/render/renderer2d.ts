@@ -246,6 +246,23 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     for (const z of view.zones) if (z.color === 'danger') renderZone(z, view.timeMs);
     for (const z of view.zones) if (z.color === 'safe') renderZone(z, view.timeMs);
 
+    // Explicit map labels (scene names, location signs and arena instructions).
+    for (const label of view.labels ?? []) {
+      const x = wx(label.x);
+      const y = wy(label.y);
+      const fontSize = Math.max(10, Math.min(24, (label.size ?? 1) * scale));
+      ctx!.save();
+      ctx!.font = `700 ${fontSize}px system-ui, sans-serif`;
+      ctx!.textAlign = 'center';
+      ctx!.textBaseline = 'middle';
+      ctx!.lineWidth = 3;
+      ctx!.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+      ctx!.strokeText(label.text, x, y);
+      ctx!.fillStyle = label.color ?? '#e2e8f0';
+      ctx!.fillText(label.text, x, y);
+      ctx!.restore();
+    }
+
     // Actors — colored squares (placeholder models)
     for (const a of view.actors) {
       const col = `#${a.alive ? a.color.toString(16).padStart(6, '0') : '475569'}`;

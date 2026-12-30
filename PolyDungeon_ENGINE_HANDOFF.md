@@ -14,13 +14,16 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- **Multi-scene increment:** активная браузерная карта заменена на hub → training/trial
-  через порталы. Новые контракты — `engine/core/scene.ts`, runtime — `engine/sim/scene.ts`,
-  эффекты зон — `engine/sim/scene-effects.ts`, сессия — `game/world.ts`, контент — `game/content/scenes.ts`. Старый `game/field.ts`
-  сохранён как legacy-тестовая модель, но не является активной картой.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **214/214** юнит-тестов
-  (205 legacy + 9 scene/world); браузерный smoke обновлён под новую карту; сборка — один
-  самодостаточный HTML `release/polydungeon.html` (**~625 KB**).
+- **Multi-scene map:** активная браузерная карта — `hub` с тремя порталами,
+  `training`, `trial` и отдельная `boss`-сцена. Новые контракты — `engine/core/scene.ts`
+  (включая visual labels), runtime — `engine/sim/scene.ts`, эффекты зон —
+  `engine/sim/scene-effects.ts`, сессия — `game/world.ts`, контент — `game/content/scenes.ts`.
+  Центральный портал hub открывает старую босс-арену: `createBossArena` использует legacy
+  `FieldSession`, поэтому phases, summons, telegraphs и leash работают в активной карте.
+  Подписи локаций и порталов рендерятся обоими renderer adapters.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **216/216** юнит-тестов
+  (205 legacy + 11 scene/world); браузерный smoke — **22/22**; сборка — один
+  самодостаточный HTML `release/polydungeon.html` (**~679 KB**).
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая, кнопки
   атаки нет**; отладочное меню ⚙ (телепорты по сценам, пауза, скорости 1/2/4/8×, тестовые
@@ -90,13 +93,13 @@ engine/
     input-keyboard.ts  60   — KeyboardInputAdapter
     input-touch.ts    142   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
 game/
-  content/scenes.ts new     — ACTIVE MAP: hub + training + trial, portals and mechanic zones
-  world.ts         new      — multi-scene session: per-scene Worlds, player transfer, zone effects
-  world-view.ts    new      — ViewState adapter for the active scene
-  content/field.ts 501      — LEGACY field/boss content (retained for old tests)
-  field.ts         207      — LEGACY field session: createField/stepField (БЕЗ DOM)
+  content/scenes.ts new     — ACTIVE MAP: hub + training + trial + boss, portals, zones and labels
+  world.ts         new      — multi-scene session: per-scene Worlds, player transfer, legacy boss delegate
+  world-view.ts    new      — ViewState adapter for the active scene and boss HUD
+  content/field.ts 501      — LEGACY field/boss content, reused by the boss scene
+  field.ts         207      — field session: createField/createBossArena/stepField (БЕЗ DOM)
   field-view.ts    267      — fieldView(session) → ViewState (HUD, зоны, тетеринг)
-  view-state.ts     58      — ViewState/ViewZone/ViewActor/ViewWall
+  view-state.ts     58      — ViewState/ViewZone/ViewActor/ViewWall/ViewLabel
   debug-menu.ts    172      — DOM-меню отладки
   render/renderer3d.ts 555  — three.js: InstancedMesh кубы, пулы зон, камера
   render/renderer2d.ts 265  — Canvas2D fallback (тот же ViewState)
@@ -106,8 +109,8 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   11 файлов, 214 тестов (см. §10)
-  browser/smoke.mjs 198     — Playwright smoke
+  unit/*.test.ts   11 файлов, 216 тестов (см. §10)
+  browser/smoke.mjs 212     — Playwright smoke, включая boss portal и labels
 release/polydungeon.html    — собранный однофайловый билд
 ```
 
@@ -139,23 +142,28 @@ release/polydungeon.html    — собранный однофайловый би
 8. **Мобильный UX**: тач-стик слева, авто-атака, кнопки атаки НЕТ. «Ничего не исчезает»
    (проверено smoke-тестом: игрок рендерится и в дальнем углу карты).
 9. **Отладка видима**: ошибки показываются баннером (`showNotice`), а не молчат.
-   `window.__pd = { get field(), restart }` — ручка для консоли/Playwright.
+   `window.__pd = { session, restart, goToScene, getView }` — ручка для консоли/Playwright.
 10. Тесты — на `node --test` + `tsx`, без браузера для юнитов (кроме smoke).
 
 ---
 
 ### Active multi-scene map (2026-12-30)
 
-- `hub` — безопасный spawn и два портала: `training` и `trial`.
+- `hub` — безопасный spawn и три видимых портала: `training`, `trial` и центральный `boss`.
 - `training` — chill/burn поля, манекены для авто-атаки, укрытия и возвратный портал.
 - `trial` — круг опасности с пересекающимся зелёным safe core; safe подавляет
   статусные/уронные эффекты зон, обычный combat pipeline остаётся неизменным.
-- `SceneCatalog` валидирует bounds/spawns/формы зон и цели всех порталов. `tickScene`
+- `boss` — отдельная сцена со старой босс-ареной. `WorldSceneInstance.field` содержит
+  legacy `FieldSession`; общий игрок переносится между сценами без дублирования actor.
+  Вход в court arm'ит бой, выход/leash сбрасывает boss и summons, return portal сохраняет HP.
+- `SceneCatalog` валидирует bounds/spawns/формы зон, labels и цели всех порталов. `tickScene`
   возвращает enter/exit зон и не более одного перехода за тик; `portalConsumed`
   защищает от мгновенного возврата через портал на spawn назначения.
 - Каждый `WorldSceneInstance` хранит собственный `World`, актёров и zone timers. При
   переходе игрок переносится с HP/статусами, а состояние актёров локации сохраняется.
-- Приёмка: `tests/unit/scene.test.ts` (9 тестов) + обновлённый browser smoke. Старые
+- Явные `SceneLabelDef` попадают в `ViewState.labels` и рисуются Canvas2D и Three.js;
+  labels порталов/зон продолжают использовать существующие zone labels.
+- Приёмка: `tests/unit/scene.test.ts` (11 тестов) + browser smoke (22 проверки). Старые
   field/boss тесты продолжают проверять legacy-модель и не удаляются.
 
 ## 4. Ядро (`engine/core`)
@@ -1199,13 +1207,13 @@ multi-scene карту. Ниже сохранено описание legacy fiel
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (646 435 байт ≈ 631 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (695 478 байт ≈ 679 KB, один автономный файл).
 
 ---
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (214)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (216)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1217,15 +1225,17 @@ multi-scene карту. Ниже сохранено описание legacy fiel
 | `ai.test.ts` | 16 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); pull-feasibility |
 | `field.test.ts` | 56 | вся полевая логика: валидация дефов; дремлющий босс/триггер; подсказки только в телеграф; leash-сброс; стены/дверь; chill→5 стаков→frozen; burn DoT; авто-атака (досягаемость/кд/мёртвая зона); босса нельзя бить спящим; геометрия всех форм; aim-повороты; покрытие enrage; execution в nova; полный лут-луп «спавн safe → выжил → победа»; фаза_2 на 50% (как в тесте) через отложенный переход; victory/death; ViewState-полнота/детерминизм; slam-танец (3 волны, красный/зелёный меняются); порядок волн; view: след+наливка; валидация стадий; cross «+»/«X»; crossfire чередование; геометрия битов; валидация cross/bar; спин: zoneRotationAt, спин-бар (стоит на зарядке, бьёт по живой ротации), персистентный тик, view-ротация; safeSpawn (рядом с игроком, внутри enrage∩радиуса, детерминизм); выживание в spawned safe; персистентный урон только внутри; случайный порядок паттернов без немедленного повтора; phase gating (p1 aimed+AoE, p2 +спины, p3 +enrage и ускорение); random active в [min,max]; неуязвимость кастера + повторное открытие окна; очистка неуязвимости при leash/окончании; конвейер саммонов (события+материализация); миньон (ходит, бьёт, убиваем, умирает с хозяином); хазард (арм, пульсы, истечение); деплой (пульс статуса, истечение); хук паттерна (спавн на телеграфе, leash чистит аддов, HUD «adds N»); валидация summon; **хук: тянет и стопит на stopDistance; колонна блокирует (LoS), открытое место — нет; уворот не ловится, ИИ не повторяет хук на кд; успешный хук планирует cleave (chain), промах — нет; ИИ: ranged-ответ на далёкого, melee вблизи (cleave на дистанции — только как chain-шаг)** |
 
-| `scene.test.ts` | 9 | scene catalog validation, area geometry, portal transition/no-bounce, zone enter/exit + snapshot, per-scene actor state, status/DoT zones, safe-vs-danger, auto-attack, determinism |
+| `scene.test.ts` | 11 | scene catalog validation incl. labels, area geometry, portal transition/no-bounce, zone enter/exit + snapshot, per-scene actor state, status/DoT zones, safe-vs-danger, auto-attack, determinism, legacy boss portal/HP transfer/arm/telegraph/leash |
 
 ### 10.2 Браузерный smoke — `tests/browser/smoke.mjs` (Playwright, новая multi-scene карта)
 Поднимает `scripts/serve.mjs` с `PORT=4179`, headless Chromium, viewport 420×860, `hasTouch`,
 `isMobile`. Проверяет boot без ошибок, новый HUD `POLYDUNGEON`/`Hub`, canvas и touch hint;
 debug teleport в training + применение chill; реальный hub portal → training; pause останавливает
 `timeMs`; safe core suppresses trial damage, danger hurts outside; 5× chilled → frozen;
-far-corner screenshot keeps the blue player visible. Debug buttons use `pointerdown` for open/close
-and `.click()` for menu actions. Вызов: `npm run test:browser` (требуется Playwright Chromium).
+far-corner screenshot keeps the blue player visible. Реальный центральный hub portal открывает
+`boss`: проверяются legacy HUD/labels, dormant boss, arm в court, telegraph AI и return portal.
+Итого **22 проверки**. Debug buttons use `pointerdown` for open/close and `.click()` for menu actions.
+Вызов: `npm run test:browser` (требуется Playwright Chromium).
 
 ### 10.3 Пробные скрипты (`.scratch/`)
 `arena_ai.mjs`, `arena_cross.mjs`, `cross.mjs`, `corner.mjs`, `far.mjs`, `hook_view.mjs`,
@@ -1233,8 +1243,9 @@ and `.click()` for menu actions. Вызов: `npm run test:browser` (требу�
 `c_plus.png`, `c_ex.png`, `d_w1..w3.png`, `drag_mid/end.png`, `hook_telegraph.png`,
 `final_hook_pull.png`, `minions_big.png`, `f_enrage.png`, `corner.png`, `far.png`).
 Для новой карты доступ к сессии — `window.__pd.session`, explicit scene change —
-`window.__pd.goToScene(id)`. Legacy field probes используют `window.__pd.field` только при
-отдельном запуске старой модели; не пинните `ctl.current` напрямую, меняйте HP через combat pipeline.
+`window.__pd.goToScene(id)`, текущий view — `window.__pd.getView()`. Legacy field probes
+используют `window.__pd.field` только при отдельном запуске старой модели; не пинните
+`ctl.current` напрямую, меняйте HP через combat pipeline.
 
 ---
 
@@ -1341,14 +1352,15 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (214), `npm run build`, `npm run test:browser`.
+13. Прогнать `tsc --noEmit`, `npm test` (216), `npm run build`, `npm run test:browser`.
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
-    проверить порталы, сохранение состояния сцен, status/DoT, safe/damage и авто-атаку.
+    проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 214/214; smoke ok; hub имеет два портала;
+Критерии готовности активной карты: tsc чисто; 216/216; smoke ok; hub имеет три видимых портала;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
-работают через combat pipeline; авто-атака бьёт манекенов. Legacy field/boss критерии выше остаются
-регрессионной спецификацией старой модели.
+работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
+порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers. Legacy
+field/boss критерии выше остаются регрессионной спецификацией старой модели.
 
 ---
 
@@ -1356,4 +1368,4 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (214 тестов: 205 legacy + 9 scene/world).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (216 тестов: 205 legacy + 11 scene/world).
