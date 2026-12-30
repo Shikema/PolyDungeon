@@ -162,8 +162,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **274/274 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (754 564 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **277/277 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
+  (754 730 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
@@ -593,41 +593,43 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   через `resolveMove` как у игрока. Тесты: 205/205 (трекинг/лок/поимка §6.8, навигация вокруг
   колонны, уворот непрерывным движением).
 
-- [ ] **Очередь идей боёв (rogue-like × souls-like) — не реализовано:**
+- **Очередь идей боёв (rogue-like × souls-like) — статус по текущему коду (2026-12-30):**
 
-     Q3. **Композитные паттерны**: биты с несколькими зонами/пересечением безопасных зон
+     Q3. **Композитные паттерны — не реализовано:** биты с несколькими зонами/пересечением безопасных зон
          (полоса + кольцо; сейф = пересечение). Scene-zone safe suppression уже есть в новой карте;
          для boss pattern бит по-прежнему описывает одну dangerArea — композитный Q3 не завершён.
-     Q4. **Статусные правила-поля**: «проклятие» (получаешь ×1.3, наносишь ×1.2),
+     Q4. **Статусные правила-поля — не реализовано:** «проклятие» (получаешь ×1.3, наносишь ×1.2),
          «кровотечение» (движение в красной зоне добавляет стак) — через существующий
          statusApply + damageTaken/DealtMultiplier.
-     Q5. **Живая арена (rogue-like)**: на фазе 3 пол сужается (лава-хазарды), безопасная
-         зона сжимается. `bossCourtObstacles()` — уже данные, стены могут появляться.
-     Q6. **Шипы / стены перед разгоном**: перед charge босс спавнит
-         подбрасывающие шипы (hazard: «подброс» = launch/knockback-эффект) и/или
-         ограничивающие стены (obstacles на время каста), чтобы разгон в игрока был
-         читаемым и наказуемым: не ушёл — подбросило/зажало. Нужны: эффект knock-up /
-         knockback в actor/sim (новое поле vel/статус «airborne»), временные obstacles
-         с TTL, spawnSummons-хук уже есть (hazard) + динамические препятствия.
-     Q7. **ArenaDef-модификаторы боёв**: перед
-         боем случайный модификатор арены: «огонь +25% / холод −25%», «скользкий пол
-         (инерция)», «эхо (каждый 2-й каст дублируется)» — чистые данные + стадия в
-         previewDamage/симуляции; каталог модификаторов в `game/content/`.
-     Q8. **Perfect dodge** (реализовано): выход из зоны за <150 мс до детонации —
+     Q5. **Живая арена — реализовано:** на phase_3 `stepField` спавнит `FIELD_LAVA_SPEC`
+         (lava pool ring outside the safe rectangle), pools пульсируют уроном, а leash/reset
+         удаляет кольцо и сбрасывает `fight.lavaLaid`.
+     Q6. **Шипы / стены перед разгоном — реализовано:** charge спавнит два `spike_trap`
+         вдоль aim и временные `tempWalls` с TTL 1900 мс. Spike pulse наносит урон и применяет
+         knockback через `KnockbackSpec`/`tickKnockbacks`; отдельный airborne-статус не нужен.
+     Q7. **ArenaDef-модификаторы боёв — реализовано:** каталог `game/content/arena-modifiers.ts`
+         содержит `elemental_surge` (fire ×1.25, ice ×0.75), `slippery_floor` и `echo`;
+         `rollArenaModifier` даёт 25% результата `none`. В `createField` выбранный modifier
+         подключается к damage pipeline, `world.slippery` и boss controller `echoEverySecondCast`;
+         выбор использует seeded RNG при создании FieldSession.
+     Q8. **Perfect dodge — реализовано; stagger отложен:** выход из зоны за <150 мс до детонации —
          бафф скорости/кд («adrenaline»). Наказывает жадность, вознаграждает чтение.
          Активный button dodge добавляет invulnerability на 0.2 с; perfect dodge даёт
          invulnerability + `adrenaline`, обычный — только invulnerability. Cooldown 2000 мс.
          **Stagger по-прежнему не включён автоматически**: общий ability runtime уже есть,
          но правило стана босса за 3 хита в окне наказания не даёт нужного темпа боя
          на авто-атаке; движковые примитивы `isBossStaggered`/`recoveryCut` сохранены.
-     Q9. **Линия видимости (бой в тени)**: за колонной/тотемом урон не проходит
-         (LOS по Obstacle) — obstacle-инфраструктура уже есть.
-     Q10. **Элитники на том же контроллере**: второй набор `defs` для элитного моба —
-         те же паттерны (slam-танец, cross, спины, призывы) без боссовых фаз.
-     Q11. **Rogue-награда после боя**: выбор из 3 реликвий-модификаторов (статы/паттерн);
-         экономику/XP по брифу не трогаем — только крючок «реликвия = модификатор».
+     Q9. **LOS для boss damage — реализовано в opt-in объёме:** `bossHitHasLineOfSight` в
+         `engine/sim/boss.ts` проверяет `AbilityDef.requireLineOfSight` через `segmentBlocked`
+         от `state.origin` к цели как в `detonate`, так и в `tickDamage`. `bolt_hit` и `hook_hit`
+         включены в `FIELD_ABILITIES`; существующие LOS ability runtime и hook pull не изменены.
+         Это не универсальное правило для execution или abilities без флага.
+     Q10. **Элитники на том же контроллере — не реализовано:** второй набор `defs` для элитного
+         моба — те же паттерны (slam-танец, cross, спины, призывы) без боссовых фаз.
+     Q11. **Rogue-награда после боя — не реализовано:** выбор из 3 реликвий-модификаторов
+         (статы/паттерн); экономику/XP по брифу не трогаем — только крючок «реликвия = модификатор».
 
-     Порядок-предложение: Q7 → Q6 → Q8 → Q5 → остальное.
+     Актуальная очередь: Q3, Q4, Q10, Q11; stagger по Q8 остаётся отдельной отложенной задачей.
 
 ## Визуал (2026-12-30)
 

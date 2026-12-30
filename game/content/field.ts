@@ -288,10 +288,10 @@ export const FIELD_ABILITIES: AbilityDef[] = [
   { id: 'cleave_hit', damageType: 'physical', baseAmount: 15 },
   { id: 'charge_hit', damageType: 'physical', baseAmount: 18 },
   { id: 'ring_hit', damageType: 'physical', baseAmount: 14 },
-  { id: 'bolt_hit', damageType: 'magical', baseAmount: 10, element: 'lightning' },
+  { id: 'bolt_hit', damageType: 'magical', baseAmount: 10, element: 'lightning', requireLineOfSight: true },
   { id: 'cross_hit', damageType: 'physical', baseAmount: 14 },
   // Hook: light hit on the catch line; the point of the cast is the drag.
-  { id: 'hook_hit', damageType: 'physical', baseAmount: 6 },
+  { id: 'hook_hit', damageType: 'physical', baseAmount: 6, requireLineOfSight: true },
   // Summons (step 6.2)
   { id: 'adjutant_hit', damageType: 'physical', baseAmount: 6 },
   { id: 'acid_hit', damageType: 'magical', baseAmount: 5, element: 'fire' },
@@ -412,7 +412,7 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     telegraphMs: 1600,
     activeMs: 150,
     recoveryMs: 1300,
-    // 12 x 3 lane starting at the boss, aimed at the player (offset = local +x).
+    // 16 x 3 lane starting at the boss, aimed at the player (offset = local +x).
     dangerArea: { shape: 'aabb', w: 16, h: 3, offset: { x: 8, y: 0 } },
     aimAtPlayer: true,
     abilityId: 'bolt_hit',

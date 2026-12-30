@@ -14,7 +14,7 @@ import type { World } from './world.js';
 import { getActor } from './world.js';
 import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
-import type { DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec } from '../core/definitions.js';
+import type { AbilityDef, DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import { statusRemoveEvent } from '../core/events.js';
 import type { PhaseId } from '../core/types.js';
@@ -1067,6 +1067,16 @@ function applyBeatPull(
   return pulled;
 }
 
+/** Q9: abilities can opt into cover-aware boss hits. The cast origin is the anchor. */
+function bossHitHasLineOfSight(
+  world: World,
+  ability: AbilityDef,
+  origin: Vec2,
+  target: Actor,
+): boolean {
+  return ability.requireLineOfSight !== true || !segmentBlocked(world.obstacles, origin, target.pos, 0);
+}
+
 /**
  * Active-window detonation: every living actor on the player team standing in the
  * danger area is affected. Execution (if the pattern opts in) is a SEPARATE effect
@@ -1113,6 +1123,7 @@ function detonate(
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
     if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    if (!bossHitHasLineOfSight(world, ability, state.origin, actor)) continue;
     pipeline.resolveEvent(
       world,
       damageEvent({
@@ -1150,6 +1161,7 @@ function tickDamage(
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
     if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    if (!bossHitHasLineOfSight(world, ability, state.origin, actor)) continue;
     pipeline.resolveEvent(
       world,
       damageEvent({
