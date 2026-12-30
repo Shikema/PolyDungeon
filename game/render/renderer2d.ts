@@ -39,6 +39,8 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
 
   const FIT_LIMIT_W = 24;
   const FIT_LIMIT_H = 16;
+  // Leave room for edge labels (especially portal names) in the fitted view.
+  const FIT_PADDING = 4;
 
   function resizeTo(w: number, h: number): void {
     arenaW = w;
@@ -51,7 +53,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     canvas.height = Math.round(cssH * dpr);
     if (rectFit) {
       // fit a specific rectangle (boss court during a fight)
-      scale = Math.min(cssW / (rectFit.w + 1), cssH / (rectFit.h + 1));
+      scale = Math.min(cssW / (rectFit.w + FIT_PADDING * 2), cssH / (rectFit.h + FIT_PADDING * 2));
       offX = cssW / 2 - rectFit.x * scale;
       offY = cssH / 2 - rectFit.y * scale;
     } else if (isBig) {
@@ -195,7 +197,8 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.globalAlpha = 1;
     if (z.label) {
       ctx!.fillStyle = col;
-      ctx!.font = '11px system-ui, sans-serif';
+      const labelFontSize = Math.max(8, Math.min(11, scale * 0.8));
+      ctx!.font = `${labelFontSize}px system-ui, sans-serif`;
       ctx!.textAlign = 'center';
       ctx!.fillText(z.label, 0, labelY);
     }
@@ -282,7 +285,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     for (const label of view.labels ?? []) {
       const x = wx(label.x);
       const y = wy(label.y);
-      const fontSize = Math.max(10, Math.min(24, (label.size ?? 1) * scale));
+      const fontSize = Math.max(8, Math.min(24, (label.size ?? 1) * scale));
       ctx!.save();
       ctx!.font = `700 ${fontSize}px system-ui, sans-serif`;
       ctx!.textAlign = 'center';

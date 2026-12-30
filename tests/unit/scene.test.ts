@@ -116,6 +116,29 @@ test('world: replacement map starts in hub and exposes scene view', () => {
   assert.equal(view.actors[0].kind, 'player');
 });
 
+test('world: playground view frames scenes and presents retained actors without activating them', () => {
+  const session = createWorldSession(undefined, { chunkRadius: 0 });
+  goToWorldScene(session, 'training');
+  const instance = session.scenes.get('training')!;
+  assert.equal(instance.world.actors.has('training_dummy_0'), false, 'distant actor starts suspended');
+
+  const view = worldSessionView(session);
+  assert.deepEqual(view.focusRect, { x: 0, y: 0, w: 44, h: 30 });
+  for (const target of session.targets) {
+    assert.ok(view.actors.some((actor) => actor.id === target.id), `view includes ${target.id}`);
+  }
+  assert.equal(instance.world.actors.has('training_dummy_0'), false, 'view does not activate suspended actors');
+
+  goToWorldScene(session, BOSS_SCENE_ID);
+  const bossRect = worldSessionView(session).focusRect;
+  assert.ok(bossRect, 'dormant boss scene has an explicit camera frame');
+  assert.ok(bossRect.x - bossRect.w / 2 <= BOSS_ARENA_SPAWN.x, 'boss entrance is inside the frame');
+  assert.ok(
+    bossRect.x + bossRect.w / 2 >= BOSS_COURT.center.x + BOSS_COURT.w / 2,
+    'boss court is inside the frame',
+  );
+});
+
 test('world: portal transfers player and preserves scene actor state', () => {
   const session = createWorldSession();
   goToWorldScene(session, 'training');
