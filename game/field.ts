@@ -15,7 +15,7 @@ import { createBossController, tickBoss, bossStage, resetBossFight, isInDanger, 
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
-import { statusApplyEvent } from '../engine/core/events.js';
+import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
@@ -97,6 +97,12 @@ export function createField(options: FieldOptions = {}): FieldSession {
   for (const sd of FIELD_SUMMONS) defs.actors.register(sd);
   for (const p of FIELD_PATTERNS) defs.bossPatterns.register(p);
   const errs = defs.validateReferences();
+  for (const zone of FIELD_ZONES) {
+    const statusIds = [zone.statusId, ...(zone.removesStatusIds ?? [])].filter((id): id is string => id !== undefined);
+    for (const statusId of statusIds) {
+      if (!defs.statuses.has(statusId)) errs.push(`field zone '${zone.id}' references missing status '${statusId}'`);
+    }
+  }
   if (errs.length) throw new Error(`field definitions invalid: ${errs.join('; ')}`);
 
   const world = createWorld({
@@ -181,7 +187,16 @@ function tickZones(s: FieldSession, dtMs: number): void {
     if (z.kind !== 'status' || !z.statusId) continue;
     const inside = inRect(s.player.pos.x, s.player.pos.y, z.rect);
     s.zoneTimers[i] = Math.max(0, s.zoneTimers[i] - dtMs);
-    if (inside && s.zoneTimers[i] <= 0) {
+    if (!inside) {
+      // Match scene zones: re-entering always gets an immediate effect, even when
+      // the player crosses between opposing fields faster than applyEveryMs.
+      s.zoneTimers[i] = 0;
+      continue;
+    }
+    if (s.zoneTimers[i] <= 0) {
+      for (const statusId of z.removesStatusIds ?? []) {
+        s.pipe.resolveEvent(s.world, statusRemoveEvent({ sourceId: z.id, targetId: 'player', statusId }));
+      }
       s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: z.id, targetId: 'player', statusId: z.statusId, abilityId: z.id }));
       s.zoneTimers[i] = z.applyEveryMs ?? 700;
     }

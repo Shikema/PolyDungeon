@@ -46,14 +46,16 @@ export interface FieldZoneDef {
   kind: 'status' | 'dummies' | 'ideas';
   /** For kind 'status': the status applied while standing inside. */
   statusId?: string;
+  /** For kind 'status': explicitly remove these statuses before applying `statusId`. */
+  removesStatusIds?: string[];
   /** For kind 'status': how often the status is (re)applied while inside. */
   applyEveryMs?: number;
 }
 
 export const FIELD_ZONES: FieldZoneDef[] = [
   { id: 'main', label: 'Main square', rect: { x: -4, y: 0, w: 18, h: 12 }, kind: 'ideas' },
-  { id: 'chill', label: 'Chill field (slow)', rect: { x: -30, y: 28, w: 26, h: 18 }, kind: 'status', statusId: 'chilled', applyEveryMs: 700 },
-  { id: 'burn', label: 'Burn field (DoT)', rect: { x: -30, y: -28, w: 26, h: 18 }, kind: 'status', statusId: 'burning', applyEveryMs: 700 },
+  { id: 'chill', label: 'Chill field (slow)', rect: { x: -30, y: 28, w: 26, h: 18 }, kind: 'status', statusId: 'chilled', removesStatusIds: ['burning'], applyEveryMs: 700 },
+  { id: 'burn', label: 'Burn field (DoT)', rect: { x: -30, y: -28, w: 26, h: 18 }, kind: 'status', statusId: 'burning', removesStatusIds: ['chilled', 'frozen'], applyEveryMs: 700 },
   { id: 'dummies', label: 'Dummies range', rect: { x: 0, y: -30, w: 24, h: 12 }, kind: 'dummies' },
   { id: 'ideasA', label: 'Ideas A', rect: { x: 28, y: 28, w: 24, h: 18 }, kind: 'ideas' },
   { id: 'ideasB', label: 'Ideas B', rect: { x: -28, y: -6, w: 24, h: 18 }, kind: 'ideas' },

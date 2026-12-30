@@ -7,7 +7,7 @@ import type { World } from './world.js';
 import type { Actor } from './actor.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { SceneZoneDef } from '../core/scene.js';
-import { damageEvent, statusApplyEvent } from '../core/events.js';
+import { damageEvent, statusApplyEvent, statusRemoveEvent } from '../core/events.js';
 
 export interface SceneZoneTick {
   world: World;
@@ -40,6 +40,14 @@ export function tickSceneZoneEffects(tick: SceneZoneTick): void {
     if (timers[index] > 0) return;
 
     if (zone.kind === 'status' && zone.statusId) {
+      // Zone opposition is explicit: remove first, then apply through the same
+      // preview → apply pipeline. Generic status application has no such side effect.
+      for (const statusId of zone.removesStatusIds ?? []) {
+        pipeline.resolveEvent(
+          world,
+          statusRemoveEvent({ sourceId: zone.id, targetId: player.id, statusId }),
+        );
+      }
       pipeline.resolveEvent(
         world,
         statusApplyEvent({ sourceId: zone.id, targetId: player.id, statusId: zone.statusId, abilityId: zone.id }),

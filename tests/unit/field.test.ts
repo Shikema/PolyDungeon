@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createField, stepField, type FieldSession } from '../../game/field.js';
 import { fieldView } from '../../game/field-view.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
-import { damageEvent } from '../../engine/core/events.js';
+import { damageEvent, statusApplyEvent } from '../../engine/core/events.js';
 import { isInDanger, isPhaseTransition, pointInZone, bossStage, activeAttacks, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
 import { spawnSummons, tickSummons, clearSummons } from '../../engine/sim/summons.js';
 import { recordSighting } from '../../engine/sim/perception.js';
@@ -197,6 +197,63 @@ test('field: burn field applies a DoT through the pipeline', () => {
   s.player.pos = { x: burn.rect.x, y: burn.rect.y };
   runFor(s, 3400);
   assert.ok(s.player.hp < 100, `burn DoT should have damaged the player, hp=${s.player.hp}`);
+});
+
+test('field: opposing zone statuses are removed immediately on entry in both directions', () => {
+  const s = createField();
+  const chill = FIELD_ZONES.find((z) => z.id === 'chill')!;
+  const burn = FIELD_ZONES.find((z) => z.id === 'burn')!;
+  const apply = (statusId: string): void => {
+    s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'test', targetId: 'player', statusId }));
+  };
+  const has = (statusId: string): boolean =>
+    (s.player.components.statuses ?? []).some((status) => status.statusId === statusId && status.remainingMs > 0);
+
+  apply('burning');
+  s.player.pos = { x: chill.rect.x, y: chill.rect.y };
+  stepField(s, idle);
+  assert.equal(has('burning'), false, 'chill clears burning on entry');
+  assert.equal(has('chilled'), true, 'chill still applies its own status');
+
+  apply('chilled');
+  s.player.pos = { x: burn.rect.x, y: burn.rect.y };
+  stepField(s, idle);
+  assert.equal(has('chilled'), false, 'burn clears chilled on entry');
+  assert.equal(has('burning'), true, 'burn still applies its own status');
+
+  // Return before the 700 ms re-apply timer would expire. Entry, not natural
+  // expiry or a delayed re-apply, must still perform the cleanse.
+  apply('burning');
+  s.player.pos = { x: chill.rect.x, y: chill.rect.y };
+  stepField(s, idle);
+  assert.equal(has('burning'), false, 'rapid re-entry also clears burning');
+  assert.equal(has('chilled'), true);
+});
+
+test('field: burn thaws frozen; chill does not remove same-element frozen', () => {
+  const s = createField();
+  const chill = FIELD_ZONES.find((z) => z.id === 'chill')!;
+  const burn = FIELD_ZONES.find((z) => z.id === 'burn')!;
+  const apply = (statusId: string): void => {
+    s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'test', targetId: 'player', statusId }));
+  };
+  const has = (statusId: string): boolean =>
+    (s.player.components.statuses ?? []).some((status) => status.statusId === statusId && status.remainingMs > 0);
+
+  apply('frozen');
+  s.player.pos = { x: burn.rect.x, y: burn.rect.y };
+  stepField(s, idle);
+  assert.equal(has('frozen'), false, 'fire clears the frozen stun as well as chilled');
+  assert.equal(has('burning'), true);
+
+  s.player.pos = { x: 0, y: 8 };
+  stepField(s, idle);
+  apply('frozen');
+  s.player.pos = { x: chill.rect.x, y: chill.rect.y };
+  stepField(s, idle);
+  assert.equal(has('frozen'), true, 'the same-element chill zone does not clear frozen');
+  assert.equal(has('burning'), false, 'chill still clears opposing fire');
+  assert.equal(has('chilled'), true);
 });
 
 test('field: standing at a dummy → auto-attack kills it (no button)', () => {

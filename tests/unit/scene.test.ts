@@ -16,6 +16,7 @@ import { createWorldSession, goToWorldScene, stepWorldSession, type WorldSession
 import { worldSessionView } from '../../game/world-view.js';
 import { BOSS_SCENE_ID, WORLD_SCENE_CATALOG } from '../../game/content/scenes.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from '../../game/content/field.js';
+import { statusApplyEvent } from '../../engine/core/events.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -75,6 +76,26 @@ test('scene: catalog validation and area geometry', () => {
   const invalidLabels = tinyCatalog();
   invalidLabels.scenes[0].labels = [{ id: 'empty', text: '', pos: { x: 0, y: 0 } }];
   assert.ok(validateSceneCatalog(invalidLabels).some((error) => error.includes('labels[0].text')));
+});
+
+test('scene: status zone removal references are validated', () => {
+  const invalidShape = tinyCatalog();
+  const zone = invalidShape.scenes[0].zones![0];
+  zone.kind = 'status';
+  zone.statusId = 'chilled';
+  zone.removesStatusIds = [''];
+  assert.ok(validateSceneCatalog(invalidShape).some((error) => error.includes('removesStatusIds')));
+
+  const missingReference = tinyCatalog();
+  missingReference.scenes[0].zones = [{
+    id: 'opposition',
+    label: 'Opposition',
+    area: { shape: 'rect', x: 0, y: 0, w: 4, h: 4 },
+    kind: 'status',
+    statusId: 'chilled',
+    removesStatusIds: ['missing_status'],
+  }];
+  assert.throws(() => createWorldSession(missingReference), /removes unregistered status 'missing_status'/);
 });
 
 test('scene: portals change scene and destination portal cannot bounce instantly', () => {
@@ -176,21 +197,57 @@ test('world: portal transfers player and preserves scene actor state', () => {
   assert.equal(session.currentSceneId, 'training', 'destination portal does not bounce');
 });
 
-test('world: status zones use the combat pipeline', () => {
+test('world: status zones use the combat pipeline and clear opposing statuses', () => {
   const session = createWorldSession();
   goToWorldScene(session, 'training');
+  const has = (statusId: string): boolean =>
+    (session.player.components.statuses ?? []).some((status) => status.statusId === statusId && status.remainingMs > 0);
+  const apply = (statusId: string): void => {
+    session.pipe.resolveEvent(
+      session.world,
+      statusApplyEvent({ sourceId: 'test', targetId: 'player', statusId }),
+    );
+  };
+
   session.player.pos = { x: -7, y: -6 };
   run(session);
   const chilled = session.player.components.statuses?.find((status) => status.statusId === 'chilled');
   assert.ok(chilled);
   assert.equal(chilled.stacks, 1);
+  assert.equal(has('burning'), false);
 
+  // Training chill → burn must remove the opposing chill immediately.
   session.player.pos = { x: 7, y: -6 };
   run(session);
-  assert.ok(session.player.components.statuses?.some((status) => status.statusId === 'burning'));
+  assert.equal(has('chilled'), false, 'training burn clears chilled');
+  assert.equal(has('burning'), true, 'training burn applies burning');
   const hpBeforeDot = session.player.hp;
   run(session, 70);
   assert.ok(session.player.hp < hpBeforeDot, 'burning zone ticks DoT through the simulation');
+
+  // Burn → chill is the reverse direction, including immediate re-entry.
+  session.player.pos = { x: -7, y: -6 };
+  run(session);
+  assert.equal(has('burning'), false, 'training chill clears burning');
+  assert.equal(has('chilled'), true);
+
+  // Fire thaws a frozen character; the same-element chill zone leaves frozen intact.
+  session.player.pos = { x: 0, y: 8 };
+  run(session);
+  apply('frozen');
+  session.player.pos = { x: 7, y: -6 };
+  run(session);
+  assert.equal(has('frozen'), false, 'training burn clears frozen');
+  assert.equal(has('burning'), true);
+
+  session.player.pos = { x: 0, y: 8 };
+  run(session);
+  apply('frozen');
+  session.player.pos = { x: -7, y: -6 };
+  run(session);
+  assert.equal(has('frozen'), true, 'training chill preserves same-element frozen');
+  assert.equal(has('burning'), false);
+  assert.equal(has('chilled'), true);
 });
 
 test('world: safe core suppresses danger damage, danger zone still hurts', () => {

@@ -209,6 +209,11 @@ export function createWorldSession(
       if (zone.kind === 'status' && zone.statusId && !defs.statuses.has(zone.statusId)) {
         referenceErrors.push(`scene '${scene.id}' zone '${zone.id}' status '${zone.statusId}' is not registered`);
       }
+      for (const statusId of zone.removesStatusIds ?? []) {
+        if (!defs.statuses.has(statusId)) {
+          referenceErrors.push(`scene '${scene.id}' zone '${zone.id}' removes unregistered status '${statusId}'`);
+        }
+      }
     }
   }
   if (referenceErrors.length) throw new Error(`world references invalid: ${referenceErrors.join('; ')}`);

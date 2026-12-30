@@ -167,6 +167,7 @@ const training: SceneDef = {
       area: { shape: 'rect', x: -7, y: -6, w: 12, h: 8 },
       kind: 'status',
       statusId: 'chilled',
+      removesStatusIds: ['burning'],
       applyEveryMs: 700,
     },
     {
@@ -175,6 +176,7 @@ const training: SceneDef = {
       area: { shape: 'rect', x: 7, y: -6, w: 12, h: 8 },
       kind: 'status',
       statusId: 'burning',
+      removesStatusIds: ['chilled', 'frozen'],
       applyEveryMs: 700,
     },
     { id: 'training_dummies', label: 'Dummy range · auto-attack', area: { shape: 'rect', x: 0, y: 7, w: 20, h: 8 }, kind: 'info' },
