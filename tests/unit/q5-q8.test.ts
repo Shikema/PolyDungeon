@@ -18,6 +18,7 @@ import { rollArenaModifier, ARENA_MODIFIERS } from '../../game/content/arena-mod
 import { createRNG } from '../../engine/core/rng.js';
 import { stepFixed } from '../../engine/sim/simulation.js';
 import { spawnSummons, tickSummons } from '../../engine/sim/summons.js';
+import { recordSighting } from '../../engine/sim/perception.js';
 import { BOSS_COURT, FIELD_PERFECT_DODGE_WINDOW_MS } from '../../game/content/field.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
@@ -219,8 +220,11 @@ test('q8: stagger is postponed — punish hits no longer stun the boss', () => {
 
 test('minions: adjutant navigates around the south pillar to a player behind it', () => {
   const s = createField();
-  // Player tucked south of the south pillar, near the south wall.
+  // Player tucked south of the south pillar, near the south wall. The adjutant
+  // has no line of sight to the player; it paths there on the SHARED sighting
+  // (recorded here as if the boss saw the player and told everyone).
   s.player.pos = { x: 27.5, y: -9.5 };
+  recordSighting(s.world, 'boss', s.player.pos);
   const ids = spawnSummons(s.world, s.defs, s.pipe, { x: s.boss.pos.x, y: s.boss.pos.y }, 'boss', [
     { defId: 'adjutant', count: 1, radius: 4.5, jitter: 0 },
   ]);

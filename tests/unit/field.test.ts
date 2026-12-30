@@ -18,6 +18,7 @@ import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { damageEvent } from '../../engine/core/events.js';
 import { isInDanger, isPhaseTransition, pointInZone, bossStage, activeAttacks, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
 import { spawnSummons, tickSummons, clearSummons } from '../../engine/sim/summons.js';
+import { recordSighting } from '../../engine/sim/perception.js';
 import { dist } from '../../engine/core/math.js';
 import { createDefinitionSet, validateBossPatternDef } from '../../engine/core/definitions.js';
 import { serializeWorld } from '../../engine/sim/world.js';
@@ -1679,6 +1680,10 @@ test('field: hook — aim tracks a strafing player, then locks; a player who sto
 
 test('field: minion navigation — rounds a court pillar instead of walking through it', () => {
   const s = createField();
+  // Shared perception: the minion itself cannot see the player (pillar between),
+  // but the boss can — its sighting is shared, and the minion paths to the
+  // last known position around the pillar.
+  recordSighting(s.world, 'boss', { x: BOSS_COURT.center.x - 2, y: BOSS_COURT.center.y + 7 });
   const c = BOSS_COURT.center;
   // pillar_s occupies x [c.x-7.2, c.x-4.8], y [c.y+5.8, c.y+8.2].
   const west = { x: c.x - 10, y: c.y + 7 };

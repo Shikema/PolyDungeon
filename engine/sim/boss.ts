@@ -26,6 +26,8 @@ import { spawnSummons, clearSummons } from './summons.js';
 import { buildAiSituation, choosePattern, createAiMemory, dropPendingFollowUp, onCooldown, rememberCast, samplePlanFrozen, type AiMemory, type AiProfile } from './ai.js';
 import { speedMultiplier } from '../core/status.js';
 import { applyPull, clearPulls, clearKnockbacks } from './pulls.js';
+import { clearPerception } from './perception.js';
+import { clearFlowField } from './flowfield.js';
 import { pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
 
 export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
@@ -495,6 +497,9 @@ export function resetBossFight(world: World, controller: BossController): void {
   clearSummons(world, controller.bossId);
   controller.mainCastCount = 0;
   controller.recoveryCut = 1;
+  // Shared perception/flow knowledge belongs to the fight: forget it on reset.
+  clearPerception(world);
+  clearFlowField(world);
   // Active pulls (hooks) and knockbacks are cancelled too.
   clearPulls(world, controller.bossId);
   clearKnockbacks(world, controller.bossId);

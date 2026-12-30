@@ -9,6 +9,16 @@ import { allocateSpawnId } from './world.js';
 import type { Circle, Vec2 } from '../core/math.js';
 import { dist } from '../core/math.js';
 
+declare module './world.js' {
+  interface World {
+    /** Cached spatial hash for actor separation on large scenes (rebuilt per tick stamp). */
+    actorGrid?: { stamp: string; grid: SpatialHash; maxRadius: number };
+  }
+}
+
+/** Actor count above which separation switches from a full scan to the spatial hash. */
+export const ACTOR_GRID_THRESHOLD = 96;
+
 export const actorCircle = (a: Actor): Circle => ({ pos: a.pos, r: a.radius });
 
 export function actorsOverlap(a: Actor, b: Actor): boolean {
@@ -137,6 +147,8 @@ export function pushOutOfRect(p: Vec2, radius: number, minX: number, minY: numbe
 export function pruneExpiredObstacles(world: World): void {
   const list = world.obstacles;
   if (!list || list.length === 0) return;
+  // Fast path (hot in resolveMove): nothing expired → no allocation.
+  if (!list.some((o) => o.expiresAtMs !== undefined && o.expiresAtMs <= world.timeMs)) return;
   const kept = list.filter((o) => o.expiresAtMs === undefined || o.expiresAtMs > world.timeMs);
   if (kept.length !== list.length) world.obstacles = kept;
 }
@@ -192,18 +204,51 @@ export function resolveMove(world: World, actor: Actor, to: Vec2): Vec2 {
     p = clampToBounds(p, actor.radius, world.bounds);
   }
 
-  // Push out of other actors (a few relaxation iterations; deterministic order via Map).
+  // Push out of other actors (a few relaxation iterations; deterministic order).
   // Players are only clamped by other movers (non-player actors are static scenery
   // until AI layers land), so walking into a stationary enemy does not shove it.
+  // Small scenes scan every actor (exact legacy behaviour); large scenes query
+  // the cached spatial hash instead — with 1000 enemies the scan is O(n²) per
+  // tick (the dominant cost by far), the hash is O(neighbours). Candidates are
+  // fetched live, so push-out math always uses current positions; the hash only
+  // prunes distant actors (rebuilt whenever the tick stamp changes).
   const skipTeam = actor.team === 'player' ? 'player' : undefined;
+  const useGrid = world.actors.size >= ACTOR_GRID_THRESHOLD;
   for (let iter = 0; iter < 3; iter++) {
     let moved = false;
-    for (const other of world.actors.values()) {
+    const candidates: Actor[] = [];
+    if (useGrid) {
+      const stamp = `${world.tick}:${world.timeMs}`;
+      let cached = world.actorGrid;
+      if (!cached || cached.stamp !== stamp) {
+        // Fine-grained hash for BODY separation (cell ~4 units — the render
+        // grid's ≥16 cells would pack ~80 bodies per cell and defeat the
+        // pruning). maxRadius sizes the query below.
+        const grid = createSpatialHash(4);
+        let maxRadius = 0;
+        for (const a of world.actors.values()) {
+          if (!a.alive) continue;
+          grid.insert(a.id, a.pos);
+          if (a.radius > maxRadius) maxRadius = a.radius;
+        }
+        cached = { stamp, grid, maxRadius };
+        world.actorGrid = cached;
+      }
+      // Search radius covers any actor that could touch the mover (plus slack
+      // for actors that moved since this tick's hash was built).
+      for (const id of cached.grid.query(p.x, p.y, actor.radius + cached.maxRadius + 0.5)) {
+        const other = world.actors.get(id);
+        if (other) candidates.push(other);
+      }
+    } else {
+      for (const other of world.actors.values()) candidates.push(other);
+    }
+    for (const other of candidates) {
       if (other === actor || !other.alive) continue;
       if (skipTeam !== undefined && other.team === skipTeam) continue;
       const dx = p.x - other.pos.x;
       const dy = p.y - other.pos.y;
-      let d = Math.hypot(dx, dy);
+      const d = Math.hypot(dx, dy);
       const minD = actor.radius + other.radius;
       if (d >= minD) continue;
       // Perfect overlap: deterministic push along +x.
