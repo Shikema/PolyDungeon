@@ -89,8 +89,8 @@ export const AI_RECENT_WINDOW = 4;
 /** Novelty bonus per skipped decision (capped). */
 export const AI_NOVELTY_PER_PICK = 0.12;
 export const AI_NOVELTY_CAP = 6;
-/** Hook intent band (world units): beyond melee, inside a typical hook reach. */
-export const AI_HOOK_MIN_DIST = 5;
+/** Hook intent band (world units): just beyond melee reach, inside a typical hook reach. */
+export const AI_HOOK_MIN_DIST = 4;
 export const AI_HOOK_MAX_DIST = 16;
 
 /**
@@ -351,7 +351,9 @@ export function scorePattern(pattern: BossPatternDef, sit: AiSituation, opts: Sc
   if (score > 0 && pattern.pull !== undefined) {
     const inRange = sit.playerDist <= pattern.pull.maxRange + 1e-9;
     const needsLos = pattern.pull.requireLineOfSight !== false;
-    const canCatch = inRange && !(needsLos && sit.losBlocked);
+    // A target already inside stopDistance cannot be dragged any closer (applyPull
+    // would no-op), so a point-blank hook is never worth casting.
+    const canCatch = inRange && sit.playerDist > pattern.pull.stopDistance + 1e-9 && !(needsLos && sit.losBlocked);
     if (!canCatch) score *= 0.05;
   }
 

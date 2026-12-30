@@ -79,6 +79,8 @@ export interface PatternBeat {
   activeRolledMs?: number;
   /** Forced displacement on the active window (hook/drag). */
   pull?: PullSpec;
+  /** Aim follows the player during the telegraph until this many ms before active. */
+  aimTrackLockMs?: number;
 }
 
 /**
@@ -102,6 +104,7 @@ export function patternBeats(pattern: BossPatternDef): PatternBeat[] {
       invulnerableWhileCasting: st.invulnerableWhileCasting,
       randomActiveMs: st.randomActiveMs,
       pull: st.pull,
+      aimTrackLockMs: st.aimTrackLockMs,
     }));
   }
   if (pattern.dangerArea === undefined || pattern.telegraphMs === undefined || pattern.activeMs === undefined) {
@@ -123,6 +126,7 @@ export function patternBeats(pattern: BossPatternDef): PatternBeat[] {
       invulnerableWhileCasting: pattern.invulnerableWhileCasting,
       randomActiveMs: pattern.randomActiveMs,
       pull: pattern.pull,
+      aimTrackLockMs: pattern.aimTrackLockMs,
     },
   ];
 }
@@ -766,6 +770,17 @@ function advanceAttack(
         : state.stage === 'active'
           ? activeMs
           : pattern.recoveryMs * (controller.recoveryScaleByPhase[controller.current] ?? 1);
+
+    // Aim tracking: while the telegraph runs (until the lock point), the aim keeps
+    // following the first living player — the telegraph visibly sweeps after a
+    // moving target, then locks for the final dodge window before the active hit.
+    if (
+      state.stage === 'telegraph' &&
+      beat.aimTrackLockMs !== undefined &&
+      state.stageElapsedMs < beat.telegraphMs - beat.aimTrackLockMs
+    ) {
+      state.aimDeg = aimAtFirstPlayer(world, state.origin);
+    }
 
     // Beat entry: resolve the random safe spawn once (first tick of the telegraph)
     // and roll the active-window duration (randomActiveMs → uniform [min, max]).

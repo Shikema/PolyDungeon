@@ -14,7 +14,7 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **181/181** юнит-тест;
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **186/186** юнит-тестов;
   браузерный smoke (`tests/browser/smoke.mjs`) — проходит; сборка — один
   самодостаточный HTML `release/polydungeon.html` (**~631 KB**, 646 435 байт).
 - Копии релиза: `release/polydungeon.html`, `polydungeon.html`, `dist/polydungeon.html`
@@ -73,7 +73,7 @@ engine/
     actor.ts       127      — Actor, StatusInstance, компоненты, createActor, attach/detach/hasComponent, isAlive
     world.ts       153      — World, Bounds, Obstacle, createWorld, add/get/remove/actorCount, allocateSpawnId, serialize/deserialize
     input.ts        55      — InputCommand, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
-    collision.ts   234      — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked
+    collision.ts   ~270     — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked, firstBlockingObstacle, navigationPoint
     pulls.ts       134      — PullState, applyPull, isPulled, clearPulls, tickPulls   (НЕ реэкспортируется из sim/index!)
     simulation.ts  141      — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
     boss.ts        867      — контроллер босса: state machine, геометрия зон, safeSpawn, tickBoss, detonate, tickDamage, applyBeatPull
@@ -97,7 +97,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   8 файлов, 181 тест (см. §10)
+  unit/*.test.ts   8 файлов, 186 тестов (см. §10)
   browser/smoke.mjs 198     — Playwright smoke
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -429,7 +429,7 @@ right `['ArrowRight','d','D']`; диагональ нормализуется; `
   точная проверка dist < radius + a.radius после бродфазы.
 - `pushOutOfRect(p, radius, minX,minY,maxX,maxY)`: ближайшая точка rect; если центр внутри — выталкивание
   через ближайшую сторону.
-- **`resolveMove(world, actor, to): Vec2`** (чистая; вызывают симуляция и пуллы):
+- **`resolveMove(world, actor, to): Vec2`** (чистая; вызывают симуляция, пуллы и миньоны):
   1. `clampToBounds(to, radius, world.bounds)`;
   2. статические препятствия: 2 прохода `pushOutOfRect`, затем снова clamp к bounds;
   3. расталкивание с другими живыми акторами: 3 итерации; игрок (`team==='player'`) выталкивается
@@ -438,6 +438,13 @@ right `['ArrowRight','d','D']`; диагональ нормализуется; `
 - **`segmentBlocked(obstacles, a, b, radius=0)`** — Liang–Barsky проверка пересечения отрезка с
   прямоугольником, раздутым на radius. Используется для LoS хука (в AI и в `applyBeatPull`).
   Модульная функция — один источник истины для ai.ts и boss.ts.
+- **`firstBlockingObstacle(obstacles, a, b, radius=0)`** — первый (по списку) obstacle, чей
+  раздутый прямоугольник пересекает отрезок `a→b`, или null. `segmentBlocked` построен на нём.
+- **`navigationPoint(obstacles, bounds, from, to, radius)`** — точка следующего шага ходьбы
+  вокруг прямоугольных стен: `to`, если отрезок чист; иначе (миньоны в `summons.ts`) входной
+  угол блокирующей стены на стороне идущего, а в коридоре за углом — выходной угол на стороне
+  цели вдоль той же кромки. Переоценка каждый тик монотонна вдоль обхода (без осцилляций);
+  сам шаг миньон резолвит через `resolveMove`, который к тому же входит в список его вызывающих.
 
 ### 5.5 `pulls.ts` (форсированное перемещение; НЕ в sim/index)
 ```ts
@@ -483,7 +490,8 @@ pendingMoves: Map<actorId,{moveX,moveY}>, pendingActions: Array<{actorId, action
 `BossAttackState {patternId, stage, stageElapsedMs, origin, detonated, ticksDone,
 spawnedSafe: ZoneShape[]|null, activeMsRolled: number|null, aimDeg, stageIndex}`;
 `PatternBeat {telegraphMs, activeMs, dangerArea, safeSegments?, execution?, abilityId?, hint?,
-damageTickMs?, spinDuring?, safeSpawn?, summon?, invulnerableWhileCasting?, randomActiveMs?, pull?}`;
+damageTickMs?, spinDuring?, safeSpawn?, summon?, invulnerableWhileCasting?, randomActiveMs?, pull?,
+aimTrackLockMs?}`;
 `PhaseTrigger {hpBelow: number, to: PhaseId}`;
 `BossController {bossId, initialPhase, current, attack: BossAttackState|null,
 backgroundAttack: BossAttackState|null, parallelThreats: boolean, pendingPhase,
@@ -590,6 +598,11 @@ throw); `initialPhase = current = boss.phase`. `phaseTransitionMs` (по умо�
    - `beats`, `beat = beats[clamp(stageIndex)]`; `activeMs = activeMsRolled ?? beat.activeMs`;
      `stageDuration`: telegraph → `beat.telegraphMs`; active → `activeMs`; recovery →
      `pattern.recoveryMs * (recoveryScaleByPhase[current] ?? 1)`.
+   - **Aim-трекинг**: если `beat.aimTrackLockMs !== undefined` и stage==='telegraph' и
+     `stageElapsedMs < telegraphMs − aimTrackLockMs` — `aimDeg = aimAtFirstPlayer(world, origin)`
+     каждый тик (телеграф визуально следует за игроком); за `aimTrackLockMs` до актива прицел
+     заморожен (окно уворотов). `BossPatternDef.aimTrackLockMs` (single-shot) и
+     `BossPatternStage.aimTrackLockMs` — данные паттерна; валидация: конечное ≥ 0 и < telegraphMs бита.
    - **Вход в бит** (stage==='telegraph' && spawnedSafe === null): `spawnedSafe = resolveSafeSpawn(...) ?? []`;
      `activeMsRolled = beat.randomActiveMs ? world.rng.range(min,max) : beat.activeMs`;
      если `beat.summon?.length` → `spawnSummons(world, defs, pipeline, origin, bossId, beat.summon)`.
@@ -677,7 +690,7 @@ origin, pos, 0)`, `playerDisabled = speedMultiplier(actor) === 0`; нет игр
 - `zone = clamp01((d − 5) / 8)` — 0 при d≤5, 1 при d≥13;
 - `summon = adds === 0 ? 0.9 : 0`;
 - `exploit = playerDisabled ? 1 : 0`;
-- `hook = (!losBlocked && d > 5 && d <= 16) ? 0.8 : 0`;
+- `hook = (!losBlocked && d > 4 && d <= 16) ? 0.8 : 0` (`AI_HOOK_MIN_DIST = 4` — сразу за пределами мили-досягаемости: босс наказывает отход);
 - `ultimate = phase === 'phase_3' ? 0.7 : 0`.
 Возврат — только интенты со score > 0.
 
@@ -755,8 +768,11 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
 `killSummon`; def не найден → killSummon; `b = summonBehaviorOf(def)`.
 - **minion**: цель — первый живой player; `reach = actor.radius + target.radius + (b.effectRange ??
   actor.radius)`; если `d > reach && actor.speed > 0` — шаг к цели со скоростью `actor.speed *
-  speedMultiplier(actor)` (статусы учитываются), `step = min(d − reach + 1e-6, eff*dt/1000)`, facing/
-  vel обновляются, `actor.pos` сдвигается НАПРЯМУЮ (без resolveMove); если `d <= reach && now >=
+  speedMultiplier(actor)` (статусы учитываются); заголовок — `navigationPoint` (обход стен по
+  углам, см. §5.4): при чистой линии — прямо на цель (`step = min(d − reach + 1e-6, eff*dt/1000)`),
+  иначе — шаг к угловой точке (`step = min(dist до точки, eff*dt/1000)`); facing/vel — по заголовку;
+  `actor.pos = resolveMove(world, actor, pos + u*step)` (стены/границы/акторы блокируют как у игрока);
+  если `d <= reach && now >=
   nextPulseAtMs && b.abilityId` → `damageEvent` (источник = актор-миньон) через пайплайн;
   `nextPulseAtMs = now + (b.attackEveryMs ?? b.pulseMs ?? 800)`; `pulses += 1`.
 - **hazard / deployable**: если `now >= nextPulseAtMs`: `range = b.effectRange ?? actor.radius`;
@@ -881,12 +897,13 @@ activeMs / recoveryMs.
    «CHARGE — sidestep the corridor!».
 4. **quake** — phases 1/2/3; ai `{weight 1.0, range 3.5..9, cd 5000, intents {engage 0.3, zone 0.4}}`;
    t 1500, a 150, r 1500; danger `ring 3.2–7.2`; `ring_hit`; «QUAKE — stay in the hole or run far!».
-5. **bolt** — phases 1/2/3; ai `{weight 1.0, range 6..16, farBonus 0.5, farAt 9, cd 5000,
-   intents {zone 0.8}}`; t 1600, a 150, r 1300; danger `aabb w16 h3 offset (8,0)`; aim; `bolt_hit`;
+5. **bolt** — phases 1/2/3; **фон** (`parallel: true`); ai `{weight 1.0, range 6..16, farBonus 0.5,
+   farAt 9, cd 9000, intents {zone 0.8}}`; t 1600, a 150, r 1300; danger `aabb w16 h3 offset (8,0)`;
+   aim; `bolt_hit`;
    «BOLT — get off the lane!».
-6. **hook** — phases 1/2/3; t 900, a 150, r 1300; danger `line 16×2`; aim;
-   `pull {maxRange 16, requireLineOfSight true, pullMs 420, stopDistance 3.4}`; `hook_hit`;
-   ai `{weight 1.0, range 5..16, cd 5000, intents {hook 1.4, zone 0.35},
+6. **hook** — phases 1/2/3; t 900, a 150, r 1300; danger `line 16×2`; aim + трекинг с локом
+   (`aimTrackLockMs 300`); `pull {maxRange 16, requireLineOfSight true, pullMs 650, stopDistance 3.4}`;
+   `hook_hit`; ai `{weight 1.0, range 4..16, cd 5000, intents {hook 1.4, zone 0.35},
    followUp {patternId:'cleave', onlyIfPulled:true}}`; hint
    «HOOK — dodge the line or hide behind a pillar!». Цепочка: успешное подтягивание → cleave
    (decision-scoped план: сработает на следующем же решении, если cleave не на кд и legal фазой).
@@ -1155,7 +1172,7 @@ aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт по�
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (181)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (186)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1163,9 +1180,9 @@ aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт по�
 | `combat.test.ts` | 30 | preview без мутаций; apply только по result; resolveEvent=preview+apply; attribution; noop; lethal clamp; иммунитет; pure bonus-vs-immune; mitigation hook; execution (валидный/escape/wrong phase/non-boss/no flag/недоступен в фазе/мёртвая цель/не автоматика); статусы (явность, element не накладывает, кап, неизвестный id); dotTick (collect→resolve, иммунитет, таймеры); spawn (чистый preview, индекс); bossAttack (гейт по фазе) |
 | `status.test.ts` | 13 | apply/remove; slow ×0.5, stun 0; перемножение модификаторов; vulnerability/weakness; модификаторы в dotTick/counterattack; pure игнорит модификаторы; DoT × стаки; истечение; сериализация; collect/commit разделение; perStack slow 0.85/0.70/0.55; stunAtStacks→freeze; валидация freeze-ссылок |
 | `simulation.test.ts` | 21 | fixed step детерминизм (побайтно); invalid dt; deserialize-продолжение; pause/advance-пауза; restart тем же сидом; cadence 1 шаг/кадр; 16 мс кадры; clamp спайков; движение/диагональ/скорость; no intent → vel 0; bounds clamp; расталкивание; resolveMove чистота; spatial hash; commandFromKeys; normalizeCommand; keyboard adapter; ввод через симуляцию; stepWithInputs; DoT через пайплайн в шагах |
-| `boss.test.ts` | 11 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей) |
+| `boss.test.ts` | 25 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей); §6.6 окно смены фазы (неуязвимость/статусы/отложенный переход/leash); §6.7 параллельные угрозы (оба слота, урон, макс. 2, переход отложен любым слотом, leash чистит оба, неуязвимость фона); §6.8 aim-трекинг с локом (слежение/лок/поимка/валидация aimTrackLockMs) |
 | `ai.test.ts` | 16 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); pull-feasibility |
-| `field.test.ts` | 52 | вся полевая логика: валидация дефов; дремлющий босс/триггер; подсказки только в телеграф; leash-сброс; стены/дверь; chill→5 стаков→frozen; burn DoT; авто-атака (досягаемость/кд/мёртвая зона); босса нельзя бить спящим; геометрия всех форм; aim-повороты; покрытие enrage; execution в nova; полный лут-луп «спавн safe → выжил → победа»; фаза_2 на 50% (как в тесте) через отложенный переход; victory/death; ViewState-полнота/детерминизм; slam-танец (3 волны, красный/зелёный меняются); порядок волн; view: след+наливка; валидация стадий; cross «+»/«X»; crossfire чередование; геометрия битов; валидация cross/bar; спин: zoneRotationAt, спин-бар (стоит на зарядке, бьёт по живой ротации), персистентный тик, view-ротация; safeSpawn (рядом с игроком, внутри enrage∩радиуса, детерминизм); выживание в spawned safe; персистентный урон только внутри; случайный порядок паттернов без немедленного повтора; phase gating (p1 aimed+AoE, p2 +спины, p3 +enrage и ускорение); random active в [min,max]; неуязвимость кастера + повторное открытие окна; очистка неуязвимости при leash/окончании; конвейер саммонов (события+материализация); миньон (ходит, бьёт, убиваем, умирает с хозяином); хазард (арм, пульсы, истечение); деплой (пульс статуса, истечение); хук паттерна (спавн на телеграфе, leash чистит аддов, HUD «adds N»); валидация summon; **хук: тянет и стопит на stopDistance; колонна блокирует (LoS), открытое место — нет; уворот не ловится, ИИ не повторяет хук на кд; успешный хук планирует cleave (chain), промах — нет; ИИ: ranged-ответ на далёкого, melee вблизи (cleave на дистанции — только как chain-шаг)** |
+| `field.test.ts` | 56 | вся полевая логика: валидация дефов; дремлющий босс/триггер; подсказки только в телеграф; leash-сброс; стены/дверь; chill→5 стаков→frozen; burn DoT; авто-атака (досягаемость/кд/мёртвая зона); босса нельзя бить спящим; геометрия всех форм; aim-повороты; покрытие enrage; execution в nova; полный лут-луп «спавн safe → выжил → победа»; фаза_2 на 50% (как в тесте) через отложенный переход; victory/death; ViewState-полнота/детерминизм; slam-танец (3 волны, красный/зелёный меняются); порядок волн; view: след+наливка; валидация стадий; cross «+»/«X»; crossfire чередование; геометрия битов; валидация cross/bar; спин: zoneRotationAt, спин-бар (стоит на зарядке, бьёт по живой ротации), персистентный тик, view-ротация; safeSpawn (рядом с игроком, внутри enrage∩радиуса, детерминизм); выживание в spawned safe; персистентный урон только внутри; случайный порядок паттернов без немедленного повтора; phase gating (p1 aimed+AoE, p2 +спины, p3 +enrage и ускорение); random active в [min,max]; неуязвимость кастера + повторное открытие окна; очистка неуязвимости при leash/окончании; конвейер саммонов (события+материализация); миньон (ходит, бьёт, убиваем, умирает с хозяином); хазард (арм, пульсы, истечение); деплой (пульс статуса, истечение); хук паттерна (спавн на телеграфе, leash чистит аддов, HUD «adds N»); валидация summon; **хук: тянет и стопит на stopDistance; колонна блокирует (LoS), открытое место — нет; уворот не ловится, ИИ не повторяет хук на кд; успешный хук планирует cleave (chain), промах — нет; ИИ: ranged-ответ на далёкого, melee вблизи (cleave на дистанции — только как chain-шаг)** |
 
 ### 10.2 Браузерный smoke — `tests/browser/smoke.mjs` (Playwright, ~17 проверок)
 Поднимает `scripts/serve.mjs` с `PORT=4179`, headless Chromium, viewport 420×860, `hasTouch`,
@@ -1297,9 +1314,9 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (181), `npm run build`, `npm run test:browser`.
+13. Прогнать `tsc --noEmit`, `npm test` (186), `npm run build`, `npm run test:browser`.
 
-Критерии готовности: tsc чисто; 181/181; smoke ok; клиент: авто-атака убивает манекены; вход во
+Критерии готовности: tsc чисто; 186/186; smoke ok; клиент: авто-атака убивает манекены; вход во
 двор будит босса и показывает MMO-телеграфы; уход из двора — leash-сброс; фазы на 60%/30% hp;
 призывы (adjutants/acid/frost_totem) спавнятся; хук тянет и не тянет сквозь колонну; цепочки
 hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage даёт зелёный круг рядом с игроком и
@@ -1311,4 +1328,4 @@ hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage да�
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (181 тест).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (186 тестов).

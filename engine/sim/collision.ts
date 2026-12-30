@@ -188,7 +188,20 @@ export function segmentBlocked(
   b: Vec2,
   radius = 0,
 ): boolean {
-  if (!obstacles || obstacles.length === 0) return false;
+  return firstBlockingObstacle(obstacles, a, b, radius) !== null;
+}
+
+/**
+ * The first obstacle (in list order) whose rectangle, inflated by `radius`, the
+ * segment a → b intersects — or null when the way is clear.
+ */
+export function firstBlockingObstacle(
+  obstacles: readonly Obstacle[] | undefined,
+  a: Vec2,
+  b: Vec2,
+  radius = 0,
+): Obstacle | null {
+  if (!obstacles || obstacles.length === 0) return null;
   for (const o of obstacles) {
     const minX = o.minX - radius;
     const maxX = o.maxX + radius;
@@ -228,7 +241,55 @@ export function segmentBlocked(
         }
       }
     }
-    if (ok && t0 <= t1) return true;
+    if (ok && t0 <= t1) return o;
   }
-  return false;
+  return null;
+}
+
+/**
+ * Next point to steer toward when walking from `from` to `to` (a circle of the
+ * given radius moving in a world of axis-aligned rectangular obstacles): `to`
+ * itself when the straight segment is clear of every obstacle inflated by the
+ * radius. Otherwise a two-step detour around the first blocking obstacle,
+ * classified by where the walker currently is relative to the inflated rect:
+ *  - beside the rect (west/east face zone): the nearer entry corner on that side;
+ *  - in the corridor past a corner (north/south of the rect): the exit corner on
+ *    the target's side along the current edge.
+ * Re-evaluated every tick, the regions are monotonic along the detour path, so
+ * the walker rounds the rect corner by corner and never oscillates or cuts
+ * through a wall; `resolveMove` additionally keeps the circle honest.
+ */
+export function navigationPoint(
+  obstacles: readonly Obstacle[] | undefined,
+  bounds: Bounds,
+  from: Vec2,
+  to: Vec2,
+  radius: number,
+): Vec2 {
+  const block = firstBlockingObstacle(obstacles, from, to, radius + 0.02);
+  if (!block) return to;
+  const m = radius + 0.45;
+  const westX = block.minX - m;
+  const eastX = block.maxX + m;
+  const northY = block.minY - m;
+  const southY = block.maxY + m;
+  const centerX = (block.minX + block.maxX) / 2;
+  const centerY = (block.minY + block.maxY) / 2;
+  const corner = (x: number, y: number): Vec2 => clampToBounds({ x, y }, radius, bounds);
+
+  // Beside the rect: head for the nearer corner on the walker's own side.
+  if (from.x < westX || from.x > eastX) {
+    const entryX = from.x < westX ? westX : eastX;
+    const a = corner(entryX, northY);
+    const b = corner(entryX, southY);
+    const scoreA = dist(from, a) + dist(a, to);
+    const scoreB = dist(from, b) + dist(b, to);
+    return scoreA <= scoreB ? a : b;
+  }
+  // In the corridor past a corner: exit on the target's side, along this edge.
+  const rowY = from.y <= centerY ? northY : southY;
+  const exitX = to.x >= centerX ? eastX : westX;
+  const exit = corner(exitX, rowY);
+  if (dist(from, exit) < 0.05) return to;
+  return exit;
 }

@@ -295,6 +295,8 @@ test('ai: evaluateIntents — the situation asks for the right intents', () => {
   // Far player → zone + hook (visible, in band), no engage.
   const far = ids({ playerDist: 11 });
   assert.ok(far.includes('zone') && far.includes('hook') && !far.includes('engage'));
+  // Just beyond melee reach the hook intent already applies (punish the retreat).
+  assert.ok(ids({ playerDist: 4.5 }).includes('hook'));
   // Blocked sight → no hook intent.
   assert.ok(!ids({ playerDist: 11, losBlocked: true }).includes('hook'));
   // Out of hook band → no hook intent.

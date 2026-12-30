@@ -328,17 +328,20 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     telegraphMs: 900,
     activeMs: 150,
     recoveryMs: 1300,
-    // HOOK: aimed catch-line (16 long, 2 wide). Anyone on it (within maxRange of the
-    // caster, WITH a line of sight — an obstacle in between blocks the catch) is
-    // dragged to the boss over pullMs and stopped stopDistance away.
+    // HOOK: aimed catch-line (16 long, 2 wide). The aim TRACKS the player during the
+    // telegraph and locks 300 ms before the active window (aimTrackLockMs), so a
+    // moving player is read, not instantly caught — sidestep after the lock, or hide
+    // behind a pillar. Anyone on the locked line (within maxRange of the caster,
+    // WITH a line of sight) is dragged to the boss and stopped stopDistance away.
     // The follow-up plan: a successful catch is answered by CLEAVE (see ai.followUp).
     dangerArea: { shape: 'line', length: 16, width: 2 },
     aimAtPlayer: true,
-    pull: { maxRange: 16, requireLineOfSight: true, pullMs: 420, stopDistance: 3.4 },
+    aimTrackLockMs: 300,
+    pull: { maxRange: 16, requireLineOfSight: true, pullMs: 650, stopDistance: 3.4 },
     abilityId: 'hook_hit',
     ai: {
       weight: 1.0,
-      range: { min: 5, max: 16 },
+      range: { min: 4, max: 16 },
       cooldownMs: 5000,
       intents: { hook: 1.4, zone: 0.35 },
       followUp: { patternId: 'cleave', onlyIfPulled: true },

@@ -1426,7 +1426,9 @@ test('field: hook — a caught player is dragged to the boss, stopped at stopDis
   }
   assert.equal(sawPull, true, 'the hook caught the player (pull state existed)');
   const pull = s.defs.bossPatterns.get('hook').pull!;
-  assert.ok(Math.abs(minD - pull.stopDistance) < 0.15, `drag stops at stopDistance ${pull.stopDistance} (got ${minD.toFixed(2)})`);
+  // Tolerance = about one fixed step of drag: the pull timer can expire a step before
+  // the final approach lands exactly on stopDistance.
+  assert.ok(Math.abs(minD - pull.stopDistance) < 0.25, `drag stops at stopDistance ${pull.stopDistance} (got ${minD.toFixed(2)})`);
   assert.equal(s.ctl.aiMemory.pulledLastCast, true, 'the successful catch is remembered');
 });
 
@@ -1473,12 +1475,14 @@ test('field: hook — a dodging player is not caught; the AI does not repeat the
   let hookCasts = 0;
   let lastCursor = s.ctl.patternCursor;
   for (let i = 0; i < 2400; i++) {
-    // Sidestep the catch line while it telegraphs (the aimed lane is 2 wide).
-    const dodging = s.ctl.attack?.patternId === 'hook';
-    s.player.pos = { x: c.x + 10, y: c.y + (dodging ? 4 : 0) };
+    // The hook aim TRACKS during the telegraph and locks 300 ms before the active
+    // window — so the dodge is continuous movement north through the whole cast
+    // (a one-off sidestep-and-stop lands back on the tracked line).
+    const dodging = s.ctl.attack?.patternId === 'hook' && s.ctl.attack.stage === 'telegraph';
+    if (!dodging) s.player.pos = { x: c.x + 10, y: c.y };
     s.player.hp = 100;
     s.boss.hp = s.boss.maxHp;
-    stepField(s, idle);
+    stepField(s, dodging ? [{ actorId: 'player', moveX: 0, moveY: 1 }] : idle);
     if (s.ctl.patternCursor !== lastCursor) {
       lastCursor = s.ctl.patternCursor;
       if (s.ctl.lastDecision?.patternId === 'hook') hookCasts += 1;
@@ -1639,4 +1643,69 @@ test('field: parallel threat — a background bolt telegraphs and detonates alon
     if (s.ctl.backgroundAttack?.patternId === 'bolt' && s.ctl.backgroundAttack.stage === 'active') sawBgActive = true;
   }
   assert.equal(sawBgActive, true, 'background bolt detonated during the main cast');
+});
+
+test('field: hook — aim tracks a strafing player, then locks; a player who stops on the line is caught', () => {
+  const s = createField();
+  const c = BOSS_COURT.center;
+  s.player.pos = { x: c.x + 10, y: c.y };
+  stepField(s, idle);
+  assert.equal(s.fight.armed, true);
+  s.ctl.forceNextPattern = 'hook';
+  // Wait for the hook telegraph to start (forced once the boss is idle).
+  let started = false;
+  for (let i = 0; i < 600 && !started; i++) {
+    s.player.hp = 100;
+    s.boss.hp = s.boss.maxHp;
+    stepField(s, idle);
+    started = s.ctl.attack?.patternId === 'hook' && s.ctl.attack.stage === 'telegraph';
+  }
+  assert.equal(started, true, 'hook telegraph running');
+  // Strafe to the diagonal inside the tracking window, then stop and stay there.
+  // With a cast-start-locked aim (east) this spot is 7+ units off the line; the
+  // tracking aim (locks at telegraph-300ms onto this diagonal) must catch it.
+  const diag = { x: c.x + 7.1, y: c.y + 7.1 };
+  let sawPull = false;
+  for (let i = 0; i < 400; i++) {
+    s.player.hp = 100;
+    s.boss.hp = s.boss.maxHp;
+    s.player.pos = { ...diag };
+    stepField(s, idle);
+    if ((s.world.pulls ?? []).length > 0) sawPull = true;
+    if (sawPull && (s.world.pulls ?? []).length === 0) break;
+  }
+  assert.equal(sawPull, true, 'tracked hook caught the player who strafed then stopped');
+});
+
+test('field: minion navigation — rounds a court pillar instead of walking through it', () => {
+  const s = createField();
+  const c = BOSS_COURT.center;
+  // pillar_s occupies x [c.x-7.2, c.x-4.8], y [c.y+5.8, c.y+8.2].
+  const west = { x: c.x - 10, y: c.y + 7 };
+  const east = { x: c.x - 2, y: c.y + 7 };
+  s.player.pos = { ...east };
+  const [id] = spawnSummons(s.world, s.defs, s.pipe, { ...west }, 'boss', [
+    { defId: 'adjutant', count: 1, radius: 0.1, jitter: 0 },
+  ]);
+  const m = s.world.actors.get(id)!;
+  m.pos = { ...west };
+  const reach = m.radius + s.player.radius + 0.35;
+  const insideObstacle = (p: { x: number; y: number }): boolean =>
+    (s.world.obstacles ?? []).some((o) => {
+      const nx = Math.min(o.maxX, Math.max(o.minX, p.x));
+      const ny = Math.min(o.maxY, Math.max(o.minY, p.y));
+      return Math.hypot(p.x - nx, p.y - ny) < m.radius - 1e-6;
+    });
+  let reached = false;
+  for (let i = 0; i < 60 * 12; i++) {
+    s.player.hp = 100;
+    s.world.timeMs += FIXED_STEP_MS;
+    tickSummons(s.world, s.defs, s.pipe, FIXED_STEP_MS);
+    assert.equal(insideObstacle(m.pos), false, `minion must never overlap a wall (step ${i}, pos ${m.pos.x.toFixed(2)},${m.pos.y.toFixed(2)})`);
+    if (dist(m.pos, s.player.pos) <= reach + 0.05) {
+      reached = true;
+      break;
+    }
+  }
+  assert.equal(reached, true, 'minion rounded the pillar and reached the player');
 });

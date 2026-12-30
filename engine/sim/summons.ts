@@ -22,6 +22,7 @@ import type { CombatPipeline } from '../core/combat-contracts.js';
 import { damageEvent, statusApplyEvent } from '../core/events.js';
 import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
+import { navigationPoint, resolveMove } from './collision.js';
 
 export type SummonKind = 'minion' | 'deployable' | 'hazard';
 
@@ -192,14 +193,22 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
       const d = dist(actor.pos, target.pos);
       if (d > reach && actor.speed > 0) {
         // Walk toward the target at the actor's effective speed (statuses respected).
+        // The heading comes from obstacle-aware navigation (round a blocking wall's
+        // corner instead of cutting through it) and the step itself is resolved
+        // against obstacles/bounds/other actors — exactly like player movement.
         const eff = actor.speed * speedMultiplier(actor);
-        const step = Math.min(d - reach + 1e-6, (eff * dtMs) / 1000);
-        const ux = (target.pos.x - actor.pos.x) / (d || 1);
-        const uy = (target.pos.y - actor.pos.y) / (d || 1);
-        actor.facing = { x: ux, y: uy };
-        actor.vel.x = ux * eff;
-        actor.vel.y = uy * eff;
-        actor.pos = { x: actor.pos.x + ux * step, y: actor.pos.y + uy * step };
+        const nav = navigationPoint(world.obstacles, world.bounds, actor.pos, target.pos, actor.radius);
+        const navIsTarget = dist(nav, target.pos) < 1e-9;
+        const hd = dist(actor.pos, nav);
+        if (hd > 1e-9) {
+          const step = navIsTarget ? Math.min(d - reach + 1e-6, (eff * dtMs) / 1000) : Math.min(hd, (eff * dtMs) / 1000);
+          const ux = (nav.x - actor.pos.x) / hd;
+          const uy = (nav.y - actor.pos.y) / hd;
+          actor.facing = { x: ux, y: uy };
+          actor.vel.x = ux * eff;
+          actor.vel.y = uy * eff;
+          actor.pos = resolveMove(world, actor, { x: actor.pos.x + ux * step, y: actor.pos.y + uy * step });
+        }
       }
       if (d <= reach && now >= inst.nextPulseAtMs && b.abilityId) {
         const ability = defs.abilities.tryGet(b.abilityId);

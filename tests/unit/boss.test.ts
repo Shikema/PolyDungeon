@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createDefinitionSet, type DefinitionSet } from '../../engine/core/definitions.js';
+import { createDefinitionSet, validateBossPatternDef, type DefinitionSet } from '../../engine/core/definitions.js';
 import { createCombatPipeline } from '../../engine/core/combat.js';
 import type { CombatPipeline } from '../../engine/core/combat-contracts.js';
 import { damageEvent, statusApplyEvent } from '../../engine/core/events.js';
@@ -62,6 +62,7 @@ function makeSetup(
     firstPattern?: string;
     phaseTransitionMs?: number;
     parallelThreats?: boolean;
+    withHook?: boolean;
   } = {},
 ): Setup {
   const defs = createDefinitionSet();
@@ -93,6 +94,20 @@ function makeSetup(
     abilityId: 'meteor_hit',
     invulnerableWhileCasting: true,
   });
+  if (opts.withHook) {
+    defs.bossPatterns.register({
+      id: 'hook',
+      phases: ['phase_2'],
+      telegraphMs: 900,
+      activeMs: 150,
+      recoveryMs: 1000,
+      dangerArea: { shape: 'line', length: 300, width: 20 },
+      aimAtPlayer: true,
+      aimTrackLockMs: 300,
+      pull: { maxRange: 300, requireLineOfSight: false, pullMs: 400, stopDistance: 50 },
+      abilityId: 'slam_hit',
+    });
+  }
   defs.bossPatterns.register({
     id: 'slam',
     phases: ['phase_2'],
@@ -510,4 +525,52 @@ test('§6.7g background invulnerableWhileCasting covers the boss; both recoverie
   assert.equal(s.ctl.backgroundAttack?.stage, 'recovery');
   assert.equal(s.boss.invulnerable, false, 'recovery beats never grant casting invulnerability');
   assert.equal(isPunishWindow(s.ctl), true, 'either slot in recovery is a punish window');
+});
+
+// ---------------------------------------------------------------------------
+// §6.8 — aim tracking with a lock point (hook telegraph follows, then locks)
+// ---------------------------------------------------------------------------
+
+test('§6.8a aim tracking: the aim follows a moving player during the telegraph, then locks', () => {
+  const s = makeSetup({ playerPos: { x: 100, y: 0 }, firstPattern: 'hook', withHook: true });
+  tickBoss(s.world, s.ctl, 50, s.pipe);
+  assert.equal(s.ctl.attack?.patternId, 'hook');
+  assert.ok(Math.abs(s.ctl.attack!.aimDeg) < 1e-9, 'aim starts on the player (east)');
+
+  // The player sidesteps to the diagonal DURING the tracking window (first 600 ms):
+  // the aim must swing after them.
+  s.player.pos = { x: 70.7, y: 70.7 };
+  tickBossFor(s, 100);
+  assert.ok(Math.abs(s.ctl.attack!.aimDeg - 45) < 2, `aim tracked to the diagonal (got ${s.ctl.attack!.aimDeg.toFixed(1)})`);
+
+  // Past the lock point (last 300 ms) the aim is frozen, even if the player moves on.
+  tickBossFor(s, 550); // telegraph elapsed ≈ 700 > 600 lock point
+  s.player.pos = { x: 0, y: 100 };
+  tickBossFor(s, 100);
+  assert.ok(Math.abs(s.ctl.attack!.aimDeg - 45) < 2, `aim locked before the active window (got ${s.ctl.attack!.aimDeg.toFixed(1)})`);
+});
+
+test('§6.8b tracked hook catches a player who strafed early then stopped', () => {
+  const s = makeSetup({ playerPos: { x: 100, y: 0 }, firstPattern: 'hook', withHook: true });
+  tickBoss(s.world, s.ctl, 50, s.pipe);
+  // Strafe to the diagonal inside the tracking window, then stay there.
+  s.player.pos = { x: 70.7, y: 70.7 };
+  tickBossFor(s, 1000); // through telegraph (900) into active
+  assert.ok((s.world.pulls ?? []).length > 0, 'the tracked line catches the strafed player');
+});
+
+test('§6.8c aimTrackLockMs validation: negative and >= telegraphMs are rejected', () => {
+  const base = {
+    id: 'h', phases: ['phase_1'] as const, recoveryMs: 500,
+    telegraphMs: 900, activeMs: 150,
+    dangerArea: { shape: 'line', length: 10, width: 2 } as const,
+  };
+  assert.deepEqual(validateBossPatternDef({ ...base, aimTrackLockMs: 300 }), []);
+  assert.ok(validateBossPatternDef({ ...base, aimTrackLockMs: -1 }).some((e) => e.includes('aimTrackLockMs')));
+  assert.ok(validateBossPatternDef({ ...base, aimTrackLockMs: 900 }).some((e) => e.includes('aimTrackLockMs')));
+  const staged = {
+    ...base, telegraphMs: undefined, activeMs: undefined,
+    stages: [{ telegraphMs: 800, activeMs: 100, dangerArea: { shape: 'circle', radius: 2 } as const, aimTrackLockMs: 800 }],
+  };
+  assert.ok(validateBossPatternDef(staged).some((e) => e.includes('aimTrackLockMs')), 'stage-level lock is validated too');
 });
