@@ -11,11 +11,10 @@ import type { CombatPipeline } from '../engine/core/combat-contracts.js';
 import { createWorld, addActor, type World } from '../engine/sim/world.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
-import { createBossController, tickBoss, bossStage, resetBossFight, isBossStaggered, isPunishWindow, type BossController } from '../engine/sim/boss.js';
+import { createBossController, tickBoss, bossStage, resetBossFight, type BossController } from '../engine/sim/boss.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
-import { damageTakenMultiplier } from '../engine/core/status.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import {
@@ -38,7 +37,6 @@ import {
   FIELD_SLASH_COOLDOWN_MS,
   FIELD_LAVA_SPEC,
   BOSS_COURT,
-  FIELD_STAGGER_HITS,
   FIELD_PERFECT_DODGE_WINDOW_MS,
   bossCourtObstacles,
   isInBossCourt,
@@ -73,7 +71,7 @@ export interface FieldSession {
     lavaLaid: boolean;
   };
   /** Perfect-dodge (Q8) and stagger (Q8) bookkeeping. */
-  dodge: { punishHits: number; lastStaggerCheckMs: number; staggerRecoveryCut: boolean; bossHpSeen: number; wasInDanger: boolean; leftDangerAtMs: number };
+  dodge: { wasInDanger: boolean };
   flags: { playerDead: boolean; bossDead: boolean; won: boolean };
 }
 
@@ -140,7 +138,7 @@ export function createField(): FieldSession {
       modifierLabel: modifier?.label ?? '',
       lavaLaid: false,
     },
-    dodge: { punishHits: 0, lastStaggerCheckMs: -1, staggerRecoveryCut: false, bossHpSeen: FIELD_BOSS.maxHp, wasInDanger: false, leftDangerAtMs: 0 },
+    dodge: { wasInDanger: false },
     flags: { playerDead: false, bossDead: false, won: false },
   };
 }
@@ -212,10 +210,7 @@ function tickTrigger(s: FieldSession): void {
     s.fight.armed = false;
     s.fight.justReset = true;
     s.fight.lavaLaid = false;
-    s.dodge.punishHits = 0;
-    s.dodge.staggerRecoveryCut = false;
     s.dodge.wasInDanger = false;
-    s.dodge.leftDangerAtMs = 0;
     resetBossFight(s.world, s.ctl);
   }
 }
@@ -256,81 +251,47 @@ function pointInDangerZone(
 }
 
 /**
- * Perfect dodge (Q8) + stagger (Q8), called every step:
- * - Perfect dodge: leaving the active telegraph shape within
- *   FIELD_PERFECT_DODGE_WINDOW_MS before detonation awards `adrenaline`
- *   (+30% speed for 2 s) and refunds the attack cooldown.
- * - Stagger: hits landed on the boss during its punish window count up; at
- *   FIELD_STAGGER_HITS the boss is stunned (`staggered`: speed 0, +50% damage
- *   taken) for 1 s and its next recovery runs 25% faster. A second stagger in
- *   the same punish window shortens the following transition further.
+ * Perfect dodge (Q8), called every step: leaving the active telegraph shape
+ * within FIELD_PERFECT_DODGE_WINDOW_MS before detonation awards `adrenaline`
+ * (+30% speed for 2 s) and refunds the attack cooldown.
+ * (Boss stagger was tried here and postponed: it returns with the abilities
+ * engine — see PolyDungeon_PLAN.md.)
  */
-function tickStaggerAndDodge(s: FieldSession): void {
-  const now = s.world.timeMs;
-  // ---- Perfect dodge ----
+function tickPerfectDodge(s: FieldSession): void {
   const attacks = [s.ctl.attack, s.ctl.backgroundAttack].filter((a) => a !== null);
   let inDangerNow = false;
-  let soonestMs = Infinity;
   for (const atk of attacks) {
     if (atk.stage !== 'telegraph') continue;
     const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
     if (!pattern) continue;
     const beat = pattern.stages?.[atk.stageIndex];
     const shape = beat?.dangerArea ?? pattern.dangerArea;
-    const teleMs = beat?.telegraphMs ?? pattern.telegraphMs ?? 0;
     if (pointInDangerZone(s, shape as never, atk)) {
       inDangerNow = true;
-      const remaining = teleMs - atk.stageElapsedMs;
-      if (remaining < soonestMs) soonestMs = remaining;
+      break;
     }
   }
   if (inDangerNow) {
     s.dodge.wasInDanger = true;
-    s.dodge.leftDangerAtMs = 0;
-  } else if (s.dodge.wasInDanger) {
-    // Just left while a telegraph is live: perfect only if it is about to hit.
-    // (The player is outside EVERY shape now, so `soonestMs` above is Infinity;
-    // measure the remaining telegraph time directly from the live attacks.)
-    let liveRemaining = Infinity;
-    for (const atk of attacks) {
-      if (atk.stage !== 'telegraph') continue;
-      const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
-      if (!pattern) continue;
-      const beat = pattern.stages?.[atk.stageIndex];
-      const teleMs = beat?.telegraphMs ?? pattern.telegraphMs ?? 0;
-      liveRemaining = Math.min(liveRemaining, teleMs - atk.stageElapsedMs);
-    }
-    const soon = liveRemaining !== Infinity ? liveRemaining : soonestMs;
-    if (soon <= FIELD_PERFECT_DODGE_WINDOW_MS) {
-      s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'player', targetId: 'player', statusId: 'adrenaline', abilityId: 'slash' }));
-      s.attackCooldownMs = 0;
-    }
-    s.dodge.wasInDanger = false;
-    s.dodge.leftDangerAtMs = 0;
+    return;
   }
-
-  // ---- Stagger ----
-  if (s.fight.armed && isAlive(s.boss) && isAlive(s.player)) {
-    const staggered = isBossStaggered(s.world, s.ctl);
-    if (!isPunishWindow(s.ctl) && !staggered) {
-      s.dodge.punishHits = 0;
-      s.dodge.staggerRecoveryCut = false;
-    }
-    if (s.boss.hp < s.dodge.bossHpSeen) {
-      if (isPunishWindow(s.ctl) || staggered) {
-        s.dodge.punishHits += 1;
-        if (s.dodge.punishHits >= FIELD_STAGGER_HITS && !staggered) {
-          s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'player', targetId: 'boss', statusId: 'staggered', abilityId: 'slash' }));
-          s.ctl.attack = null;
-          s.ctl.backgroundAttack = null;
-          s.dodge.punishHits = 0;
-          s.ctl.recoveryCut = s.dodge.staggerRecoveryCut ? 0.5625 : 0.75;
-          s.dodge.staggerRecoveryCut = true;
-        }
-      }
-    }
-    s.dodge.bossHpSeen = s.boss.hp;
+  if (!s.dodge.wasInDanger) return;
+  // Just left while a telegraph is (still) live: perfect only if it is about
+  // to detonate — measure the remaining telegraph time from the live attacks.
+  let liveRemaining = Infinity;
+  for (const atk of attacks) {
+    if (atk.stage !== 'telegraph') continue;
+    const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
+    if (!pattern) continue;
+    const beat = pattern.stages?.[atk.stageIndex];
+    const teleMs = beat?.telegraphMs ?? pattern.telegraphMs ?? 0;
+    liveRemaining = Math.min(liveRemaining, teleMs - atk.stageElapsedMs);
   }
+  if (liveRemaining <= FIELD_PERFECT_DODGE_WINDOW_MS) {
+    s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'player', targetId: 'player', statusId: 'adrenaline', abilityId: 'slash' }));
+    s.attackCooldownMs = 0;
+  }
+  s.dodge.wasInDanger = false;
 }
 
 export function stepField(s: FieldSession, commands: readonly InputCommand[]): void {
@@ -348,7 +309,7 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
     if (s.fight.armed && isAlive(s.boss)) {
       tickBoss(s.world, s.ctl, FIXED_STEP_MS, s.pipe);
     }
-    tickStaggerAndDodge(s);
+    tickPerfectDodge(s);
     if (s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
       // Shrunken phase-3 arena (Q5): a lava ring burns the outer court floor;
       // the middle rectangle stays walkable. Removed on reset (leash).

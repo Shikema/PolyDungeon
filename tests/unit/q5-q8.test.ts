@@ -1,7 +1,9 @@
 // tests/unit/q5-q8.test.ts
 // Q5 shrinking arena (phase-3 lava ring), Q6 charge-lane spikes + temporary
 // funnel walls (with knockback), Q7 arena modifiers (elemental surge /
-// slippery floor / echo), Q8 stagger + perfect dodge.
+// slippery floor / echo), Q8 perfect dodge (boss stagger postponed to the
+// abilities engine), plus minion multi-obstacle navigation regressions and
+// long-range hook coverage (corner campers).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,12 +12,12 @@ import { createField, stepField, type FieldSession } from '../../game/field.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { dist } from '../../engine/core/math.js';
 import { damageEvent } from '../../engine/core/events.js';
-import { damageTakenMultiplier, speedMultiplier } from '../../engine/core/status.js';
 import { pruneExpiredObstacles } from '../../engine/sim/collision.js';
-import { createWorld } from '../../engine/sim/world.js';
 import { isBossStaggered } from '../../engine/sim/boss.js';
 import { rollArenaModifier, ARENA_MODIFIERS } from '../../game/content/arena-modifiers.js';
 import { createRNG } from '../../engine/core/rng.js';
+import { stepFixed } from '../../engine/sim/simulation.js';
+import { spawnSummons, tickSummons } from '../../engine/sim/summons.js';
 import { BOSS_COURT, FIELD_PERFECT_DODGE_WINDOW_MS } from '../../game/content/field.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
@@ -196,25 +198,71 @@ test('q7: echo duplicates every 2nd main cast into the background slot', () => {
 // Q8 — stagger + perfect dodge
 // ---------------------------------------------------------------------------
 
-test('q8: 3 hits in the punish window stagger the boss (+50% damage taken)', () => {
+test('q8: stagger is postponed — punish hits no longer stun the boss', () => {
   const s = createField();
+  // The staggered status is not part of the field content any more (it returns
+  // with the abilities engine — see PolyDungeon_PLAN.md).
+  assert.equal(s.defs.statuses.tryGet('staggered'), undefined, 'no staggered status in field content');
   s.ctl.forceNextPattern = 'cleave';
   s.player.pos = { x: s.boss.pos.x - 3.5, y: s.boss.pos.y };
   stepField(s, idle);
-  // Wait for the punish window (recovery), then stay in melee range.
+  // Sit in melee through the punish window: hits land, but no stagger follows.
   let guard = 0;
-  let staggered = false;
-  while (guard++ < 400 && !staggered) {
+  while (guard++ < 400) {
     s.player.pos = { x: s.boss.pos.x - 2, y: s.boss.pos.y };
     stepField(s, idle);
-    staggered = isBossStaggered(s.world, s.ctl);
+    if (s.ctl.attack !== null && s.ctl.attack.stage === 'recovery' && guard > 200) break;
   }
-  assert.ok(staggered, 'boss staggered after punish hits');
-  const st = s.boss.components.statuses!.find((x) => x.statusId === 'staggered')!;
-  assert.equal(st.modifiers?.speedMult, 0);
-  assert.equal(speedMultiplier(s.boss), 0, 'staggered boss cannot move');
-  assert.ok(damageTakenMultiplier(s.boss) > 1, 'staggered boss takes bonus damage');
-  assert.equal(s.ctl.recoveryCut, 0.75, 'next recovery cut by the stagger');
+  assert.equal(isBossStaggered(s.world, s.ctl), false, 'boss is not staggered by punish hits');
+  assert.equal(s.ctl.recoveryCut, 1, 'recovery timing untouched');
+});
+
+test('minions: adjutant navigates around the south pillar to a player behind it', () => {
+  const s = createField();
+  // Player tucked south of the south pillar, near the south wall.
+  s.player.pos = { x: 27.5, y: -9.5 };
+  const ids = spawnSummons(s.world, s.defs, s.pipe, { x: s.boss.pos.x, y: s.boss.pos.y }, 'boss', [
+    { defId: 'adjutant', count: 1, radius: 4.5, jitter: 0 },
+  ]);
+  const a = s.world.actors.get(ids[0])!;
+  const d0 = dist(a.pos, s.player.pos);
+  assert.ok(d0 > 8, `spawned far from the player (${d0.toFixed(1)})`);
+  let pathLen = 0;
+  let prev = { ...a.pos };
+  for (let i = 0; i < 360; i++) {
+    stepFixed(s.sim, FIXED_STEP_MS);
+    tickSummons(s.world, s.defs, s.pipe, FIXED_STEP_MS);
+    const cur = s.world.actors.get(ids[0]);
+    assert.ok(cur, 'adjutant alive');
+    pathLen += dist(prev, cur.pos);
+    prev = { ...cur.pos };
+  }
+  const endD = dist(s.world.actors.get(ids[0])!.pos, s.player.pos);
+  assert.ok(pathLen > d0 * 0.8, `adjutant travelled (${pathLen.toFixed(1)} of ${d0.toFixed(1)} straight-line)`);
+  assert.ok(endD <= 1.7, `adjutant reached melee behind the pillar (d=${endD.toFixed(2)})`);
+});
+
+test('hook: the boss hooks a player camping in the far corner', () => {
+  const s = createField();
+  const corner = { x: 48.3, y: 10.8 }; // NE corner hug: ~18 units from the boss
+  assert.ok(dist(s.boss.pos, corner) > 17, 'corner is beyond the old hook reach (16)');
+  let hookCasts = 0;
+  let pullEvents = 0;
+  let lastId: string | null = null;
+  let prevPulls = 0;
+  for (let i = 0; i < 5400 && pullEvents === 0; i++) { // up to ~90 s of fight
+    s.player.pos = { ...corner }; // pin: measure repeated attempts, not one drag
+    s.player.hp = Math.max(s.player.hp, 10);
+    stepField(s, idle);
+    const id = s.ctl.lastPatternId;
+    if (id === 'hook' && lastId !== 'hook' && s.ctl.attack?.patternId === 'hook') hookCasts += 1;
+    lastId = id;
+    const pulls = s.world.pulls?.length ?? 0;
+    if (pulls > prevPulls) pullEvents += pulls - prevPulls;
+    prevPulls = pulls;
+  }
+  assert.ok(hookCasts >= 1, 'boss threw the hook at the corner camper');
+  assert.ok(pullEvents >= 1, 'the hook caught and dragged the corner camper');
 });
 
 test('q8: perfect dodge — leaving the shape just before detonation grants adrenaline', () => {

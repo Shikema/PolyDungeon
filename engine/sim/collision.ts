@@ -291,18 +291,193 @@ export function firstBlockingObstacle(
   return null;
 }
 
+/** Liang–Barsky: does segment a→b intersect the rect inflated by `inflate`? */
+function segmentHitsInflatedRect(a: Vec2, b: Vec2, r: { minX: number; minY: number; maxX: number; maxY: number }, inflate: number): boolean {
+  const minX = r.minX - inflate;
+  const maxX = r.maxX + inflate;
+  const minY = r.minY - inflate;
+  const maxY = r.maxY + inflate;
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  for (const [pp, q] of [
+    [-dx, a.x - minX],
+    [dx, maxX - a.x],
+    [-dy, a.y - minY],
+    [dy, maxY - a.y],
+  ] as const) {
+    if (pp === 0) {
+      if (q < 0) return false;
+    } else {
+      const t = q / pp;
+      if (pp < 0) {
+        if (t > t1) return false;
+        if (t > t0) t0 = t;
+      } else {
+        if (t < t0) return false;
+        if (t < t1) t1 = t;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
 /**
- * Next point to steer toward when walking from `from` to `to` (a circle of the
- * given radius moving in a world of axis-aligned rectangular obstacles): `to`
- * itself when the straight segment is clear of every obstacle inflated by the
- * radius. Otherwise a two-step detour around the first blocking obstacle,
- * classified by where the walker currently is relative to the inflated rect:
- *  - beside the rect (west/east face zone): the nearer entry corner on that side;
- *  - in the corridor past a corner (north/south of the rect): the exit corner on
- *    the target's side along the current edge.
- * Re-evaluated every tick, the regions are monotonic along the detour path, so
- * the walker rounds the rect corner by corner and never oscillates or cuts
- * through a wall; `resolveMove` additionally keeps the circle honest.
+ * Merge overlapping SMALL rectangles (temporary-wall tiles) into bounding
+ * boxes (deterministic, list order) so the corner graph stays small. Large
+ * rects (court walls, pillars) are never merged — an L-shaped wall pair would
+ * otherwise collapse into a giant bounding box swallowing free space (and
+ * possibly the goal).
+ */
+function mergeSmallRects(rects: readonly Obstacle[]): { minX: number; minY: number; maxX: number; maxY: number }[] {
+  const out: { minX: number; minY: number; maxX: number; maxY: number }[] = [];
+  for (const r of rects) {
+    const w = r.maxX - r.minX;
+    const h = r.maxY - r.minY;
+    if (w > 1.6 || h > 1.6) continue;
+    out.push({ minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY });
+  }
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const a = out[i];
+        const b = out[j];
+        if (a.minX - 0.05 <= b.maxX && b.minX - 0.05 <= a.maxX && a.minY - 0.05 <= b.maxY && b.minY - 0.05 <= a.maxY) {
+          a.minX = Math.min(a.minX, b.minX);
+          a.minY = Math.min(a.minY, b.minY);
+          a.maxX = Math.max(a.maxX, b.maxX);
+          a.maxY = Math.max(a.maxY, b.maxY);
+          out.splice(j, 1);
+          merged = true;
+          break outer;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Path for a circle of `radius` from `from` to `to` around axis-aligned
+ * rectangular obstacles, as an ordered waypoint list (excluding `from`,
+ * including `to`): the `to` point itself when the straight segment is clear of
+ * every obstacle inflated by the radius.
+ *
+ * Multi-obstacle detours need more than a single-rectangle rule (an S-curve
+ * around two pillars makes a one-obstacle detour ping-pong forever), so the
+ * path is planned on a visibility graph: nodes are the start, the goal and the
+ * corners of relevant obstacles inflated by radius + margin (small tiled
+ * blocks first merged into blobs); edges exist where the segment stays clear
+ * of every RAW obstacle inflated by the radius. A* with a Euclidean heuristic;
+ * ties break by node index, so the result is deterministic. When no graph path
+ * exists (goal sealed inside inflated geometry), falls back to `[to]` —
+ * `resolveMove` still keeps the walker honest, sliding along walls.
+ */
+export function navigationPath(
+  obstacles: readonly Obstacle[] | undefined,
+  bounds: Bounds,
+  from: Vec2,
+  to: Vec2,
+  radius: number,
+): Vec2[] {
+  if (!obstacles || obstacles.length === 0) return [to];
+  if (!segmentBlocked(obstacles, from, to, radius + 0.02)) return [to];
+
+  // Relevant obstacles: those intersecting the from→to bounding box padded a
+  // little (detours around pillars stay near the corridor).
+  const pad = 12;
+  const box = {
+    minX: Math.min(from.x, to.x) - pad,
+    maxX: Math.max(from.x, to.x) + pad,
+    minY: Math.min(from.y, to.y) - pad,
+    maxY: Math.max(from.y, to.y) + pad,
+  };
+  const relevant = obstacles.filter(
+    (o) => o.minX - radius <= box.maxX && o.maxX + radius >= box.minX && o.minY - radius <= box.maxY && o.maxY + radius >= box.minY,
+  );
+  if (relevant.length === 0) return [to];
+
+  const margin = radius + 0.45;
+  const nodeRects: { minX: number; minY: number; maxX: number; maxY: number }[] = [];
+  for (const r of relevant) {
+    if (r.maxX - r.minX > 1.6 || r.maxY - r.minY > 1.6) nodeRects.push({ minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY });
+  }
+  nodeRects.push(...mergeSmallRects(relevant));
+
+  const nodes: Vec2[] = [{ x: from.x, y: from.y }];
+  for (const r of nodeRects) {
+    nodes.push(
+      clampToBounds({ x: r.minX - margin, y: r.minY - margin }, radius, bounds),
+      clampToBounds({ x: r.maxX + margin, y: r.minY - margin }, radius, bounds),
+      clampToBounds({ x: r.minX - margin, y: r.maxY + margin }, radius, bounds),
+      clampToBounds({ x: r.maxX + margin, y: r.maxY + margin }, radius, bounds),
+    );
+  }
+  const goalIdx = nodes.length;
+  nodes.push({ x: to.x, y: to.y });
+
+  const edgeInflate = Math.max(0, radius - 0.05);
+  const edgeClear = (a: Vec2, b: Vec2): boolean => {
+    for (const r of relevant) {
+      if (segmentHitsInflatedRect(a, b, r, edgeInflate)) return false;
+    }
+    return true;
+  };
+
+  const n = nodes.length;
+  const gScore = new Array<number>(n).fill(Infinity);
+  const cameFrom = new Array<number>(n).fill(-1);
+  const closed = new Array<boolean>(n).fill(false);
+  const fScore = new Array<number>(n).fill(Infinity);
+  gScore[0] = 0;
+  fScore[0] = dist(nodes[0], to);
+  while (true) {
+    // Pick the lowest-f open node (ties: lowest index — deterministic).
+    let cur = -1;
+    let bestF = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!closed[i] && gScore[i] < Infinity && fScore[i] < bestF) {
+        bestF = fScore[i];
+        cur = i;
+      }
+    }
+    if (cur === -1) break;
+    if (cur === goalIdx) break;
+    closed[cur] = true;
+    for (let nb = 0; nb < n; nb++) {
+      if (nb === cur || closed[nb]) continue;
+      if (!edgeClear(nodes[cur], nodes[nb])) continue;
+      const tentative = gScore[cur] + dist(nodes[cur], nodes[nb]);
+      if (tentative < gScore[nb]) {
+        gScore[nb] = tentative;
+        cameFrom[nb] = cur;
+        fScore[nb] = tentative + dist(nodes[nb], to);
+      }
+    }
+  }
+  if (cameFrom[goalIdx] === -1) {
+    // No graph path (sealed goal): steer directly and let wall sliding work.
+    return [to];
+  }
+  const path: Vec2[] = [];
+  let cur = goalIdx;
+  while (cur !== -1 && cur !== 0) {
+    path.push(nodes[cur]);
+    cur = cameFrom[cur];
+  }
+  path.reverse();
+  return path.length > 0 ? path : [to];
+}
+
+/**
+ * Next point to steer toward when walking from `from` to `to`: the first
+ * waypoint of `navigationPath` (the goal itself when the way is clear).
+ * Re-evaluated every tick; because the planned path from a point on the
+ * previous path runs along that same path, the walker commits to one side of
+ * every obstacle and never oscillates between detours.
  */
 export function navigationPoint(
   obstacles: readonly Obstacle[] | undefined,
@@ -311,30 +486,5 @@ export function navigationPoint(
   to: Vec2,
   radius: number,
 ): Vec2 {
-  const block = firstBlockingObstacle(obstacles, from, to, radius + 0.02);
-  if (!block) return to;
-  const m = radius + 0.45;
-  const westX = block.minX - m;
-  const eastX = block.maxX + m;
-  const northY = block.minY - m;
-  const southY = block.maxY + m;
-  const centerX = (block.minX + block.maxX) / 2;
-  const centerY = (block.minY + block.maxY) / 2;
-  const corner = (x: number, y: number): Vec2 => clampToBounds({ x, y }, radius, bounds);
-
-  // Beside the rect: head for the nearer corner on the walker's own side.
-  if (from.x < westX || from.x > eastX) {
-    const entryX = from.x < westX ? westX : eastX;
-    const a = corner(entryX, northY);
-    const b = corner(entryX, southY);
-    const scoreA = dist(from, a) + dist(a, to);
-    const scoreB = dist(from, b) + dist(b, to);
-    return scoreA <= scoreB ? a : b;
-  }
-  // In the corridor past a corner: exit on the target's side, along this edge.
-  const rowY = from.y <= centerY ? northY : southY;
-  const exitX = to.x >= centerX ? eastX : westX;
-  const exit = corner(exitX, rowY);
-  if (dist(from, exit) < 0.05) return to;
-  return exit;
+  return navigationPath(obstacles, bounds, from, to, radius)[0] ?? to;
 }
