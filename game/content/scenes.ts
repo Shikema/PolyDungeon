@@ -67,9 +67,11 @@ export const WORLD_ABILITIES: AbilityDef[] = [
     damageType: 'physical',
     baseAmount: 25,
     cooldownMs: WORLD_SLASH_COOLDOWN_MS,
-    range: WORLD_PLAYER_ATTACK_RANGE,
+    // Preserve the legacy reach: range + caster radius + target radius.
+    range: WORLD_PLAYER_ATTACK_RANGE + WORLD_PLAYER.radius,
     targeting: 'nearestEnemy',
     animationId: 'slash',
+    autoCast: true,
   },
 ];
 

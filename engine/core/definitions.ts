@@ -132,6 +132,9 @@ export interface AbilityDef {
   element?: Element;
   baseAmount: number;
   cooldownMs?: number;
+  /** Allow passive/automatic activation (for example, the game loop's auto-cast).
+   * Default false; this is a data flag, not a UI control. */
+  autoCast?: boolean;
   /** Cast duration before the effect resolves. Zero resolves on the activation step. */
   castTimeMs?: number;
   /** Maximum caster-to-primary-target distance. Absent means unlimited range. */
@@ -175,6 +178,9 @@ export function validateAbilityDef(def: unknown): string[] {
   }
   if (d.cooldownMs !== undefined && (typeof d.cooldownMs !== 'number' || !Number.isFinite(d.cooldownMs) || d.cooldownMs < 0)) {
     errs.push('cooldownMs must be >= 0 when present');
+  }
+  if (d.autoCast !== undefined && typeof d.autoCast !== 'boolean') {
+    errs.push('autoCast must be boolean when present');
   }
   if (d.castTimeMs !== undefined && (typeof d.castTimeMs !== 'number' || !Number.isFinite(d.castTimeMs) || d.castTimeMs < 0)) {
     errs.push('castTimeMs must be a finite number >= 0 when present');

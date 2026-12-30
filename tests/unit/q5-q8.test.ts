@@ -14,6 +14,7 @@ import { dist } from '../../engine/core/math.js';
 import { damageEvent } from '../../engine/core/events.js';
 import { pruneExpiredObstacles } from '../../engine/sim/collision.js';
 import { isBossStaggered } from '../../engine/sim/boss.js';
+import { abilityCooldownRemaining } from '../../engine/sim/abilities.js';
 import { rollArenaModifier, ARENA_MODIFIERS } from '../../game/content/arena-modifiers.js';
 import { createRNG } from '../../engine/core/rng.js';
 import { stepFixed } from '../../engine/sim/simulation.js';
@@ -292,6 +293,7 @@ test('q8: perfect dodge — leaving the shape just before detonation grants adre
   assert.ok(adm, 'adrenaline granted for the perfect dodge');
   assert.equal(adm.modifiers?.speedMult, 1.3, '+30% speed');
   assert.equal(s.attackCooldownMs, 0, 'attack cooldown refunded');
+  assert.equal(abilityCooldownRemaining(s.player, 'slash', s.world.timeMs), 0, 'runtime cooldown refunded too');
 });
 
 test('q8: leaving the shape long before detonation grants nothing', () => {

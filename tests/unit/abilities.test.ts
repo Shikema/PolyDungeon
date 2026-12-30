@@ -17,6 +17,7 @@ import {
   abilityCastView,
   abilityCooldownRemaining,
   requestAbility,
+  requestAutoCast,
 } from '../../engine/sim/abilities.js';
 import {
   createSimulation,
@@ -53,6 +54,7 @@ function makeRuntime(): {
     range: 5,
     targeting: 'nearestEnemy',
     animationId: 'slash',
+    autoCast: true,
   });
   defs.abilities.register({
     id: 'heavy',
@@ -134,6 +136,19 @@ test('ability activation: queued action resolves damage, attribution and cooldow
   for (let i = 0; i < 61; i++) stepFixed(sim);
   act(sim, ['slash']);
   assert.equal(enemy.hp, 80, 'ability becomes usable after its absolute-time cooldown');
+});
+
+test('automatic casting requires an explicit passive autoCast definition', () => {
+  const { defs, world, sim, player, enemy, events } = makeRuntime();
+  const passive = requestAutoCast(world, defs, sim.pipeline, player.id, 'slash');
+  assert.equal(passive.accepted, true);
+  assert.equal(enemy.hp, 90);
+  assert.ok(events.some((event) => event.kind === 'damage' && event.abilityId === 'slash'));
+
+  const activeOnly = requestAutoCast(world, defs, sim.pipeline, player.id, 'heavy');
+  assert.equal(activeOnly.accepted, false);
+  assert.match(activeOnly.reason ?? '', /not configured for automatic casting/);
+  assert.equal(player.components.abilities?.cast, undefined, 'rejected auto-cast does not start a cast');
 });
 
 test('queued explicit actions are snapshotted before the fixed step', () => {
@@ -292,8 +307,10 @@ test('ability definition validation covers timing, targeting and animation data'
     targeting: 'point',
     requireLineOfSight: true,
     animationId: 'cast_animation',
+    autoCast: true,
   } as const;
   assert.deepEqual(validateAbilityDef(valid), []);
+  assert.ok(validateAbilityDef({ ...valid, autoCast: 'yes' }).some((e) => e.includes('autoCast')));
   assert.ok(validateAbilityDef({ ...valid, castTimeMs: -1 }).some((e) => e.includes('castTimeMs')));
   assert.ok(validateAbilityDef({ ...valid, range: Number.NaN }).some((e) => e.includes('range')));
   assert.ok(validateAbilityDef({ ...valid, areaRadius: -1 }).some((e) => e.includes('areaRadius')));

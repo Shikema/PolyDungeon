@@ -276,9 +276,11 @@ export const FIELD_ABILITIES: AbilityDef[] = [
     damageType: 'physical',
     baseAmount: FIELD_SLASH_DAMAGE,
     cooldownMs: FIELD_SLASH_COOLDOWN_MS,
-    range: FIELD_PLAYER_ATTACK_RANGE,
+    // Preserve the legacy reach: range + caster radius + target radius.
+    range: FIELD_PLAYER_ATTACK_RANGE + FIELD_PLAYER.radius,
     targeting: 'nearestEnemy',
     animationId: 'slash',
+    autoCast: true,
   },
   { id: 'slam_hit', damageType: 'physical', baseAmount: 12 },
   { id: 'slam_mid_hit', damageType: 'physical', baseAmount: 16 },

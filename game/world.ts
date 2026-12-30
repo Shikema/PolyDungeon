@@ -7,7 +7,6 @@
 import { createDefinitionSet, type DefinitionSet } from '../engine/core/definitions.js';
 import type { CombatPipeline } from '../engine/core/combat-contracts.js';
 import { createCombatPipeline } from '../engine/core/combat.js';
-import { damageEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
@@ -25,6 +24,7 @@ import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engin
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
 import { resetBossFight } from '../engine/sim/boss.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
+import { autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
 import {
   createSceneRuntime,
   enterScene,
@@ -41,7 +41,6 @@ import {
   WORLD_PLAYER,
   WORLD_PLAYER_ATTACK_RANGE,
   WORLD_SCENE_CATALOG,
-  WORLD_SLASH_COOLDOWN_MS,
   WORLD_STATUSES,
 } from './content/scenes.js';
 
@@ -450,9 +449,16 @@ export function goToWorldScene(s: WorldSession, sceneId: string): void {
 }
 
 function autoAttack(s: WorldSession): boolean {
+  const autoCast = {
+    world: s.world,
+    defs: s.defs,
+    pipe: s.pipe,
+    player: s.player,
+    attackCooldownMs: s.attackCooldownMs,
+  };
+  s.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
   if (s.attackCooldownMs > 0) return false;
-  const ability = s.defs.abilities.tryGet('slash');
-  if (!ability) return false;
+
   let best: Actor | null = null;
   let bestDistance = Infinity;
   for (const target of s.targets) {
@@ -464,19 +470,9 @@ function autoAttack(s: WorldSession): boolean {
     }
   }
   if (!best) return false;
-  s.pipe.resolveEvent(
-    s.world,
-    damageEvent({
-      sourceId: s.player.id,
-      targetId: best.id,
-      damageType: ability.damageType,
-      element: ability.element,
-      amount: ability.baseAmount,
-      abilityId: ability.id,
-    }),
-  );
-  s.attackCooldownMs = WORLD_SLASH_COOLDOWN_MS;
-  return true;
+  const accepted = autoCastSlash(autoCast, best.id);
+  s.attackCooldownMs = autoCast.attackCooldownMs;
+  return accepted;
 }
 
 /** Advance exactly one fixed simulation step, including scene and zone rules. */
