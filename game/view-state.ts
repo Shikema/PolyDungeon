@@ -29,6 +29,10 @@ export interface ViewActor {
   half: number;
   color: number; // hex
   alive: boolean;
+  /** Optional presentation metadata for actor nameplates and health bars. */
+  name?: string;
+  hp?: number;
+  maxHp?: number;
   /** Optional data-only primitive parts. Absent means the legacy colored cube/square. */
   parts?: EnemyPartDef[];
   /** Attack animation nudge 0..1 (optional scale bump). */
@@ -40,6 +44,16 @@ export interface ViewActor {
     progress: number;
     remainingMs: number;
   };
+}
+
+/** Whether an actor is a living target for playground target rings. */
+export function isTargetViewActor(actor: ViewActor): boolean {
+  return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable';
+}
+
+/** Status plates are intentionally limited to ordinary enemies and bosses. */
+export function isStatusPlateViewActor(actor: ViewActor): boolean {
+  return isTargetViewActor(actor) && (actor.kind === 'dummy' || actor.kind === 'boss');
 }
 
 /** A blocking wall from the world's obstacle list (drawn as a dark block). */

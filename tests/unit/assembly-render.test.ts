@@ -24,7 +24,10 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: DrawCall[] } {
     lineTo(...args: unknown[]) { calls.push({ method: 'lineTo', args }); },
     closePath(...args: unknown[]) { calls.push({ method: 'closePath', args }); },
     fill(...args: unknown[]) { calls.push({ method: 'fill', args, color: this.fillStyle }); },
-    stroke() {}, fillText() {}, strokeText() {}, arc(...args: unknown[]) { calls.push({ method: 'arc', args }); },
+    stroke() {},
+    fillText(...args: unknown[]) { calls.push({ method: 'fillText', args, color: this.fillStyle }); },
+    strokeText() {},
+    arc(...args: unknown[]) { calls.push({ method: 'arc', args }); },
   };
   const canvas = {
     width: 0, height: 0,
@@ -37,9 +40,10 @@ function view(parts?: ViewState['actors'][number]['parts']): ViewState {
   return {
     arena: { w: 18, h: 12 }, focus: { x: 0, y: 0 }, timeMs: 0,
     actors: [
-      { id: 'legacy', kind: 'dummy', x: -3, y: 0, half: 0.5, color: 0xef4444, alive: true },
+      { id: 'legacy', kind: 'dummy', x: -3, y: 0, half: 0.5, color: 0xef4444, alive: true, name: 'DUMMY 1', hp: 40, maxHp: 60 },
       {
         id: 'assembled', kind: 'dummy', x: 3, y: 0, half: 0.7, color: 0xef4444, alive: true,
+        name: 'SENTINEL', hp: 80, maxHp: 80,
         ...(parts ? { parts } : {}),
       },
     ],
@@ -71,8 +75,41 @@ test('Canvas2D: assembly parts use box, ellipse, and cone primitives', () => {
     // Presentation accents: two live enemy target rings and the floor grid.
     assert.equal(calls.filter((call) => call.method === 'arc').length, 2);
     assert.ok(calls.some((call) => call.method === 'moveTo'));
+    assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === 'DUMMY 1'));
+    assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#22c55e'));
     // The legacy actor still uses fillRect rather than an assembly primitive.
     assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#ef4444'));
+    renderer.dispose();
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+test('Canvas2D: status plates exclude dead actors, players, summons and missing metadata', () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { devicePixelRatio: 1, innerWidth: 800, innerHeight: 600 },
+  });
+  try {
+    const { canvas, calls } = fakeCanvas();
+    const renderer = createRenderer2D(canvas);
+    const base = view().actors[0];
+    const statusView: ViewState = {
+      ...view(),
+      actors: [
+        { ...base, id: 'live', name: 'LIVE', hp: 30, maxHp: 60 },
+        { ...base, id: 'dead', alive: false, name: 'DEAD', hp: 0, maxHp: 60 },
+        { ...base, id: 'minion', kind: 'minion', name: 'MINION', hp: 75, maxHp: 75 },
+        { ...base, id: 'player', kind: 'player', name: 'PLAYER', hp: 100, maxHp: 100 },
+        { ...base, id: 'no-meta', name: undefined, hp: undefined, maxHp: undefined },
+      ],
+    };
+    renderer.render(statusView);
+    assert.deepEqual(calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]), ['LIVE']);
+    // Minions still keep the existing target-ring behavior, but not a status plate.
+    assert.equal(calls.filter((call) => call.method === 'arc').length, 3);
     renderer.dispose();
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);

@@ -428,6 +428,11 @@ test('field: view model is complete (actors/zones/walls/hud) and deterministic',
   assert.ok(v.hud.lines.some(([k]) => k === 'Statuses'));
   assert.ok(v.hud.lines.some(([k, val]) => k === 'Zone' && val.includes('Chill')));
   assert.ok(v.hud.lines.some(([k, val]) => k === 'Boss' && val.includes('dormant')));
+  assert.equal(v.actors.find((actor) => actor.kind === 'player')?.name, undefined);
+  assert.equal(v.actors.find((actor) => actor.id === 'dummy_0')?.name, 'DUMMY 1');
+  assert.equal(v.actors.find((actor) => actor.id === 'dummy_0')?.hp, 60);
+  assert.equal(v.actors.find((actor) => actor.id === 'boss')?.name, 'BOSS');
+  assert.equal(v.actors.find((actor) => actor.id === 'boss')?.maxHp, 1600);
 
   const a = createField();
   const b = createField();
@@ -1366,6 +1371,8 @@ test('field: pattern summon hook — adjutants spawn on the beat telegraph; leas
   // Summons are visible as actors in the view.
   const minions = v.actors.filter((a) => a.kind === 'minion');
   assert.equal(minions.length, 2, 'two minions drawn');
+  assert.ok(minions.every((actor) => actor.name === undefined && actor.hp === undefined && actor.maxHp === undefined),
+    'summons keep their existing presentation without status plates');
   // Leash: leaving the court resets the fight and removes the adds.
   s.player.pos = { x: 0, y: 8 };
   stepField(s, idle);

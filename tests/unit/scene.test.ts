@@ -124,13 +124,26 @@ test('world: playground view frames scenes and presents retained actors without 
 
   const view = worldSessionView(session);
   assert.deepEqual(view.focusRect, { x: 0, y: 0, w: 44, h: 30 });
+  const dummyView = view.actors.find((actor) => actor.id === 'training_dummy_0');
+  assert.equal(dummyView?.name, 'DUMMY 1');
+  assert.equal(dummyView?.hp, 60);
+  assert.equal(dummyView?.maxHp, 60);
+  const playerView = view.actors.find((actor) => actor.kind === 'player');
+  assert.equal(playerView?.name, undefined, 'player does not receive an enemy nameplate');
+  assert.equal(playerView?.hp, undefined);
+  assert.equal(playerView?.maxHp, undefined);
   for (const target of session.targets) {
     assert.ok(view.actors.some((actor) => actor.id === target.id), `view includes ${target.id}`);
   }
   assert.equal(instance.world.actors.has('training_dummy_0'), false, 'view does not activate suspended actors');
 
   goToWorldScene(session, BOSS_SCENE_ID);
-  const bossRect = worldSessionView(session).focusRect;
+  const bossViewState = worldSessionView(session);
+  const bossRect = bossViewState.focusRect;
+  const bossView = bossViewState.actors.find((actor) => actor.id === 'boss');
+  assert.equal(bossView?.name, 'BOSS');
+  assert.equal(bossView?.hp, 1600);
+  assert.equal(bossView?.maxHp, 1600);
   assert.ok(bossRect, 'dormant boss scene has an explicit camera frame');
   assert.ok(bossRect.x - bossRect.w / 2 <= BOSS_ARENA_SPAWN.x, 'boss entrance is inside the frame');
   assert.ok(

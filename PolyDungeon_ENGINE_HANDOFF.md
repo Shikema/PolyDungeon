@@ -49,7 +49,7 @@
   external models and Q10 elite content are also still NOT implemented. Locomotion state is
   included in actor/world/session JSON. Primitive assembly remains definition/view-only; its
   Actor/world assembly serialization is still unreconciled.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **273/273** юнит-тестов
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **274/274** юнит-тестов
   (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content); браузерный smoke — **27/27**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
@@ -150,7 +150,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   273 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
+  unit/*.test.ts   274 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
   browser/smoke.mjs new     — Playwright smoke: boss portal, labels, chunks и localStorage save/load
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -220,6 +220,11 @@ release/polydungeon.html    — собранный однофайловый би
   Canvas2D adapter for readable portrait composition; desktop keeps the Three.js view.
 - Playground accents (2026-12-30): both renderers draw a subtle 4-unit floor grid and neutral
   target rings for live targets. Player, hazards and deployables are excluded; this is presentation only.
+- Enemy status plates (2026-12-30): ordinary enemies/dummies and bosses receive optional display
+  name/HP metadata and compact nameplates with HP bars in Canvas2D and Three.js. Screen-space
+  placement keeps plates readable on desktop and portrait mobile without covering one another.
+  Players and minion/hazard/deployable summons retain their existing presentation; target rings
+  and all combat/simulation rules are unchanged.
 - Приёмка: `tests/unit/scene.test.ts` (12 тестов), `chunks.test.ts` (3), `persistence.test.ts`
   (3) + browser smoke (27 проверок). Старые field/boss тесты продолжают проверять legacy-модель
   и не удаляются.
@@ -1160,11 +1165,15 @@ resetBossFight(world, ctl)` (босс спит, hp восстановлен, с�
 ViewZone { shape: ZoneShape; offset?: {x,y}; color: 'danger'|'safe'|'status-slow'|'status-burn'|'ideas'|'link';
   label?: string; radius: number (для кругов — отображаемый радиус; иначе 0);
   scale?: number (рост не-круговых форм); outline?: boolean (default true); opacity: number }
-ViewActor { id; kind: 'player'|'boss'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; parts?: EnemyPartDef[]; pulse? }
+ViewActor { id; kind: 'player'|'boss'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; name?: string; hp?: number; maxHp?: number; parts?: EnemyPartDef[]; pulse? }
 ViewWall  { minX; minY; maxX; maxY }
 ViewState { arena: {w,h}; focus: {x,y}; focusRect?: {x,y,w,h}; timeMs; actors; zones; walls;
   hud: { title; lines: [string,string][]; msg } }
 ```
+
+Optional `name`/`hp`/`maxHp` fields are presentation metadata for ordinary enemies/dummies and
+bosses only; player and summon view actors leave them absent. `game/actor-label.ts` owns display
+names and screen-space plate placement, not gameplay state.
 
 `EnemyPartDef` — data-only primitive: `id`, `shape: 'box'|'sphere'|'cylinder'|'cone'`,
 `offset`/`size` (x/y ground plane, z height), hex `color`, optional `rotationYDeg`.
@@ -1338,13 +1347,13 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (745 941 байта ≈ 728 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (754 564 байта ≈ 737 KB, один автономный файл).
 
 ---
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (273)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (274)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1492,11 +1501,11 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (273), `npm run build`, `npm run test:browser` (27).
+13. Прогнать `tsc --noEmit`, `npm test` (274), `npm run build`, `npm run test:browser` (27).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 273/273; smoke 27/27; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 274/274; smoke 27/27; hub имеет три видимых портала;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
 порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;
@@ -1509,4 +1518,4 @@ field/boss критерии выше остаются регрессионной
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (273 теста).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (274 теста).
