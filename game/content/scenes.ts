@@ -308,15 +308,6 @@ const manual: SceneDef = {
       applyEveryMs: 700,
     },
     {
-      id: 'manual_frozen',
-      label: 'Frozen · stun',
-      area: { shape: 'rect', x: 12, y: 14, w: 10, h: 8 },
-      kind: 'status',
-      statusId: 'frozen',
-      removesStatusIds: ['chilled', 'burning'],
-      applyEveryMs: 1200,
-    },
-    {
       id: 'manual_damage',
       label: 'Damage polygon',
       area: { shape: 'circle', x: 12, y: 2, radius: 5 },

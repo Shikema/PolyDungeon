@@ -186,7 +186,11 @@ export function worldSessionView(s: WorldSession): ViewState {
       ...(actorStatusMetadata(actor) ?? {}),
     });
   }
-  for (const viewActor of actors) {
+  // Dead enemies remain in world/target state for persistence and combat bookkeeping,
+  // but are not rendered as gray miniatures. A dead player stays visible to the death
+  // overlay and does not disappear from the scene.
+  const renderActors = actors.filter((actor) => actor.alive || actor.kind === 'player');
+  for (const viewActor of renderActors) {
     const actor = visibleActors.get(viewActor.id);
     if (!actor) continue;
     const parts = assemblyViewParts(actor, scene.defs, s.world.timeMs);
@@ -235,7 +239,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     focus: { x: s.player.pos.x, y: s.player.pos.y },
     focusRect: sceneFocusRect(scene),
     timeMs: s.world.timeMs,
-    actors,
+    actors: renderActors,
     zones,
     walls: (s.world.obstacles ?? []).map((obstacle) => ({
       minX: obstacle.minX,

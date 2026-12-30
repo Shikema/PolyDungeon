@@ -508,6 +508,16 @@ test('field: view model is complete (actors/zones/walls/hud) and deterministic',
   assert.equal(JSON.stringify(serializeWorld(a.world)), JSON.stringify(serializeWorld(b.world)));
 });
 
+test('field: dead enemies are omitted from the rendered view without deleting their state', () => {
+  const s = createField();
+  const dummy = s.targets.find((target) => target.id === 'dummy_0')!;
+  dummy.alive = false;
+  dummy.hp = 0;
+  const view = fieldView(s);
+  assert.equal(view.actors.some((actor) => actor.id === dummy.id), false);
+  assert.equal(s.world.actors.get(dummy.id), dummy, 'simulation state remains available');
+});
+
 test('field: view exposes textual HP and the live boss AI pattern/stage', () => {
   const s = createField();
   s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };

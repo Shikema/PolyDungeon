@@ -4,8 +4,7 @@
 // unit tests and is not an automatic WebGL fallback.
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
-import { formatHp, layoutScreenPlates } from '../actor-label.js';
-import type { ScreenRect } from '../actor-label.js';
+import { formatHp } from '../actor-label.js';
 import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 
@@ -40,7 +39,6 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
   let focus = { x: 0, y: 0 };
   let isBig = false;
   let rectFit: { x: number; y: number; w: number; h: number } | null = null;
-  let labelObstacles: ScreenRect[] = [];
 
   const FIT_LIMIT_W = 24;
   const FIT_LIMIT_H = 16;
@@ -229,23 +227,6 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.textAlign = 'center';
       ctx!.fillText(z.label, 0, labelY);
 
-      // Keep an approximate screen-space bound so actor plates can avoid this label.
-      // The estimate is intentionally conservative; no canvas measurement is required
-      // by the Node renderer tests.
-      const textWidth = z.label.length * labelFontSize * 0.62 * growth;
-      const textHeight = labelFontSize * growth;
-      const cos = Math.cos(rot);
-      const sin = Math.sin(rot);
-      const centerX = ox - labelY * growth * sin;
-      const centerY = oy + labelY * growth * cos;
-      const boundsW = Math.abs(cos) * textWidth + Math.abs(sin) * textHeight;
-      const boundsH = Math.abs(sin) * textWidth + Math.abs(cos) * textHeight;
-      labelObstacles.push({
-        x: centerX - boundsW / 2 - 3,
-        y: centerY - boundsH / 2 - 3,
-        w: boundsW + 6,
-        h: boundsH + 6,
-      });
     }
     ctx!.restore();
     void t;
@@ -311,48 +292,24 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     if (actors.length === 0) return;
 
     const fontSize = Math.max(8, Math.min(12, scale * 0.5));
-    const anchors = actors.map((actor) => {
-      const ringRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      const hpText = formatHp(actor.hp ?? 0, actor.maxHp ?? 1);
-      const textLength = Math.max(actor.name?.length ?? 0, hpText.length + 3);
-      const width = Math.max(54, Math.min(140, textLength * fontSize * 0.62 + 14));
-      return {
-        id: actor.id,
-        x: wx(actor.x),
-        y: wy(actor.y),
-        radius: ringRadius,
-        width,
-        height: 28,
-      };
-    });
-    const actorObstacles: ScreenRect[] = view.actors.map((actor) => {
-      const radius = Math.max(4, (actor.half * 1.8 + 0.25) * scale);
-      return {
-        x: wx(actor.x) - radius - 2,
-        y: wy(actor.y) - radius - 2,
-        w: radius * 2 + 4,
-        h: radius * 2 + 4,
-        weight: 2,
-      };
-    });
-    const frame = view.focusRect ?? { x: 0, y: 0, w: arenaW, h: arenaH };
-    const bounds = {
-      x: wx(frame.x - frame.w / 2),
-      y: wy(frame.y - frame.h / 2),
-      w: frame.w * scale,
-      h: frame.h * scale,
-    };
-    const placements = layoutScreenPlates(
-      anchors,
-      [...labelObstacles, ...actorObstacles],
-      { width: cssW, height: cssH },
-      bounds,
-    );
-
+    const plateHeight = 28;
+    const gap = 6;
     for (const actor of actors) {
-      const rect = placements.get(actor.id);
-      if (!rect || actor.name === undefined || actor.hp === undefined || actor.maxHp === undefined) continue;
-      const centerX = rect.x + rect.w / 2;
+      if (actor.name === undefined || actor.hp === undefined || actor.maxHp === undefined) continue;
+      const hpText = formatHp(actor.hp, actor.maxHp);
+      const textLength = Math.max(actor.name.length, hpText.length + 3);
+      const width = Math.max(54, Math.min(140, textLength * fontSize * 0.62 + 14));
+      const centerX = wx(actor.x);
+      // Anchor the plate to the actor's own footprint. Never move it sideways or
+      // into a fallback grid when labels or actors are crowded.
+      const modelRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
+      const modelTop = wy(actor.y) - modelRadius;
+      const rect = {
+        x: centerX - width / 2,
+        y: modelTop - gap - plateHeight,
+        w: width,
+        h: plateHeight,
+      };
       ctx!.save();
       ctx!.fillStyle = 'rgba(2, 6, 23, 0.88)';
       ctx!.fillRect(rect.x, rect.y, rect.w, rect.h);
@@ -390,7 +347,6 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
         offY = cssH / 2 - focus.y * scale;
       }
     }
-    labelObstacles = [];
     ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx!.fillStyle = '#0b0f1a';
     ctx!.fillRect(0, 0, cssW, cssH);
@@ -432,8 +388,6 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.strokeText(label.text, x, y);
       ctx!.fillStyle = label.color ?? '#e2e8f0';
       ctx!.fillText(label.text, x, y);
-      const textWidth = label.text.length * fontSize * 0.62;
-      labelObstacles.push({ x: x - textWidth / 2 - 3, y: y - fontSize / 2 - 3, w: textWidth + 6, h: fontSize + 6, weight: 4 });
       ctx!.restore();
     }
 
@@ -441,6 +395,9 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     // fallback uses a top-down orthographic projection: X/Y is the footprint,
     // rotationYDeg rotates in that plane, and Z controls painter order.
     for (const a of view.actors) {
+      // Dead enemies stay in simulation state, but must not become persistent gray
+      // miniatures on the map. The dead player remains visible behind the death overlay.
+      if (!a.alive && a.kind !== 'player') continue;
       const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
       if (a.parts && a.parts.length > 0) {

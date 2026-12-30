@@ -213,7 +213,6 @@ function main(): void {
     { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
     { label: 'Manual chill', x: -12, y: 14, sceneId: 'manual' },
     { label: 'Manual burn', x: 0, y: 14, sceneId: 'manual' },
-    { label: 'Manual frozen', x: 12, y: 14, sceneId: 'manual' },
     { label: 'Manual damage/safe', x: 12, y: 2, sceneId: 'manual' },
     { label: 'Trial danger', x: 10, y: 0, sceneId: 'trial' },
     { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },

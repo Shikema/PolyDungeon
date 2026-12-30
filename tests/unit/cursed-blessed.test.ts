@@ -160,7 +160,8 @@ test('manual range: every existing enemy and summon has an instance/debug button
     assert.ok(buttons.has(defId), `missing debug button ${defId}`);
   }
   assert.deepEqual(new Set(MANUAL_SUMMON_DEF_IDS), new Set(FIELD_SUMMONS.map((def) => def.id)));
-  assert.equal(manual.def.zones?.filter((zone) => zone.kind === 'status').length, 3);
+  assert.equal(manual.def.zones?.filter((zone) => zone.kind === 'status').length, 2);
+  assert.equal(manual.def.zones?.some((zone) => zone.id === 'manual_frozen'), false, 'direct environmental stun zone is removed');
   assert.ok(manual.def.zones?.some((zone) => zone.kind === 'damage'));
   assert.ok(manual.def.zones?.some((zone) => zone.kind === 'safe'));
   assert.equal(manual.def.obstacles?.length, 2);

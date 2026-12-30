@@ -23,7 +23,6 @@
 |---|---|
 | **Chill · stacks freeze at 5** | `chilled` применяется через explicit `statusApply`; на 5 стаках появляется `frozen`. |
 | **Burn · damage over time** | `burning` наносит периодический magical урон и удаляет opposing statuses по существующим правилам. |
-| **Frozen · stun** | `frozen` останавливает движение; повторное применение не создаёт новый AI или дополнительный эффект. |
 | **Damage polygon / Safe core** | Вне safe core красная зона наносит physical урон; внутри safe core тот же damage zone подавляется. |
 | **Cover** | Два существующих obstacle прямоугольника проверяются движением и там, где ability уже использует LoS. |
 | **Existing enemy roster** | Dummy, legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler — все существующие обычные entity definitions placement. Они используют simple pursuit; автоатака использует их как targets. |

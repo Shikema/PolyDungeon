@@ -113,6 +113,7 @@ test('Canvas2D: status plates exclude dead actors, players, summons and missing 
     assert.deepEqual(calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]), ['LIVE', '30 / 60']);
     // Minions still keep the existing target-ring behavior, but not a status plate.
     assert.equal(calls.filter((call) => call.method === 'arc').length, 3);
+    assert.ok(!calls.some((call) => call.method === 'fillRect' && call.color === '#475569'), 'dead enemies are not painted gray');
     renderer.dispose();
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
@@ -134,6 +135,43 @@ test('Canvas2D: missing parts retain the legacy square rendering', () => {
     assert.equal(calls.filter((call) => call.method === 'ellipse').length, 0);
     assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#ef4444'));
     assert.ok(calls.some((call) => call.method === 'strokeRect' && call.color === 'rgba(255,255,255,0.65)'));
+    renderer.dispose();
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+test('Canvas2D: crowded actor plates remain centered above their own models', () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { devicePixelRatio: 1, innerWidth: 800, innerHeight: 600 },
+  });
+  try {
+    const { canvas, calls } = fakeCanvas();
+    const renderer = createRenderer2D(canvas);
+    const base = view().actors[0];
+    renderer.render({
+      ...view(),
+      actors: [
+        { ...base, id: 'first', name: 'FIRST', x: -3, y: 0 },
+        { ...base, id: 'second', name: 'SECOND', x: -3, y: 0 },
+      ],
+    });
+
+    const actorSquares = calls.filter((call) => call.method === 'fillRect' && call.color === '#ef4444');
+    const plates = calls.filter((call) => call.method === 'fillRect' && call.color === 'rgba(2, 6, 23, 0.88)');
+    assert.equal(actorSquares.length, 2);
+    assert.equal(plates.length, 2);
+    const [actorX, , actorW] = actorSquares[0].args as number[];
+    const actorCenterX = actorX + actorW / 2;
+    const actorTop = Math.min(...actorSquares.map((call) => (call.args as number[])[1]));
+    for (const plate of plates) {
+      const [x, y, w, h] = plate.args as number[];
+      assert.ok(Math.abs(x + w / 2 - actorCenterX) < 1e-6, 'plate stays over its actor, not beside it');
+      assert.ok(y + h < actorTop, 'plate stays above the model');
+    }
     renderer.dispose();
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
