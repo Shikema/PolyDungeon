@@ -233,7 +233,9 @@ release/polydungeon.html    — собранный однофайловый би
 - Playground framing (2026-12-30): `worldSessionView` задаёт `focusRect` для hub/training/trial,
   а dormant boss scene frames both the court and its entrance. The runtime always uses the
   Three.js view, including on touch devices; touch input is independent of the renderer.
-  The Canvas2D adapter is not selected automatically.
+  The Canvas2D adapter is not selected automatically. The 3D renderer applies this
+  overview framing on landscape; on portrait it follows the player with a bounded zoom
+  instead of fitting the full rectangle.
 - Playground accents (2026-12-30): both renderers draw a subtle 4-unit floor grid and neutral
   target rings for live targets. Player, hazards and deployables are excluded; this is presentation only.
 - Enemy status plates (2026-12-30): ordinary enemies/dummies and bosses receive optional display
@@ -1289,8 +1291,9 @@ HUD:
 - `msg`: telegraph → `beat.hint ?? pattern.hint ?? ''`; active → только у персистентных битов
   (`damageTickMs !== undefined`) — hint, иначе `''`; recovery → `'PUNISH WINDOW — attack!'`;
   босс спит → `''`.
-- `focusRect`: при armed — `{x: 33.6, y: 0, w: 31.2 + 3.2, h: 24 + 3.2}` (margin m=1.6; камера
-  фитит весь двор, чтобы зелёный круг энрейджа был виден, даже если он далеко от игрока);
+- `focusRect`: при armed — `{x: 33.6, y: 0, w: 31.2 + 3.2, h: 24 + 3.2}` (margin m=1.6; на
+  landscape камера фитит весь двор, чтобы зелёный круг энрейджа был виден, даже если он далеко
+  от игрока; на portrait используется follow-камера);
 - `arena: {w:100, h:100}`, `focus: player.pos`, `timeMs: world.timeMs`.
 
 ### 8.4 `debug-menu.ts` (DOM)
@@ -1325,12 +1328,14 @@ Legacy-актёры — один `InstancedMesh` кубов с per-instance цв
   danger-наливка 0.03, прочие 0.016.
 Цвета: `danger 0xef4444, safe 0x22c55e, status-slow 0x38bdf8, status-burn 0xf97316, ideas 0x64748b,
 link 0x93c5fd`. `zoneOrder`: link 40 > safe 30 > danger-наливка 20 > danger-контур 10 > прочие 0.
-**Камера**: `FIT_LIMIT_W=24, FIT_LIMIT_H=16`; `portraitOut = max(1, 1.45/aspect)`.
-- есть `focusRect` (бой) → `rectScale = max(1, w/18, h/12)`; `zoom = rectScale*portraitOut`;
-  pos `(rect.x, 13*zoom, rect.y + 8.5*zoom)`, lookAt `(rect.x, 0, rect.y)`;
-- арена малая (≤24×16) → `arenaScale = max(1, w/18, h/12)`; то же в (0,0);
-- большая карта без боя (поле 100×100) → follow-камера: `zoom = 1.15*portraitOut`, центр на
-  `view.focus` (игрок).
+**Камера**: `FIT_LIMIT_W=24, FIT_LIMIT_H=16`; `portraitOut = min(3, max(1, 1.45/aspect))`.
+- landscape + `focusRect` (бой/overview) → `rectScale = max(1, w/18, h/12)`;
+  `zoom = rectScale*portraitOut`; pos `(rect.x, 13*zoom, rect.y + 8.5*zoom)`,
+  lookAt `(rect.x, 0, rect.y)`;
+- landscape, малая арена (≤24×16) без `focusRect` → `arenaScale = max(1, w/18, h/12)`; то же в (0,0);
+- portrait (включая `focusRect`) или большая карта без применимого fit → follow-камера:
+  `zoom = 1.15*portraitOut`, центр на `view.focus` (игрок). Ограничение `portraitOut`
+  не даёт камере бесконечно отдаляться на очень узком экране.
 `resize()` читает window.innerWidth/Height, ставит `camera.aspect`; `render(view)` при изменении
 arena/focusRect/focus пересчитывает камеру. Экспорт `createRenderer3D(canvas) → {resize, render, dispose}`.
 

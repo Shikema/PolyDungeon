@@ -189,6 +189,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   portal/info labels are decluttered. The original readability pass used the readable top-down
   Canvas2D adapter on touch devices; the current runtime always uses Three.js (see the always-3D
   increment above). No future game scene or combat rules were added.
+- [x] **Portrait camera fix (2026-12-30):** the 3D renderer uses whole-scene/court
+  `focusRect` framing on landscape, but follows the player on portrait instead of
+  shrinking the player to fit a wide rectangle. Portrait zoom is capped to prevent
+  runaway camera distance/far-plane clipping; Canvas2D and touch controls are unchanged.
 - [x] **Playground accents (2026-12-30):** both renderers now have a subtle 4-unit floor grid
   and restrained neutral target rings for live targets. Player, hazards and deployables are excluded;
   the accents are presentation-only and do not change combat or scene rules.
@@ -350,7 +354,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
     бьёт. Подсказки — `BossPatternDef.hint` (данные), показываются ТОЛЬКО пока этот паттерн
     телеграфит (+ «PUNISH WINDOW» в recovery); вдали от боя — пусто. Убраны старые карты slice/
     sandbox, единый `ViewState` (`game/view-state.ts`), `view.focusRect` — пока бой активен, камера
-    вписывает весь двор (виден зелёный safe-круг enrage), вне боя — follow-камера.
+    вписывает весь двор на landscape (виден зелёный safe-круг enrage), на portrait и вне боя —
+    follow-камера.
   - Тесты: **119/119** (`tests/unit/field.test.ts` — 19: триггер/leash, подсказки только в телеграфе,
     стены/дверь, фигуры и прицеливание, покрытие enrage >90%, execution, полный цикл победы,
     phase_2, детерминизм; `status.test.ts` +3: пропорциональный slow, заморозка на пороге, валидация),

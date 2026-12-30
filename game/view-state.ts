@@ -79,9 +79,9 @@ export interface ViewState {
   /** Camera focus (player position) — large maps follow it instead of fitting all. */
   focus: { x: number; y: number };
   /**
-   * Optional rectangle that must be fully visible (e.g. the boss court while the fight
-   * is armed). When present, renderers FIT this rect on screen instead of following
-   * the player with a small window.
+   * Optional rectangle requested for whole-scene/court framing (e.g. the boss court
+   * while the fight is armed). Wide renderers may fit it; the 3D portrait view uses
+   * a bounded player-follow camera instead of shrinking the player to fit it.
    */
   focusRect?: { x: number; y: number; w: number; h: number };
   timeMs: number;

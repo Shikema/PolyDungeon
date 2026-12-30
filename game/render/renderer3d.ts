@@ -787,35 +787,47 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
 
   let fittedArena = { w: 18, h: 12 };
   let follow: { x: number; y: number } | null = null;
-  /** When set, the camera fits this rectangle on screen (e.g. the boss court). */
+  /** Requested whole-scene/court framing; portrait uses the follow fallback below. */
   let fitRect: { x: number; y: number; w: number; h: number } | null = null;
 
   // Arenas up to ~24x16 fit the screen entirely (home view). Larger arenas (e.g. the
   // 100x100 field) switch to a follow-camera at a fixed readable height; an active
-  // boss fight sets view.focusRect so the whole court is fitted instead.
+  // boss fight requests the whole-court fit on landscape instead.
   const FIT_LIMIT_W = 24;
   const FIT_LIMIT_H = 16;
 
-  function fitCamera(): void {
+  function viewportAspect(): number {
     const aspect = camera.aspect;
-    const portraitOut = Math.max(1, 1.45 / aspect);
-    if (fitRect) {
+    return Number.isFinite(aspect) && aspect > 0 ? Math.max(0.1, aspect) : 1;
+  }
+
+  function fitCamera(): void {
+    const aspect = viewportAspect();
+    const portrait = aspect < 1;
+    // Portrait fitting can require a very large distance. Cap the compensation so
+    // follow mode stays readable and cannot run away on extremely narrow screens;
+    // landscape overview/court fits retain the original calculation.
+    const portraitOut = Math.min(3, Math.max(1, 1.45 / aspect));
+    if (fitRect && !portrait) {
       // Fit a specific rectangle (the boss court during a fight): the whole fight
       // area — including off-player safe zones — stays on screen.
       const rectScale = Math.max(1, fitRect.w / 18, fitRect.h / 12);
       const zoom = rectScale * portraitOut;
       camera.position.set(fitRect.x, 13 * zoom, fitRect.y + 8.5 * zoom);
       camera.lookAt(fitRect.x, 0, fitRect.y);
-    } else if (fittedArena.w <= FIT_LIMIT_W && fittedArena.h <= FIT_LIMIT_H) {
+    } else if (!fitRect && !portrait && fittedArena.w <= FIT_LIMIT_W && fittedArena.h <= FIT_LIMIT_H) {
       const arenaScale = Math.max(1, fittedArena.w / 18, fittedArena.h / 12);
       const zoom = arenaScale * portraitOut;
       camera.position.set(0, 13 * zoom, 8.5 * zoom);
       camera.lookAt(0, 0, 0);
     } else {
-      // Follow mode: readable fixed zoom (a big viewport of the map), centered on focus.
+      // A wide scene/court cannot be fitted to a narrow portrait screen without
+      // making the player tiny. Follow the player instead, with a bounded zoom.
+      // This also avoids the unbounded camera distance (and far-plane clipping)
+      // caused by multiplying every portrait fit by 1/aspect.
       const zoom = 1.15 * portraitOut;
-      const fx = follow ? follow.x : 0;
-      const fy = follow ? follow.y : 0;
+      const fx = follow ? follow.x : fitRect?.x ?? 0;
+      const fy = follow ? follow.y : fitRect?.y ?? 0;
       camera.position.set(fx, 13 * zoom, fy + 8.5 * zoom);
       camera.lookAt(fx, 0, fy);
     }
@@ -826,13 +838,15 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     const w = window.innerWidth;
     const h = window.innerHeight;
     renderer.setSize(w, h, false);
-    camera.aspect = w / h;
+    camera.aspect = w > 0 && h > 0 ? w / h : 1;
     fitCamera();
   }
 
   function render(view: ViewState): void {
     ensureFloor(view.arena.w, view.arena.h);
     const bigMap = view.arena.w > FIT_LIMIT_W || view.arena.h > FIT_LIMIT_H;
+    const portrait = viewportAspect() < 1;
+    const followsPlayer = bigMap || portrait;
     const fr = view.focusRect ?? null;
     const rectChanged =
       (fr?.x ?? null) !== (fitRect?.x ?? null) ||
@@ -843,11 +857,11 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
       fittedArena.w !== view.arena.w ||
       fittedArena.h !== view.arena.h ||
       rectChanged ||
-      (bigMap && !fr && (!follow || follow.x !== view.focus.x || follow.y !== view.focus.y))
+      (followsPlayer && (!follow || follow.x !== view.focus.x || follow.y !== view.focus.y))
     ) {
       fittedArena = { w: view.arena.w, h: view.arena.h };
       fitRect = fr ? { ...fr } : null;
-      follow = bigMap && !fr ? { ...view.focus } : null;
+      follow = followsPlayer ? { ...view.focus } : null;
       fitCamera();
     }
 

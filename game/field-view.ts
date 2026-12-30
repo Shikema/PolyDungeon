@@ -310,9 +310,9 @@ export function fieldView(s: FieldSession): ViewState {
     : s.fight.armed
       ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
       : 'dormant';
-  // While the fight is armed, the whole court (with a small margin) must be visible:
-  // the safe circle of the enrage can be far from the player, so the camera fits the
-  // court instead of following the player with a narrow window.
+  // While the fight is armed, request the whole court (with a small margin) on wide
+  // screens: the safe circle of the enrage can be far from the player. The 3D portrait
+  // renderer uses its follow fallback there rather than shrinking the player to fit it.
   const m = 1.6;
   const focusRect = s.fight.armed
     ? { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y, w: BOSS_COURT.w + m * 2, h: BOSS_COURT.h + m * 2 }
