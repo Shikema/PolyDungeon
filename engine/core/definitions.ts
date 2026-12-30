@@ -9,6 +9,8 @@ import type { EnemyAssemblyDef } from './assembly.js';
 import { validateEnemyAssemblyDef } from './assembly.js';
 import type { SkeletonDef } from './skeleton.js';
 import { validateSkeletonDef } from './skeleton.js';
+import type { LocomotionDef } from './locomotion.js';
+import { validateLocomotionDef } from './locomotion.js';
 import { Registry } from './registry.js';
 
 // ---------------------------------------------------------------------------
@@ -303,6 +305,8 @@ export interface ActorDef {
   summonBehavior?: SummonBehavior;
   /** Optional reusable data-only primitive assembly for this actor's view. */
   assembly?: EnemyAssemblyDef;
+  /** Optional autonomous patrol. Absent preserves ordinary input/stationary behavior. */
+  locomotion?: LocomotionDef;
 }
 
 const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'minion', 'deployable', 'hazard'];
@@ -340,6 +344,9 @@ export function validateActorDef(def: unknown): string[] {
   }
   if (d.assembly !== undefined) {
     errs.push(...validateEnemyAssemblyDef(d.assembly).map((error) => `assembly.${error}`));
+  }
+  if (d.locomotion !== undefined) {
+    errs.push(...validateLocomotionDef(d.locomotion).map((error) => `locomotion.${error}`));
   }
   if (d.summonBehavior !== undefined) {
     const sb = d.summonBehavior as Record<string, unknown>;

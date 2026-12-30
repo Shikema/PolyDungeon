@@ -15,6 +15,7 @@ import { pruneExpiredObstacles, resolveMove } from './collision.js';
 import { speedMultiplier } from '../core/status.js';
 import { clamp } from '../core/math.js';
 import { requestAbility, tickAbilityCasts } from './abilities.js';
+import { tickLocomotion } from './locomotion.js';
 
 /** Base fixed timestep: 60 Hz simulation (rendering is decoupled and may run faster). */
 export const FIXED_STEP_MS = 1000 / 60;
@@ -99,8 +100,8 @@ export function enqueueCommands(sim: Simulation, commands: readonly InputCommand
 
 /**
  * Advance the simulation by exactly one fixed step.
- * Order (deterministic): time → dodge requests/movement → movement intents → status
- * timers/DoT → due ability casts → queued ability actions → tick counter.
+ * Order (deterministic): time → dodge requests/movement → movement intents → autonomous
+ * locomotion → status timers/DoT → due ability casts → queued ability actions → tick counter.
  */
 export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
   if (sim.paused) return;
@@ -149,6 +150,9 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
       continue;
     }
     if (isDodgeActive(actor, world.timeMs)) continue;
+    // An attached locomotion component owns autonomous movement for this actor.
+    // Explicit player input and legacy actors keep the original path above.
+    if (actor.components.locomotion) continue;
     const dtSec = dtMs / 1000;
     // Slippery floor (arena modifier): the PLAYER's velocity eases toward the
     // desired velocity (inertia) and glides to a stop when input is released.
@@ -198,6 +202,10 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
       actor.vel.y = 0;
     }
   }
+
+  // Autonomous locomotion runs after ordinary input/dodge ownership is resolved.
+  // It is before status timers, matching the speed rules used by ordinary movement.
+  tickLocomotion(world, dtMs);
 
   // 5. Status timers + DoT ticks through the SAME combat-event pipeline
   for (const actor of world.actors.values()) {
