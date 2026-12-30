@@ -780,8 +780,8 @@ function tryStartAttack(
 
 /**
  * True while the boss carries a punish stun: an active status with speedMult 0
- * and damageTakenMult > 1 (the field's `staggered` from Q8). While staggered,
- * tickBoss keeps both slots empty — the boss neither casts nor recovers.
+ * and damageTakenMult > 1 (content-defined, e.g. a `staggered` status). While
+ * staggered, tickBoss keeps both slots empty — the boss neither casts nor recovers.
  */
 export function isBossStaggered(world: World, controller: BossController): boolean {
   const boss = world.actors.get(controller.bossId);

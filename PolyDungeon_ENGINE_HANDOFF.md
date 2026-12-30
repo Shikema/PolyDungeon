@@ -14,7 +14,7 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **197/197** юнит-тестов;
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **199/199** юнит-тестов;
   браузерный smoke (`tests/browser/smoke.mjs`) — проходит; сборка — один
   самодостаточный HTML `release/polydungeon.html` (**~631 KB**, 646 435 байт).
 - Копии релиза: `release/polydungeon.html`, `polydungeon.html`, `dist/polydungeon.html`
@@ -97,7 +97,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   9 файлов, 197 тестов (см. §10)
+  unit/*.test.ts   9 файлов, 199 тестов (см. §10)
   browser/smoke.mjs 198     — Playwright smoke
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -1172,7 +1172,7 @@ aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт по�
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (197)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (199)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1280,7 +1280,7 @@ HUD содержит `Player HP`; далёкий телепорт (`Far corner`)
 
 **Q1–Q11** (полные тексты в `PolyDungeon_PLAN.md`, раздел «Очередь идей боёв»):
 Q3 композитные паттерны (несколько зон/пересечение сейфов); Q4 статусные поля-правила (проклятие/
-кровотечение); Q5 живая арена (пол сужается на фазе 3); Q6 шипы/стены перед разгоном; Q7 ArenaDef-модификаторы боёв; Q8 stagger/perfect dodge; Q9 линия видимости (бой в
+кровотечение); Q5 живая арена (пол сужается на фазе 3); Q6 шипы/стены перед разгоном; Q7 ArenaDef-модификаторы боёв; Q8 stagger (отложен до движка способностей)/perfect dodge; Q9 линия видимости (бой в
 тени); Q10 элитники на том же контроллере; Q11 rogue-награда после боя. Порядок реализации:
 Q7 → Q6 → Q8 → Q5 → остальное.
 
@@ -1314,9 +1314,9 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (197), `npm run build`, `npm run test:browser`.
+13. Прогнать `tsc --noEmit`, `npm test` (199), `npm run build`, `npm run test:browser`.
 
-Критерии готовности: tsc чисто; 197/197; smoke ok; клиент: авто-атака убивает манекены; вход во
+Критерии готовности: tsc чисто; 199/199; smoke ok; клиент: авто-атака убивает манекены; вход во
 двор будит босса и показывает MMO-телеграфы; уход из двора — leash-сброс; фазы на 60%/30% hp;
 призывы (adjutants/acid/frost_totem) спавнятся; хук тянет и не тянет сквозь колонну; цепочки
 hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage даёт зелёный круг рядом с игроком и
@@ -1328,4 +1328,4 @@ hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage да�
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (197 тестов).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (199 тестов).

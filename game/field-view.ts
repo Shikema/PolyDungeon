@@ -122,7 +122,6 @@ export function fieldView(s: FieldSession): ViewState {
   const phaseShift = isPhaseTransition(s.ctl);
   if (!s.fight.armed) bossColor = 0x6d5a8f; // dormant: dimmed purple
   else if (phaseShift) bossColor = 0x38bdf8; // cyan: phase shift
-  else if (s.boss.components.statuses?.some((st) => st.statusId === 'staggered' && st.remainingMs > 0)) bossColor = 0xf59e0b; // amber: staggered (Q8)
   else if (s.boss.invulnerable === true) bossColor = 0xfbbf24; // golden: casting, untouchable
   else if (stage === 'recovery') bossColor = 0x22c55e;
   else if (stage === 'active') bossColor = 0xef4444;
@@ -272,7 +271,7 @@ export function fieldView(s: FieldSession): ViewState {
   const fightLine = !s.boss.alive
     ? 'defeated'
     : s.fight.armed
-      ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${s.boss.components.statuses?.some((st) => st.statusId === 'staggered' && st.remainingMs > 0) ? ' · STAGGERED' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
+      ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
       : 'dormant';
   // While the fight is armed, the whole court (with a small margin) must be visible:
   // the safe circle of the enrage can be far from the player, so the camera fits the

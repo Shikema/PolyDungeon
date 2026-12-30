@@ -77,7 +77,7 @@ export const FIELD_ADJUTANT: ActorDef = {
   id: 'adjutant',
   kind: 'minion',
   team: 'enemy',
-  maxHp: 40,
+  maxHp: 75,
   radius: 0.55,
   speed: 3.2,
   summonBehavior: { abilityId: 'adjutant_hit', attackEveryMs: 900, effectRange: 0.35 },
@@ -133,8 +133,6 @@ export const FIELD_LAVA_POOL: ActorDef = {
 
 export const FIELD_SUMMONS: ActorDef[] = [FIELD_ADJUTANT, FIELD_ACID_HAZARD, FIELD_TOTEM, FIELD_SPIKE_TRAP, FIELD_LAVA_POOL];
 
-/** Stagger (Q8): hits landed during the punish window needed to stun the boss. */
-export const FIELD_STAGGER_HITS = 3;
 /** Perfect dodge (Q8): leaving the danger zone this long before detonation earns the buff. */
 export const FIELD_PERFECT_DODGE_WINDOW_MS = 150;
 
@@ -264,8 +262,6 @@ export const FIELD_STATUSES: StatusDef[] = [
   { id: 'chilled', kind: 'slow', durationMs: 2500, modifiers: { speedMult: 0.85 }, perStack: true, stunAtStacks: 5, freezeStatusId: 'frozen' },
   { id: 'frozen', kind: 'stun', durationMs: 1200, modifiers: { speedMult: 0 } },
   { id: 'burning', kind: 'burn', durationMs: 3000, tick: { everyMs: 1000, amount: 2, damageType: 'magical' } },
-  // Stagger (Q8): 3 hits in the punish window stun the boss for 1 s; it takes +50% damage.
-  { id: 'staggered', kind: 'stun', durationMs: 1000, modifiers: { speedMult: 0, damageTakenMult: 1.5 } },
   // Perfect dodge (Q8): +30% speed and an instant attack-cooldown refund.
   { id: 'adrenaline', kind: 'buff', durationMs: 2000, modifiers: { speedMult: 1.3 } },
 ];
@@ -414,20 +410,23 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     telegraphMs: 900,
     activeMs: 150,
     recoveryMs: 1300,
-    // HOOK: aimed catch-line (16 long, 2 wide). The aim TRACKS the player during the
+    // HOOK: aimed catch-line (24 long, 2 wide — long enough to reach a player
+    // camping in a far corner of the court, ~19 units from the boss). The aim TRACKS the player during the
     // telegraph and locks 300 ms before the active window (aimTrackLockMs), so a
     // moving player is read, not instantly caught — sidestep after the lock, or hide
     // behind a pillar. Anyone on the locked line (within maxRange of the caster,
     // WITH a line of sight) is dragged to the boss and stopped stopDistance away.
     // The follow-up plan: a successful catch is answered by CLEAVE (see ai.followUp).
-    dangerArea: { shape: 'line', length: 16, width: 2 },
+    dangerArea: { shape: 'line', length: 24, width: 2 },
     aimAtPlayer: true,
     aimTrackLockMs: 300,
-    pull: { maxRange: 16, requireLineOfSight: true, pullMs: 650, stopDistance: 3.4 },
+    pull: { maxRange: 24, requireLineOfSight: true, pullMs: 650, stopDistance: 3.4 },
     abilityId: 'hook_hit',
     ai: {
-      weight: 1.0,
-      range: { min: 4, max: 16 },
+      weight: 1.05,
+      range: { min: 4, max: 26 },
+      farBonus: 0.8,
+      farAt: 16,
       cooldownMs: 5000,
       intents: { hook: 1.4, zone: 0.35 },
       followUp: { patternId: 'cleave', onlyIfPulled: true },
