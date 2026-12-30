@@ -24,6 +24,8 @@ export interface Obstacle {
   minY: number;
   maxX: number;
   maxY: number;
+  /** Temporary obstacle expiry (world.timeMs); absent = permanent. */
+  expiresAtMs?: number;
 }
 
 export interface World {
@@ -39,6 +41,8 @@ export interface World {
   bounds: Bounds;
   /** Static blocking rectangles (walls). Optional: absent = open floor. */
   obstacles?: Obstacle[];
+  /** Slippery floor (arena modifier): player movement gains inertia in the sim. */
+  slippery?: boolean;
 }
 
 export interface CreateWorldOptions {

@@ -14,7 +14,7 @@ import type { World } from './world.js';
 import { getActor } from './world.js';
 import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
-import type { DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec } from '../core/definitions.js';
+import type { DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import { statusRemoveEvent } from '../core/events.js';
 import type { PhaseId } from '../core/types.js';
@@ -25,8 +25,8 @@ import { bossAttackEvent, damageEvent, executeEvent } from '../core/events.js';
 import { spawnSummons, clearSummons } from './summons.js';
 import { buildAiSituation, choosePattern, createAiMemory, dropPendingFollowUp, onCooldown, rememberCast, samplePlanFrozen, type AiMemory, type AiProfile } from './ai.js';
 import { speedMultiplier } from '../core/status.js';
-import { applyPull, clearPulls } from './pulls.js';
-import { segmentBlocked } from './collision.js';
+import { applyPull, clearPulls, clearKnockbacks } from './pulls.js';
+import { pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
 
 export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
 
@@ -81,6 +81,8 @@ export interface PatternBeat {
   pull?: PullSpec;
   /** Aim follows the player during the telegraph until this many ms before active. */
   aimTrackLockMs?: number;
+  /** Temporary walls raised at beat entry (local frame; see TempWallSpec). */
+  tempWalls?: TempWallSpec[];
 }
 
 /**
@@ -105,6 +107,7 @@ export function patternBeats(pattern: BossPatternDef): PatternBeat[] {
       randomActiveMs: st.randomActiveMs,
       pull: st.pull,
       aimTrackLockMs: st.aimTrackLockMs,
+      tempWalls: st.tempWalls,
     }));
   }
   if (pattern.dangerArea === undefined || pattern.telegraphMs === undefined || pattern.activeMs === undefined) {
@@ -127,6 +130,7 @@ export function patternBeats(pattern: BossPatternDef): PatternBeat[] {
       randomActiveMs: pattern.randomActiveMs,
       pull: pattern.pull,
       aimTrackLockMs: pattern.aimTrackLockMs,
+      tempWalls: pattern.tempWalls,
     },
   ];
 }
@@ -148,6 +152,17 @@ export interface BossController {
   backgroundAttack: BossAttackState | null;
   /** Whether parallel (background) threats may run alongside the main cast. */
   parallelThreats: boolean;
+  /** Arena echo modifier: every 2nd successful main cast is duplicated into the background slot. */
+  echoEverySecondCast: boolean;
+  /**
+   * Stagger (Q8): multiplies the CURRENT pattern's recovery when it opens the
+   * punish window (1 = normal). The field session drops it to 0.75 on a
+   * stagger (a second stagger in the same window to 0.5625); consumed by the
+   * first recovery that starts.
+   */
+  recoveryCut: number;
+  /** Successful main casts started so far (drives the echo parity). */
+  mainCastCount: number;
   /** Deferred transition (requested while an attack or phase shift was in progress). */
   pendingPhase: PhaseId | null;
   /** Duration of the invulnerable phase-shift window (ms); 0 = disabled. */
@@ -203,6 +218,8 @@ export interface CreateBossControllerOptions {
   phaseTransitionMs?: number;
   /** Allow background (parallel) threats next to the main cast (default false). */
   parallelThreats?: boolean;
+  /** Duplicate every 2nd main cast into the background slot (default false). */
+  echoEverySecondCast?: boolean;
 }
 
 export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
@@ -220,6 +237,9 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     attack: null,
     backgroundAttack: null,
     parallelThreats: opts.parallelThreats ?? false,
+    echoEverySecondCast: opts.echoEverySecondCast ?? false,
+    recoveryCut: 1,
+    mainCastCount: 0,
     pendingPhase: null,
     phaseTransitionMs: opts.phaseTransitionMs ?? 0,
     transition: null,
@@ -473,8 +493,11 @@ export function resetBossFight(world: World, controller: BossController): void {
   }
   // Summons belong to the fight: the leash reset removes them (fight restart).
   clearSummons(world, controller.bossId);
-  // Active pulls (hooks) are cancelled too.
+  controller.mainCastCount = 0;
+  controller.recoveryCut = 1;
+  // Active pulls (hooks) and knockbacks are cancelled too.
   clearPulls(world, controller.bossId);
+  clearKnockbacks(world, controller.bossId);
 }
 
 export function patternOf(defs: DefinitionSet, patternId: string): BossPatternDef {
@@ -690,40 +713,25 @@ function pickPattern(
 }
 
 /**
- * Try to start a cast in the given slot (main rotation or background threat).
- * The bossAttack event flows through the pipeline (phase-gated acceptance); a
- * rejected or malformed cast starts nothing (memory is still updated, as before).
- * Returns true when a new attack state was installed.
+ * Install one cast state in a slot: the bossAttack event flows through the
+ * pipeline (phase-gated acceptance); a rejected or malformed cast installs
+ * nothing. Returns true when the state was installed.
  */
-function tryStartAttack(
+function installCastState(
   world: World,
   controller: BossController,
   boss: Actor,
   pipeline: CombatPipeline,
   slot: AttackSlot,
+  pattern: BossPatternDef,
 ): boolean {
-  const candidates =
-    slot === 'main' ? mainPatternsForPhase(controller.defs, controller.current) : parallelPatternsForPhase(controller.defs, controller.current);
-  if (candidates.length === 0) return false;
-  const origin = { x: boss.pos.x, y: boss.pos.y };
-  const picked = pickPattern(world, controller, candidates, slot, origin);
-  if (!picked) return false; // background pool fully on cooldown: slot stays idle
-  const { pattern, viaChain } = picked;
-  if (slot === 'main') {
-    controller.patternCursor += 1;
-    controller.lastPatternId = pattern.id;
-  }
-  // A consumed chain plan is dropped before the new cast re-arms (its own followUp).
-  if (viaChain) dropPendingFollowUp(controller.aiMemory);
-  rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp, slot === 'parallel' ? { background: true } : undefined);
-
-  // Attack start flows through the SAME event path (phase-gated acceptance).
   const res = pipeline.resolveEvent(
     world,
     bossAttackEvent({ sourceId: controller.bossId, patternId: pattern.id, phase: controller.current }),
   );
   if (!(res.kind === 'bossAttack' && res.accepted)) return false;
   if (patternBeats(pattern).length === 0) return false; // malformed pattern: stay idle
+  const origin = { x: boss.pos.x, y: boss.pos.y };
   const state: BossAttackState = {
     patternId: pattern.id,
     stage: 'telegraph',
@@ -739,6 +747,49 @@ function tryStartAttack(
   if (slot === 'main') controller.attack = state;
   else controller.backgroundAttack = state;
   return true;
+}
+
+/**
+ * Try to start a cast in the given slot (main rotation or background threat).
+ * The bossAttack event flows through the pipeline (phase-gated acceptance); a
+ * rejected or malformed cast starts nothing (memory is still updated, as before).
+ * Returns the started pattern, or null when no cast was installed.
+ */
+function tryStartAttack(
+  world: World,
+  controller: BossController,
+  boss: Actor,
+  pipeline: CombatPipeline,
+  slot: AttackSlot,
+): BossPatternDef | null {
+  const candidates =
+    slot === 'main' ? mainPatternsForPhase(controller.defs, controller.current) : parallelPatternsForPhase(controller.defs, controller.current);
+  if (candidates.length === 0) return null;
+  const picked = pickPattern(world, controller, candidates, slot, boss.pos);
+  if (!picked) return null; // background pool fully on cooldown: slot stays idle
+  const { pattern, viaChain } = picked;
+  if (slot === 'main') {
+    controller.patternCursor += 1;
+    controller.lastPatternId = pattern.id;
+  }
+  // A consumed chain plan is dropped before the new cast re-arms (its own followUp).
+  if (viaChain) dropPendingFollowUp(controller.aiMemory);
+  rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp, slot === 'parallel' ? { background: true } : undefined);
+  return installCastState(world, controller, boss, pipeline, slot, pattern) ? pattern : null;
+}
+
+/**
+ * True while the boss carries a punish stun: an active status with speedMult 0
+ * and damageTakenMult > 1 (the field's `staggered` from Q8). While staggered,
+ * tickBoss keeps both slots empty — the boss neither casts nor recovers.
+ */
+export function isBossStaggered(world: World, controller: BossController): boolean {
+  const boss = world.actors.get(controller.bossId);
+  const statuses = boss?.components.statuses;
+  if (!statuses) return false;
+  return statuses.some(
+    (st) => st.remainingMs > 0 && st.modifiers?.speedMult === 0 && (st.modifiers?.damageTakenMult ?? 1) > 1,
+  );
 }
 
 /**
@@ -769,7 +820,7 @@ function advanceAttack(
         ? beat.telegraphMs
         : state.stage === 'active'
           ? activeMs
-          : pattern.recoveryMs * (controller.recoveryScaleByPhase[controller.current] ?? 1);
+          : pattern.recoveryMs * (controller.recoveryScaleByPhase[controller.current] ?? 1) * controller.recoveryCut;
 
     // Aim tracking: while the telegraph runs (until the lock point), the aim keeps
     // following the first living player — the telegraph visibly sweeps after a
@@ -791,8 +842,23 @@ function advanceAttack(
           ? world.rng.range(beat.randomActiveMs.min, beat.randomActiveMs.max)
           : beat.activeMs;
       // Summons (minions / deployables / hazards) appear when the telegraph starts.
+      // 'forward' placements follow the beat aim (e.g. spikes along a charge lane).
       if (beat.summon && beat.summon.length > 0) {
-        spawnSummons(world, controller.defs, pipeline, state.origin, controller.bossId, beat.summon);
+        spawnSummons(world, controller.defs, pipeline, state.origin, controller.bossId, beat.summon, state.aimDeg);
+      }
+      // Temporary walls (e.g. charge funnel walls): raised for the cast in the
+      // aim frame, removed after their TTL by pruneExpiredObstacles.
+      if (beat.tempWalls && beat.tempWalls.length > 0) {
+        const a = (state.aimDeg * Math.PI) / 180;
+        const cs = Math.cos(a);
+        const sn = Math.sin(a);
+        for (const w of beat.tempWalls) {
+          const pt = (along: number, side: number): { x: number; y: number } => ({
+            x: state.origin.x + along * cs - side * sn,
+            y: state.origin.y + along * sn + side * cs,
+          });
+          spawnWallSegment(world, pt(w.along - w.length / 2, w.side), pt(w.along + w.length / 2, w.side), w.thickness, w.ttlMs);
+        }
       }
     }
 
@@ -843,6 +909,8 @@ function advanceAttack(
           state.spawnedSafe = null;
         } else {
           state.stage = 'recovery';
+          // Stagger (Q8): the cut applies to THIS recovery; reset for the next.
+          controller.recoveryCut = 1;
         }
       } else {
         // Recovery complete → idle. Attack state is fully consumed (no duplication).
@@ -862,11 +930,21 @@ function advanceAttack(
  * damage/execution goes through the pipeline (single combat-event path).
  */
 export function tickBoss(world: World, controller: BossController, dtMs: number, pipeline: CombatPipeline): void {
+  pruneExpiredObstacles(world);
   const boss = world.actors.get(controller.bossId);
   if (!boss || !isAlive(boss)) {
     controller.attack = null;
     controller.backgroundAttack = null;
     if (boss && boss.invulnerable) boss.invulnerable = false;
+    return;
+  }
+
+  // 0a. Punish stun (Q8 stagger): both slots are emptied and the boss stays down
+  //     until the status expires (its timer ticks in the simulation step).
+  if (isBossStaggered(world, controller)) {
+    controller.attack = null;
+    controller.backgroundAttack = null;
+    boss.invulnerable = false;
     return;
   }
 
@@ -917,7 +995,19 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     if (controller.transition !== null) return;
   }
   if (controller.attack === null && controller.pendingPhase === null) {
-    tryStartAttack(world, controller, boss, pipeline, 'main');
+    const started = tryStartAttack(world, controller, boss, pipeline, 'main');
+    if (started) {
+      controller.mainCastCount += 1;
+      // Echo modifier: every 2nd successful main cast is duplicated into the
+      // background slot (same pattern, fresh aim; no extra AI memory/cursor).
+      if (
+        controller.echoEverySecondCast &&
+        controller.mainCastCount % 2 === 0 &&
+        controller.backgroundAttack === null
+      ) {
+        installCastState(world, controller, boss, pipeline, 'parallel', started);
+      }
+    }
   }
   if (controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
     tryStartAttack(world, controller, boss, pipeline, 'parallel');

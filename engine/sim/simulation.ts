@@ -9,7 +9,7 @@ import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { InputCommand } from './input.js';
 import { normalizeCommand } from './input.js';
 import { collectDotTicks, commitStatusTimers } from '../core/combat.js';
-import { resolveMove } from './collision.js';
+import { pruneExpiredObstacles, resolveMove } from './collision.js';
 import { speedMultiplier } from '../core/status.js';
 import { clamp } from '../core/math.js';
 
@@ -76,16 +76,46 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
 
   // 1. Clock
   world.timeMs += dtMs;
+  pruneExpiredObstacles(world);
 
   // 2. Movement intents (nothing queued = no movement this step)
   for (const [actorId, mv] of sim.pendingMoves) {
     const actor = world.actors.get(actorId);
     if (!actor || !actor.alive) continue;
-    if (mv.moveX === 0 && mv.moveY === 0) continue;
     const dtSec = dtMs / 1000;
+    // Slippery floor (arena modifier): the PLAYER's velocity eases toward the
+    // desired velocity (inertia) and glides to a stop when input is released.
+    // A hard stun (speedMultiplier 0) still stops instantly.
+    const slipperyPlayer = world.slippery === true && actor.team === 'player';
+    if (mv.moveX === 0 && mv.moveY === 0) {
+      if (!slipperyPlayer) continue;
+      if (speedMultiplier(actor) === 0) {
+        actor.vel.x = 0;
+        actor.vel.y = 0;
+        continue;
+      }
+      const decay = Math.max(0, 1 - dtSec * 7);
+      actor.vel.x *= decay;
+      actor.vel.y *= decay;
+      if (Math.hypot(actor.vel.x, actor.vel.y) < 0.05) {
+        actor.vel.x = 0;
+        actor.vel.y = 0;
+        continue;
+      }
+      actor.pos = resolveMove(world, actor, { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec });
+      continue;
+    }
     const effSpeed = actor.speed * speedMultiplier(actor); // statuses: slow / stun (0)
-    actor.vel.x = mv.moveX * effSpeed;
-    actor.vel.y = mv.moveY * effSpeed;
+    const desiredX = mv.moveX * effSpeed;
+    const desiredY = mv.moveY * effSpeed;
+    if (slipperyPlayer && effSpeed > 0) {
+      const blend = Math.min(1, dtSec * 9);
+      actor.vel.x += (desiredX - actor.vel.x) * blend;
+      actor.vel.y += (desiredY - actor.vel.y) * blend;
+    } else {
+      actor.vel.x = desiredX;
+      actor.vel.y = desiredY;
+    }
     if (mv.moveX !== 0 || mv.moveY !== 0) {
       const len = Math.hypot(mv.moveX, mv.moveY);
       actor.facing = { x: mv.moveX / len, y: mv.moveY / len };

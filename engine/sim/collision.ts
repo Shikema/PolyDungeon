@@ -5,6 +5,7 @@
 
 import type { Actor } from './actor.js';
 import type { Bounds, Obstacle, World } from './world.js';
+import { allocateSpawnId } from './world.js';
 import type { Circle, Vec2 } from '../core/math.js';
 import { dist } from '../core/math.js';
 
@@ -133,7 +134,51 @@ export function pushOutOfRect(p: Vec2, radius: number, minX: number, minY: numbe
   return { x: p.x, y: maxY + radius };
 }
 
+export function pruneExpiredObstacles(world: World): void {
+  const list = world.obstacles;
+  if (!list || list.length === 0) return;
+  const kept = list.filter((o) => o.expiresAtMs === undefined || o.expiresAtMs > world.timeMs);
+  if (kept.length !== list.length) world.obstacles = kept;
+}
+
+/**
+ * Add temporary obstacles living for `ttlMs` (ids from the world's spawn counter,
+ * expiry = world.timeMs + ttlMs). Returns the created obstacles.
+ */
+export function addTemporaryObstacles(world: World, rects: Omit<Obstacle, 'id' | 'expiresAtMs'>[], ttlMs: number): Obstacle[] {
+  if (!world.obstacles) world.obstacles = [];
+  const created: Obstacle[] = rects.map((r) => ({
+    ...r,
+    id: allocateSpawnId(world, 'temp_wall'),
+    expiresAtMs: world.timeMs + ttlMs,
+  }));
+  world.obstacles.push(...created);
+  return created;
+}
+
+/**
+ * Raise a temporary straight wall from `a` to `b` (obstacles are axis-aligned, so
+ * the segment is tiled with overlapping square blocks — a staircase wall the
+ * circle collision treats as continuous). Returns the created blocks.
+ */
+export function spawnWallSegment(world: World, a: Vec2, b: Vec2, thickness: number, ttlMs: number): Obstacle[] {
+  const len = dist(a, b);
+  const size = Math.max(0.2, thickness + 0.35);
+  const spacing = Math.max(0.2, thickness * 0.8);
+  const count = Math.max(1, Math.ceil(len / spacing) + 1);
+  const half = size / 2;
+  const rects: Omit<Obstacle, 'id' | 'expiresAtMs'>[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0.5 : i / (count - 1);
+    const cx = a.x + (b.x - a.x) * t;
+    const cy = a.y + (b.y - a.y) * t;
+    rects.push({ minX: cx - half, maxX: cx + half, minY: cy - half, maxY: cy + half });
+  }
+  return addTemporaryObstacles(world, rects, ttlMs);
+}
+
 export function resolveMove(world: World, actor: Actor, to: Vec2): Vec2 {
+  pruneExpiredObstacles(world);
   let p = clampToBounds(to, actor.radius, world.bounds);
 
   // Static obstacles (walls): push the circle out (2 passes handles corners).

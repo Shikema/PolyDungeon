@@ -81,6 +81,19 @@ function previewDamage(
     if (dealtMult !== 1 || takenMult !== 1) {
       requested = requested * dealtMult * takenMult;
     }
+    // Arena/element multiplier dep (pure; e.g. elemental surge). Guarded to a
+    // sane positive finite value so a bad dep cannot zero/NaN the hit.
+    if (deps.damageMultiplier) {
+      const m = deps.damageMultiplier({
+        requested,
+        sourceId: p.sourceId,
+        target,
+        damageType: p.damageType,
+        element: p.element,
+        abilityId: p.abilityId,
+      });
+      if (Number.isFinite(m) && m > 0) requested = requested * m;
+    }
   }
   let after = requested;
 
