@@ -76,6 +76,28 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
   const wx = (x: number) => offX + x * scale;
   const wy = (y: number) => offY + y * scale;
 
+  function drawFloorGrid(): void {
+    const spacing = 4;
+    const minX = -arenaW / 2;
+    const maxX = arenaW / 2;
+    const minY = -arenaH / 2;
+    const maxY = arenaH / 2;
+    ctx!.save();
+    ctx!.strokeStyle = 'rgba(71, 85, 105, 0.32)';
+    ctx!.lineWidth = 1;
+    ctx!.beginPath();
+    for (let x = Math.ceil(minX / spacing) * spacing; x <= maxX; x += spacing) {
+      ctx!.moveTo(wx(x), wy(minY));
+      ctx!.lineTo(wx(x), wy(maxY));
+    }
+    for (let y = Math.ceil(minY / spacing) * spacing; y <= maxY; y += spacing) {
+      ctx!.moveTo(wx(minX), wy(y));
+      ctx!.lineTo(wx(maxX), wy(y));
+    }
+    ctx!.stroke();
+    ctx!.restore();
+  }
+
   function renderZone(z: ViewZone, t: number): void {
     const col = COLORS[z.color] ?? COLORS.ideas;
     const ox = wx(z.offset?.x ?? 0);
@@ -237,6 +259,20 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.restore();
   }
 
+  function drawTargetRings(view: ViewState): void {
+    ctx!.save();
+    ctx!.lineWidth = Math.max(1, Math.min(1.8, scale * 0.06));
+    for (const actor of view.actors) {
+      if (!actor.alive || actor.kind === 'player' || actor.kind === 'hazard' || actor.kind === 'deployable') continue;
+      const radius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
+      ctx!.strokeStyle = actor.kind === 'boss' ? 'rgba(240, 171, 252, 0.85)' : 'rgba(226, 232, 240, 0.72)';
+      ctx!.beginPath();
+      ctx!.arc(wx(actor.x), wy(actor.y), radius, 0, Math.PI * 2);
+      ctx!.stroke();
+    }
+    ctx!.restore();
+  }
+
   function render(view: ViewState): void {
     const fr = view.focusRect ?? null;
     const rectChanged =
@@ -263,6 +299,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     // Arena floor
     ctx!.fillStyle = '#161b2c';
     ctx!.fillRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
+    drawFloorGrid();
     ctx!.strokeStyle = '#334155';
     ctx!.lineWidth = 2;
     ctx!.strokeRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
@@ -280,6 +317,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     for (const z of view.zones) if (z.color !== 'danger' && z.color !== 'safe') renderZone(z, view.timeMs);
     for (const z of view.zones) if (z.color === 'danger') renderZone(z, view.timeMs);
     for (const z of view.zones) if (z.color === 'safe') renderZone(z, view.timeMs);
+    drawTargetRings(view);
 
     // Explicit map labels (scene names, location signs and arena instructions).
     for (const label of view.labels ?? []) {

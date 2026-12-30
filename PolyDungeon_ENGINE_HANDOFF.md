@@ -218,6 +218,8 @@ release/polydungeon.html    — собранный однофайловый би
 - Playground framing (2026-12-30): `worldSessionView` задаёт `focusRect` для hub/training/trial,
   а dormant boss scene frames both the court and its entrance. Touch devices use the top-down
   Canvas2D adapter for readable portrait composition; desktop keeps the Three.js view.
+- Playground accents (2026-12-30): both renderers draw a subtle 4-unit floor grid and neutral
+  target rings for live targets. Player, hazards and deployables are excluded; this is presentation only.
 - Приёмка: `tests/unit/scene.test.ts` (12 тестов), `chunks.test.ts` (3), `persistence.test.ts`
   (3) + browser smoke (27 проверок). Старые field/boss тесты продолжают проверять legacy-модель
   и не удаляются.
@@ -1336,7 +1338,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (743 984 байта ≈ 727 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (745 941 байта ≈ 728 KB, один автономный файл).
 
 ---
 

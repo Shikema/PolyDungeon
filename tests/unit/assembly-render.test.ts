@@ -24,7 +24,7 @@ function fakeCanvas(): { canvas: HTMLCanvasElement; calls: DrawCall[] } {
     lineTo(...args: unknown[]) { calls.push({ method: 'lineTo', args }); },
     closePath(...args: unknown[]) { calls.push({ method: 'closePath', args }); },
     fill(...args: unknown[]) { calls.push({ method: 'fill', args, color: this.fillStyle }); },
-    stroke() {}, fillText() {}, strokeText() {}, arc() {},
+    stroke() {}, fillText() {}, strokeText() {}, arc(...args: unknown[]) { calls.push({ method: 'arc', args }); },
   };
   const canvas = {
     width: 0, height: 0,
@@ -68,6 +68,9 @@ test('Canvas2D: assembly parts use box, ellipse, and cone primitives', () => {
     assert.equal(calls.filter((call) => call.method === 'closePath').length, 1);
     assert.ok(calls.some((call) => call.method === 'fill' && call.color === '#22d3ee'));
     assert.ok(calls.some((call) => call.method === 'fill' && call.color === '#f59e0b'));
+    // Presentation accents: two live enemy target rings and the floor grid.
+    assert.equal(calls.filter((call) => call.method === 'arc').length, 2);
+    assert.ok(calls.some((call) => call.method === 'moveTo'));
     // The legacy actor still uses fillRect rather than an assembly primitive.
     assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#ef4444'));
     renderer.dispose();
