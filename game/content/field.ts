@@ -80,7 +80,7 @@ export const FIELD_ADJUTANT: ActorDef = {
   maxHp: 75,
   radius: 0.55,
   speed: 3.2,
-  summonBehavior: { abilityId: 'adjutant_hit', attackEveryMs: 900, effectRange: 0.35 },
+  summonBehavior: { abilityId: 'adjutant_hit', attackEveryMs: 900, effectRange: 0.35, memoryMs: 6000 },
 };
 
 /** Hazard: an acid pool that arms briefly, then pulses damage while you stand in it. */

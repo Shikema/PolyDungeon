@@ -201,6 +201,12 @@ export interface SummonBehavior {
   attackEveryMs?: number;
   /** Hazard: launching (knockback) applied to targets a pulse hits. */
   knockback?: KnockbackSpec;
+  /**
+   * Minion: how long (ms) a shared sighting of the player stays actionable —
+   * while fresh, a minion without line of sight steers to the last known
+   * position (see perception.ts). Defaults to 6000.
+   */
+  memoryMs?: number;
 }
 
 /**
@@ -286,7 +292,7 @@ export function validateActorDef(def: unknown): string[] {
     if (typeof sb !== 'object' || sb === null) {
       errs.push('summonBehavior must be an object when present');
     } else {
-      for (const k of ['armMs', 'pulseMs', 'lifespanMs', 'effectRange', 'attackEveryMs'] as const) {
+      for (const k of ['armMs', 'pulseMs', 'lifespanMs', 'effectRange', 'attackEveryMs', 'memoryMs'] as const) {
         if (sb[k] !== undefined && (typeof sb[k] !== 'number' || !((sb[k] as number) > 0))) {
           errs.push(`summonBehavior.${k} must be > 0 when present`);
         }

@@ -23,7 +23,9 @@ import { damageEvent, statusApplyEvent } from '../core/events.js';
 import { applyKnockback } from './pulls.js';
 import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
-import { navigationPoint, resolveMove } from './collision.js';
+import { navigationPoint, resolveMove, segmentBlocked } from './collision.js';
+import { recordSighting, lastKnownPlayerPosition, DEFAULT_PERCEPTION_MEMORY_MS } from './perception.js';
+import { ensureFlowField, flowDirectionAt } from './flowfield.js';
 
 export type SummonKind = 'minion' | 'deployable' | 'hazard';
 
@@ -170,10 +172,29 @@ function firstLivingPlayer(world: World): Actor | null {
  * Advance all summons by `dtMs`. Order per tick: expire → minion movement → pulses.
  * Every damage/status application goes through the pipeline (single event path).
  */
+/** Deterministic 0..1 hash of an id string (FNV-1a) — per-actor steering spread. */
+function hash01(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 10000) / 10000;
+}
+
 export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatPipeline, dtMs: number): void {
   const reg = world.summons;
   if (!reg || reg.byId.size === 0) return;
   const now = world.timeMs;
+  // Shared perception + flow field maintenance (once per tick, serves EVERY
+  // minion): the field targets the freshest shared player position and is
+  // rebuilt incrementally toward it. Minions without line of sight steer by
+  // this field instead of running a private path search each.
+  const sharedPlayer = firstLivingPlayer(world);
+  if (sharedPlayer) {
+    const known = lastKnownPlayerPosition(world, DEFAULT_PERCEPTION_MEMORY_MS);
+    if (known) ensureFlowField(world, known);
+  }
 
   for (const inst of [...reg.byId.values()]) {
     const actor = world.actors.get(inst.id);
@@ -204,27 +225,82 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
     const b = summonBehaviorOf(def);
 
     if (inst.kind === 'minion') {
-      const target = firstLivingPlayer(world);
-      if (!target) continue;
+      const target = sharedPlayer;
+      if (!target || !target.alive) continue;
       const reach = actor.radius + target.radius + (b.effectRange ?? actor.radius);
       const d = dist(actor.pos, target.pos);
-      if (d > reach && actor.speed > 0) {
-        // Walk toward the target at the actor's effective speed (statuses respected).
-        // The heading comes from obstacle-aware navigation (round a blocking wall's
-        // corner instead of cutting through it) and the step itself is resolved
-        // against obstacles/bounds/other actors — exactly like player movement.
-        const eff = actor.speed * speedMultiplier(actor);
-        const nav = navigationPoint(world.obstacles, world.bounds, actor.pos, target.pos, actor.radius);
-        const navIsTarget = dist(nav, target.pos) < 1e-9;
-        const hd = dist(actor.pos, nav);
-        if (hd > 1e-9) {
-          const step = navIsTarget ? Math.min(d - reach + 1e-6, (eff * dtMs) / 1000) : Math.min(hd, (eff * dtMs) / 1000);
-          const ux = (nav.x - actor.pos.x) / hd;
-          const uy = (nav.y - actor.pos.y) / hd;
-          actor.facing = { x: ux, y: uy };
-          actor.vel.x = ux * eff;
-          actor.vel.y = uy * eff;
-          actor.pos = resolveMove(world, actor, { x: actor.pos.x + ux * step, y: actor.pos.y + uy * step });
+      // Perception: seeing the player myself refreshes the SHARED memory;
+      // without line of sight I act on the last position any ally saw
+      // (for memoryMs), then give up and hold.
+      const sees = !segmentBlocked(world.obstacles, actor.pos, target.pos, 0);
+      let goal: { x: number; y: number } | null = null;
+      let hunting = false;
+      if (sees) {
+        recordSighting(world, actor.id, target.pos);
+        goal = target.pos;
+        hunting = true;
+      } else {
+        goal = lastKnownPlayerPosition(world, b.memoryMs ?? DEFAULT_PERCEPTION_MEMORY_MS);
+      }
+      if (goal && actor.speed > 0) {
+        const goalDist = dist(actor.pos, goal);
+        const stopAt = hunting ? reach : Math.max(reach, 0.8);
+        if (goalDist > stopAt) {
+          // Walk toward the goal at the actor's effective speed (statuses
+          // respected). Heading: direct when the way is clear (I see the
+          // player), else the shared flow field direction (O(1), one build
+          // for all minions), else the A* navigation point as a fallback
+          // while no completed field covers this cell. The step itself is
+          // resolved against obstacles/bounds/other actors (resolveMove).
+          const eff = actor.speed * speedMultiplier(actor);
+          let ux = 0;
+          let uy = 0;
+          let stepLen = 0;
+          let haveDir = false;
+          if (hunting && !segmentBlocked(world.obstacles, actor.pos, target.pos, actor.radius + 0.02)) {
+            ux = (goal.x - actor.pos.x) / goalDist;
+            uy = (goal.y - actor.pos.y) / goalDist;
+            stepLen = Math.min(goalDist - stopAt + 1e-6, (eff * dtMs) / 1000);
+            haveDir = true;
+          } else {
+            const ff = world.flowField;
+            const dir = ff ? flowDirectionAt(ff, actor.pos) : null;
+            if (dir && ff) {
+              // Crowd spread: aim at the next cell centre nudged sideways by a
+              // deterministic per-actor offset, so a thousand bodies do not
+              // all chase one point (which jams solid-body separation).
+              const off = (hash01(actor.id) - 0.5) * 1.2;
+              const ax = actor.pos.x + dir.x * ff.cellSize - dir.y * off;
+              const ay = actor.pos.y + dir.y * ff.cellSize + dir.x * off;
+              const adx = ax - actor.pos.x;
+              const ady = ay - actor.pos.y;
+              const alen = Math.hypot(adx, ady);
+              if (alen > 1e-9) {
+                ux = adx / alen;
+                uy = ady / alen;
+                stepLen = (eff * dtMs) / 1000;
+                haveDir = true;
+              }
+            } else {
+              const nav = navigationPoint(world.obstacles, world.bounds, actor.pos, goal, actor.radius);
+              const hd = dist(actor.pos, nav);
+              if (hd > 1e-9) {
+                ux = (nav.x - actor.pos.x) / hd;
+                uy = (nav.y - actor.pos.y) / hd;
+                const navIsTarget = dist(nav, goal) < 1e-9;
+                stepLen = navIsTarget
+                  ? Math.min(goalDist - stopAt + 1e-6, (eff * dtMs) / 1000)
+                  : Math.min(hd, (eff * dtMs) / 1000);
+                haveDir = true;
+              }
+            }
+          }
+          if (haveDir && stepLen > 0) {
+            actor.facing = { x: ux, y: uy };
+            actor.vel.x = ux * eff;
+            actor.vel.y = uy * eff;
+            actor.pos = resolveMove(world, actor, { x: actor.pos.x + ux * stepLen, y: actor.pos.y + uy * stepLen });
+          }
         }
       }
       if (d <= reach && now >= inst.nextPulseAtMs && b.abilityId) {

@@ -14,7 +14,7 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **199/199** юнит-тестов;
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **205/205** юнит-тестов;
   браузерный smoke (`tests/browser/smoke.mjs`) — проходит; сборка — один
   самодостаточный HTML `release/polydungeon.html` (**~631 KB**, 646 435 байт).
 - Копии релиза: `release/polydungeon.html`, `polydungeon.html`, `dist/polydungeon.html`
@@ -97,7 +97,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   9 файлов, 199 тестов (см. §10)
+  unit/*.test.ts   10 файлов, 205 тестов (см. §10)
   browser/smoke.mjs 198     — Playwright smoke
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -440,11 +440,16 @@ right `['ArrowRight','d','D']`; диагональ нормализуется; `
   Модульная функция — один источник истины для ai.ts и boss.ts.
 - **`firstBlockingObstacle(obstacles, a, b, radius=0)`** — первый (по списку) obstacle, чей
   раздутый прямоугольник пересекает отрезок `a→b`, или null. `segmentBlocked` построен на нём.
-- **`navigationPoint(obstacles, bounds, from, to, radius)`** — точка следующего шага ходьбы
-  вокруг прямоугольных стен: `to`, если отрезок чист; иначе (миньоны в `summons.ts`) входной
-  угол блокирующей стены на стороне идущего, а в коридоре за углом — выходной угол на стороне
-  цели вдоль той же кромки. Переоценка каждый тик монотонна вдоль обхода (без осцилляций);
-  сам шаг миньон резолвит через `resolveMove`, который к тому же входит в список его вызывающих.
+- **`navigationPath(obstacles, bounds, from, to, radius)`** — путь круга вокруг прямоугольных
+  стен списком точек: A* по графу видимости (углы релевантных стен, раздутых на радиус+запас;
+  тайлы временных стен сливаются в блобы, рёбра проверяются по СЫРЫМ rect). `navigationPoint` —
+  его первая точка (`to`, если отрезок чист). Одно-обходной приём осциллировал на S-кривых вокруг
+  двух колонн — граф коммитит сторону обхода. Массовое руление миньонов идёт НЕ через A* на
+  каждого, а через flow field (`flowfield.ts`, §5.4b); A* остался фолбэком, когда готового поля
+  ещё нет. Шаг всегда резолвится через `resolveMove`.
+- **`resolveMove`** при ≥96 акторах разделяет тела через кэшированный пространственный хэш
+  (ячейка 4, перестройка по штампу тика; кандидаты берутся живыми) вместо полного скана: на 1000
+  врагах скан стоил ~340 мс/тик, хэш — ~11 мс/тик вместе с остальным тиком миньонов.
 
 ### 5.5 `pulls.ts` (форсированное перемещение; НЕ в sim/index)
 ```ts
@@ -766,11 +771,13 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
 нет реестра/пусто → return; для каждого инстанса: актёра нет → удалить запись; владелец мёртв/пропал →
 `killSummon`; актёр мёртв → удалить запись; `expiresAtMs !== null && now >= expiresAtMs` →
 `killSummon`; def не найден → killSummon; `b = summonBehaviorOf(def)`.
-- **minion**: цель — первый живой player; `reach = actor.radius + target.radius + (b.effectRange ??
-  actor.radius)`; если `d > reach && actor.speed > 0` — шаг к цели со скоростью `actor.speed *
-  speedMultiplier(actor)` (статусы учитываются); заголовок — `navigationPoint` (обход стен по
-  углам, см. §5.4): при чистой линии — прямо на цель (`step = min(d − reach + 1e-6, eff*dt/1000)`),
-  иначе — шаг к угловой точке (`step = min(dist до точки, eff*dt/1000)`); facing/vel — по заголовку;
+- **minion**: восприятие общее (`perception.ts`): видит игрока сам (LOS по стенам) →
+  `recordSighting` для всех + цель = живой игрок; не видит → цель = последняя общая позиция
+  (`memoryMs` из `summonBehavior`, дефолт 6000 мс), протухла → стоит. Руление: прямая линия
+  при чистой видимости, иначе направление **flow field** (`flowfield.ts`: один инкрементный BFS
+  на всех, O(1) лукап; поле обслуживается один раз за `tickSummons`), A* `navigationPoint` —
+  фолбэк без готового поля. `reach = actor.radius + target.radius + (b.effectRange ??
+  actor.radius)`; шаг со скоростью `actor.speed * speedMultiplier(actor)`; facing/vel — по заголовку;
   `actor.pos = resolveMove(world, actor, pos + u*step)` (стены/границы/акторы блокируют как у игрока);
   если `d <= reach && now >=
   nextPulseAtMs && b.abilityId` → `damageEvent` (источник = актор-миньон) через пайплайн;
@@ -1172,7 +1179,7 @@ aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт по�
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (199)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (205)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1314,9 +1321,9 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (199), `npm run build`, `npm run test:browser`.
+13. Прогнать `tsc --noEmit`, `npm test` (205), `npm run build`, `npm run test:browser`.
 
-Критерии готовности: tsc чисто; 199/199; smoke ok; клиент: авто-атака убивает манекены; вход во
+Критерии готовности: tsc чисто; 205/205; smoke ok; клиент: авто-атака убивает манекены; вход во
 двор будит босса и показывает MMO-телеграфы; уход из двора — leash-сброс; фазы на 60%/30% hp;
 призывы (adjutants/acid/frost_totem) спавнятся; хук тянет и не тянет сквозь колонну; цепочки
 hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage даёт зелёный круг рядом с игроком и
@@ -1328,4 +1335,4 @@ hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage да�
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (199 тестов).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (205 тестов).
