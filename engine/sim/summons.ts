@@ -20,6 +20,7 @@ import { createActor, isAlive } from './actor.js';
 import type { DefinitionSet, SummonSpec, SummonBehavior, ActorDef } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import { damageEvent, statusApplyEvent } from '../core/events.js';
+import { applyKnockback } from './pulls.js';
 import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
 import { navigationPoint, resolveMove } from './collision.js';
@@ -29,6 +30,8 @@ export type SummonKind = 'minion' | 'deployable' | 'hazard';
 /** Runtime bookkeeping for a summoned actor (stored in world.summons). */
 export interface SummonInstance {
   id: string;
+  /** Actor definition id ('spike_trap', 'lava_pool', ...) — view coloring. */
+  defId: string;
   kind: SummonKind;
   ownerId: string;
   /** Spawn time (world.timeMs). Hazard arm time = spawn + armMs. */
@@ -84,6 +87,7 @@ export function spawnSummons(
   origin: { x: number; y: number },
   ownerId: string,
   specs: readonly SummonSpec[],
+  aimDeg = 0,
 ): string[] {
   const ids: string[] = [];
   for (const spec of specs) {
@@ -95,12 +99,24 @@ export function spawnSummons(
     const jitter = spec.jitter ?? 1.5;
     const baseAngle = world.rng.range(0, Math.PI * 2);
     for (let i = 0; i < spec.count; i++) {
-      const a =
-        spec.placement === 'random'
-          ? world.rng.range(0, Math.PI * 2)
-          : baseAngle + (i / spec.count) * Math.PI * 2 + world.rng.range(-0.35, 0.35);
-      const r = radius + world.rng.range(-jitter, jitter);
-      const pos = { x: origin.x + Math.cos(a) * r, y: origin.y + Math.sin(a) * r };
+      let pos: { x: number; y: number };
+      if (spec.offsets && spec.offsets.length > 0) {
+        // Explicit offsets (e.g. a lava ring): exact, relative to the origin.
+        const off = spec.offsets[i % spec.offsets.length];
+        pos = { x: origin.x + off.x, y: origin.y + off.y };
+      } else if (spec.placement === 'forward') {
+        // Along the attack aim (aimed-lane hazards such as charge spikes).
+        const a = (aimDeg * Math.PI) / 180 + world.rng.range(-0.12, 0.12);
+        const r = radius + world.rng.range(-jitter, jitter);
+        pos = { x: origin.x + Math.cos(a) * r, y: origin.y + Math.sin(a) * r };
+      } else {
+        const a =
+          spec.placement === 'random'
+            ? world.rng.range(0, Math.PI * 2)
+            : baseAngle + (i / spec.count) * Math.PI * 2 + world.rng.range(-0.35, 0.35);
+        const r = radius + world.rng.range(-jitter, jitter);
+        pos = { x: origin.x + Math.cos(a) * r, y: origin.y + Math.sin(a) * r };
+      }
       // Route through the spawn events (the single combat-event path).
       const res =
         kind === 'minion'
@@ -120,6 +136,7 @@ export function spawnSummons(
         const now = world.timeMs;
         const inst: SummonInstance = {
           id: actor.id,
+          defId: spec.defId,
           kind,
           ownerId,
           spawnedAtMs: now,
@@ -258,6 +275,14 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
             world,
             statusApplyEvent({ sourceId: actor.id, targetId: target.id, statusId: b.statusId, abilityId: b.abilityId }),
           );
+        }
+        if (b.knockback) {
+          applyKnockback(world, {
+            sourceId: actor.id,
+            targetId: target.id,
+            distance: b.knockback.distance,
+            durationMs: b.knockback.durationMs,
+          });
         }
       }
       inst.pulses += 1;

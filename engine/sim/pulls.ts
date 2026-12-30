@@ -35,7 +35,102 @@ declare module './world.js' {
   interface World {
     /** Active pulls (hooks/drags). Optional: absent = none. */
     pulls?: PullState[];
+    /** Active knockbacks (launches). Optional: absent = none. */
+    knockbacks?: KnockbackState[];
   }
+}
+
+/** Live knockback bookkeeping: a fixed-direction launch for a short duration. */
+export interface KnockbackState {
+  targetId: string;
+  sourceId: string;
+  startedAtMs: number;
+  endsAtMs: number;
+  /** Launch speed (world units/s, derived at apply time). */
+  speed: number;
+  dirX: number;
+  dirY: number;
+}
+
+export interface ApplyKnockbackOptions {
+  sourceId: string;
+  targetId: string;
+  /** Launch distance (world units). */
+  distance: number;
+  /** Launch duration in ms. */
+  durationMs: number;
+}
+
+/**
+ * Launch `targetId` directly away from `sourceId` (spike traps, explosions).
+ * Direction is target − source normalized (deterministic +x when coincident).
+ * A second launch on the same target REPLACES the previous one. Returns the
+ * created state, or null when nothing can be launched.
+ */
+export function applyKnockback(world: World, opts: ApplyKnockbackOptions): KnockbackState | null {
+  if (!(opts.distance > 0) || !(opts.durationMs > 0)) return null;
+  const target = world.actors.get(opts.targetId);
+  const source = world.actors.get(opts.sourceId);
+  if (!target || !source || !isAlive(target) || !isAlive(source)) return null;
+  const dx = target.pos.x - source.pos.x;
+  const dy = target.pos.y - source.pos.y;
+  const d = Math.hypot(dx, dy);
+  const ux = d > 1e-9 ? dx / d : 1;
+  const uy = d > 1e-9 ? dy / d : 0;
+  const state: KnockbackState = {
+    targetId: opts.targetId,
+    sourceId: opts.sourceId,
+    startedAtMs: world.timeMs,
+    endsAtMs: world.timeMs + opts.durationMs,
+    speed: (opts.distance / opts.durationMs) * 1000,
+    dirX: ux,
+    dirY: uy,
+  };
+  const list = (world.knockbacks ?? []).filter((k) => k.targetId !== opts.targetId);
+  list.push(state);
+  world.knockbacks = list;
+  return state;
+}
+
+/** True when the actor is currently being launched. */
+export function isKnockedBack(world: World, actorId: string): boolean {
+  const list = world.knockbacks;
+  if (!list || list.length === 0) return false;
+  for (const k of list) if (k.targetId === actorId) return true;
+  return false;
+}
+
+/** Remove knockbacks (all, or only those owned by `sourceId`). */
+export function clearKnockbacks(world: World, sourceId?: string): void {
+  const list = world.knockbacks;
+  if (!list || list.length === 0) return;
+  world.knockbacks = sourceId === undefined ? [] : list.filter((k) => k.sourceId !== sourceId);
+}
+
+/**
+ * Advance all knockbacks by `dtMs` (call once per simulation step, after movement,
+ * like pulls). Movement is resolved with `resolveMove` — a launch stops at walls.
+ */
+export function tickKnockbacks(world: World, dtMs: number): void {
+  const list = world.knockbacks;
+  if (!list || list.length === 0) return;
+  const keep: KnockbackState[] = [];
+  for (const k of list) {
+    const target = world.actors.get(k.targetId);
+    const source = world.actors.get(k.sourceId);
+    if (!target || !source || !isAlive(target) || !isAlive(source) || world.timeMs >= k.endsAtMs) {
+      continue;
+    }
+    const step = (k.speed * dtMs) / 1000;
+    const before = { x: target.pos.x, y: target.pos.y };
+    const next = resolveMove(world, target, { x: before.x + k.dirX * step, y: before.y + k.dirY * step });
+    target.pos = next;
+    target.vel.x = k.dirX * k.speed;
+    target.vel.y = k.dirY * k.speed;
+    if (dist(before, next) < 1e-4) continue; // blocked by geometry: launch ends
+    keep.push(k);
+  }
+  world.knockbacks = keep;
 }
 
 export interface ApplyPullOptions {

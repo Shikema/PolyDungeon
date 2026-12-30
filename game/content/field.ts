@@ -8,7 +8,7 @@
 // their hints appear); walking out (while the boss lives) RESETS the fight and puts the
 // boss back to sleep. No boss text is shown anywhere outside an active fight.
 
-import type { AbilityDef, ActorDef, BossPatternDef, StatusDef, ZoneShape } from '../../engine/core/definitions.js';
+import type { AbilityDef, ActorDef, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
 import type { Obstacle } from '../../engine/sim/world.js';
 
 // ---------------------------------------------------------------------------
@@ -107,7 +107,74 @@ export const FIELD_TOTEM: ActorDef = {
 };
 
 /** All summon actor defs registered into the field definition set. */
-export const FIELD_SUMMONS: ActorDef[] = [FIELD_ADJUTANT, FIELD_ACID_HAZARD, FIELD_TOTEM];
+/** Hazard: spike trap laid on the charge lane (Q6) — arms, pulses, launches hitters. */
+export const FIELD_SPIKE_TRAP: ActorDef = {
+  id: 'spike_trap',
+  kind: 'hazard',
+  team: 'enemy',
+  maxHp: 1,
+  radius: 0.5,
+  speed: 0,
+  immuneTo: ['physical', 'magical', 'holy', 'cursed', 'pure'],
+  summonBehavior: { armMs: 1000, pulseMs: 600, lifespanMs: 900, abilityId: 'spike_hit', effectRange: 1.6, knockback: { distance: 2.6, durationMs: 240 } },
+};
+
+/** Hazard: lava pool of the shrunken phase-3 arena (Q5) — pulses until the fight resets. */
+export const FIELD_LAVA_POOL: ActorDef = {
+  id: 'lava_pool',
+  kind: 'hazard',
+  team: 'enemy',
+  maxHp: 1,
+  radius: 0.5,
+  speed: 0,
+  immuneTo: ['physical', 'magical', 'holy', 'cursed', 'pure'],
+  summonBehavior: { pulseMs: 800, abilityId: 'lava_hit', effectRange: 2.2 },
+};
+
+export const FIELD_SUMMONS: ActorDef[] = [FIELD_ADJUTANT, FIELD_ACID_HAZARD, FIELD_TOTEM, FIELD_SPIKE_TRAP, FIELD_LAVA_POOL];
+
+/** Stagger (Q8): hits landed during the punish window needed to stun the boss. */
+export const FIELD_STAGGER_HITS = 3;
+/** Perfect dodge (Q8): leaving the danger zone this long before detonation earns the buff. */
+export const FIELD_PERFECT_DODGE_WINDOW_MS = 150;
+
+/**
+ * Shrunken phase-3 arena (Q5): lava pools ring the court OUTSIDE this safe
+ * rectangle (centered on the court), so the outer floor burns while the middle
+ * stays walkable. Offsets are relative to the boss-court center.
+ */
+export const FIELD_SHRUNK_ARENA = {
+  // Inside the boss trigger (±15.0 × ±11.4 around the court center): standing
+  // in the fire keeps the fight armed, standing in the middle is safe.
+  safeHalfW: 11.5,
+  safeHalfH: 6.5,
+};
+
+function lavaRingOffsets(): { x: number; y: number }[] {
+  const ox = FIELD_SHRUNK_ARENA.safeHalfW + 1.6;
+  const oy = FIELD_SHRUNK_ARENA.safeHalfH + 1.6;
+  const pts: { x: number; y: number }[] = [];
+  const stepX = (2 * ox) / 8;
+  for (let i = 0; i <= 8; i++) {
+    const x = -ox + i * stepX;
+    pts.push({ x, y: -oy }, { x, y: oy });
+  }
+  const stepY = (2 * oy) / 4;
+  for (let i = 1; i < 4; i++) {
+    const y = -oy + i * stepY;
+    pts.push({ x: -ox, y }, { x: ox, y });
+  }
+  return pts;
+}
+
+export const FIELD_LAVA_RING_OFFSETS = lavaRingOffsets();
+
+/** Summon spec for one shrunken-arena lava ring (spawned around the boss). */
+export const FIELD_LAVA_SPEC: SummonSpec = {
+  defId: 'lava_pool',
+  count: FIELD_LAVA_RING_OFFSETS.length,
+  offsets: FIELD_LAVA_RING_OFFSETS,
+};
 
 export const FIELD_DUMMY_POSITIONS = [
   { x: -9, y: -30 },
@@ -197,6 +264,10 @@ export const FIELD_STATUSES: StatusDef[] = [
   { id: 'chilled', kind: 'slow', durationMs: 2500, modifiers: { speedMult: 0.85 }, perStack: true, stunAtStacks: 5, freezeStatusId: 'frozen' },
   { id: 'frozen', kind: 'stun', durationMs: 1200, modifiers: { speedMult: 0 } },
   { id: 'burning', kind: 'burn', durationMs: 3000, tick: { everyMs: 1000, amount: 2, damageType: 'magical' } },
+  // Stagger (Q8): 3 hits in the punish window stun the boss for 1 s; it takes +50% damage.
+  { id: 'staggered', kind: 'stun', durationMs: 1000, modifiers: { speedMult: 0, damageTakenMult: 1.5 } },
+  // Perfect dodge (Q8): +30% speed and an instant attack-cooldown refund.
+  { id: 'adrenaline', kind: 'buff', durationMs: 2000, modifiers: { speedMult: 1.3 } },
 ];
 
 export const FIELD_ABILITIES: AbilityDef[] = [
@@ -207,13 +278,16 @@ export const FIELD_ABILITIES: AbilityDef[] = [
   { id: 'cleave_hit', damageType: 'physical', baseAmount: 15 },
   { id: 'charge_hit', damageType: 'physical', baseAmount: 18 },
   { id: 'ring_hit', damageType: 'physical', baseAmount: 14 },
-  { id: 'bolt_hit', damageType: 'magical', baseAmount: 10 },
+  { id: 'bolt_hit', damageType: 'magical', baseAmount: 10, element: 'lightning' },
   { id: 'cross_hit', damageType: 'physical', baseAmount: 14 },
   // Hook: light hit on the catch line; the point of the cast is the drag.
   { id: 'hook_hit', damageType: 'physical', baseAmount: 6 },
   // Summons (step 6.2)
   { id: 'adjutant_hit', damageType: 'physical', baseAmount: 6 },
-  { id: 'acid_hit', damageType: 'magical', baseAmount: 5 },
+  { id: 'acid_hit', damageType: 'magical', baseAmount: 5, element: 'fire' },
+  // Charge-lane spikes (Q6) + shrunken-arena lava (Q5)
+  { id: 'spike_hit', damageType: 'physical', baseAmount: 8 },
+  { id: 'lava_hit', damageType: 'magical', baseAmount: 5, element: 'fire' },
   // Persistent spinning zones: damage ticks while you stand inside.
   { id: 'spin_tick', damageType: 'physical', baseAmount: 6 },
   // Referenced by the execution nova for attribution only; execute path ignores its amount.
@@ -288,11 +362,23 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     telegraphMs: 1400,
     activeMs: 150,
     recoveryMs: 1600,
-    // Capsule corridor aimed at the player: 12 long, 2.6 wide.
+    // Capsule corridor aimed at the player: 16 long, 2.6 wide. The lane is
+    // prepared during the telegraph (Q6): spike traps arm ON the corridor
+    // ('forward' placement along the aim) and temporary funnel walls rise
+    // along both sides — sidestep early (before the walls close the sides),
+    // dash through the lane gaps, or eat spikes + launch + charge hit.
     dangerArea: { shape: 'line', length: 16, width: 2.6 },
     aimAtPlayer: true,
+    summon: [
+      { defId: 'spike_trap', count: 1, radius: 5.5, jitter: 0.3, placement: 'forward' },
+      { defId: 'spike_trap', count: 1, radius: 9, jitter: 0.3, placement: 'forward' },
+    ],
+    tempWalls: [
+      { along: 7, side: 2.1, length: 5, thickness: 0.6, ttlMs: 1900 },
+      { along: 7, side: -2.1, length: 5, thickness: 0.6, ttlMs: 1900 },
+    ],
     abilityId: 'charge_hit',
-    hint: 'CHARGE — sidestep the corridor!',
+    hint: 'CHARGE — sidestep the corridor, mind the spikes!',
   },
   {
     id: 'quake',

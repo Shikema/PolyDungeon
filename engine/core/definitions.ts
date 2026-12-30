@@ -177,6 +177,13 @@ export function validateAbilityDef(def: unknown): string[] {
  * Summon lifecycle data (attached to the ACTOR def of a minion/hazard/deployable):
  * how it behaves once spawned. Timings are design data; behavior lives in the engine.
  */
+export interface KnockbackSpec {
+  /** Distance the target is launched (world units). */
+  distance: number;
+  /** Launch duration in ms (speed = distance / duration). */
+  durationMs: number;
+}
+
 export interface SummonBehavior {
   /** Hazard: ms between the arm event and the first damaging pulse. */
   armMs?: number;
@@ -192,6 +199,8 @@ export interface SummonBehavior {
   effectRange?: number;
   /** Minion: ms between melee attacks. Defaults to pulseMs or 800. */
   attackEveryMs?: number;
+  /** Hazard: launching (knockback) applied to targets a pulse hits. */
+  knockback?: KnockbackSpec;
 }
 
 /**
@@ -206,8 +215,17 @@ export interface SummonSpec {
   radius?: number;
   /** Random jitter added to the ring radius (default 1.5). */
   jitter?: number;
-  /** 'ring' = evenly spaced angles + jitter (default); 'random' = random angles. */
-  placement?: 'ring' | 'random';
+  /**
+   * 'ring' = evenly spaced angles + jitter (default); 'random' = random angles;
+   * 'forward' = along the attack aim direction at `radius` (aimed-lane hazards,
+   * e.g. spikes on a charge corridor — requires the boss aim).
+   */
+  placement?: 'ring' | 'random' | 'forward';
+  /**
+   * Explicit spawn offsets relative to the origin (one per actor, cycled).
+   * Takes precedence over placement/radius when present (e.g. a lava ring).
+   */
+  offsets?: { x: number; y: number }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +296,14 @@ export function validateActorDef(def: unknown): string[] {
       }
       if (sb.statusId !== undefined && (typeof sb.statusId !== 'string' || sb.statusId.length === 0)) {
         errs.push('summonBehavior.statusId must be a non-empty string when present');
+      }
+      if (sb.knockback !== undefined) {
+        const kb = sb.knockback as Record<string, unknown>;
+        if (typeof kb !== 'object' || kb === null) errs.push('summonBehavior.knockback must be an object when present');
+        else {
+          if (typeof kb.distance !== 'number' || !(kb.distance > 0)) errs.push('summonBehavior.knockback.distance must be > 0');
+          if (typeof kb.durationMs !== 'number' || !(kb.durationMs > 0)) errs.push('summonBehavior.knockback.durationMs must be > 0');
+        }
       }
     }
   }
@@ -406,6 +432,19 @@ export interface SafeSpawnRule {
 }
 
 /**
+ * Temporary wall segment spawned at beat entry (local frame: +x along the aim,
+ * +y lateral): a straight segment from (along−length/2, side) to
+ * (along+length/2, side) relative to the attack origin, removed after ttlMs.
+ */
+export interface TempWallSpec {
+  along: number;
+  side: number;
+  length: number;
+  thickness: number;
+  ttlMs: number;
+}
+
+/**
  * One beat of a multi-stage pattern: telegraph (windup) → active (detonation).
  * Geometry is relative to the attack origin (the boss position at the pattern start).
  */
@@ -446,6 +485,8 @@ export interface BossPatternStage {
   randomActiveMs?: { min: number; max: number };
   /** Forced displacement on the active window (hook/drag). See PullSpec. */
   pull?: PullSpec;
+  /** Temporary walls raised at beat entry (e.g. funnel walls before a charge). */
+  tempWalls?: TempWallSpec[];
   /**
    * Aim tracking (requires aimAtPlayer on the pattern): while the beat telegraphs,
    * the aim rotation follows the first living player-team actor until this many ms
@@ -492,6 +533,8 @@ export interface BossPatternDef {
   randomActiveMs?: { min: number; max: number };
   /** Forced displacement on the active window (single-shot patterns): see PullSpec. */
   pull?: PullSpec;
+  /** Temporary walls at beat entry (single-shot patterns). */
+  tempWalls?: TempWallSpec[];
   /** Aim tracking lock (single-shot patterns): see BossPatternStage.aimTrackLockMs. */
   aimTrackLockMs?: number;
   /**
@@ -634,8 +677,17 @@ export function validateBossPatternDef(def: unknown): string[] {
               errs.push(`${path}.summon[${i}].${k} must be >= 0 when present`);
             }
           }
-          if (s2.placement !== undefined && s2.placement !== 'ring' && s2.placement !== 'random') {
-            errs.push(`${path}.summon[${i}].placement must be 'ring' | 'random' when present`);
+          if (s2.placement !== undefined && s2.placement !== 'ring' && s2.placement !== 'random' && s2.placement !== 'forward') {
+            errs.push(`${path}.summon[${i}].placement must be 'ring' | 'random' | 'forward' when present`);
+          }
+          if (s2.offsets !== undefined) {
+            if (!Array.isArray(s2.offsets) || s2.offsets.length === 0) errs.push(`${path}.summon[${i}].offsets must be a non-empty array when present`);
+            else s2.offsets.forEach((off, j) => {
+              const oo = off as Record<string, unknown>;
+              if (typeof oo !== 'object' || oo === null || typeof oo.x !== 'number' || !Number.isFinite(oo.x) || typeof oo.y !== 'number' || !Number.isFinite(oo.y)) {
+                errs.push(`${path}.summon[${i}].offsets[${j}] must be {x,y} finite numbers`);
+              }
+            });
           }
         });
       }
@@ -650,6 +702,25 @@ export function validateBossPatternDef(def: unknown): string[] {
         if (typeof ra.min === 'number' && typeof ra.max === 'number' && !(ra.max >= ra.min)) {
           errs.push(`${path}.randomActiveMs.max must be >= min`);
         }
+      }
+    }
+    if (obj.tempWalls !== undefined) {
+      if (!Array.isArray(obj.tempWalls)) {
+        errs.push(`${path}.tempWalls must be an array when present`);
+      } else {
+        obj.tempWalls.forEach((tw, i) => {
+          const w = tw as Record<string, unknown>;
+          if (typeof w !== 'object' || w === null) {
+            errs.push(`${path}.tempWalls[${i}] must be an object`);
+            return;
+          }
+          for (const k of ['along', 'side'] as const) {
+            if (typeof w[k] !== 'number' || !Number.isFinite(w[k] as number)) errs.push(`${path}.tempWalls[${i}].${k} must be a finite number`);
+          }
+          for (const k of ['length', 'thickness', 'ttlMs'] as const) {
+            if (typeof w[k] !== 'number' || !((w[k] as number) > 0)) errs.push(`${path}.tempWalls[${i}].${k} must be > 0`);
+          }
+        });
       }
     }
     if (obj.aimTrackLockMs !== undefined) {
