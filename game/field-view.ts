@@ -3,7 +3,7 @@
 // depends on the concrete map. All fuzzy geometry (aim rotation, telegraph growth)
 // is resolved here into world-space zones.
 
-import { bossStage, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
+import { bossStage, isPhaseTransition, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -110,7 +110,9 @@ export function fieldView(s: FieldSession): ViewState {
 
   const stage = bossStage(s.ctl);
   let bossColor = 0xa855f7;
+  const phaseShift = isPhaseTransition(s.ctl);
   if (!s.fight.armed) bossColor = 0x6d5a8f; // dormant: dimmed purple
+  else if (phaseShift) bossColor = 0x38bdf8; // cyan: phase shift
   else if (s.boss.invulnerable === true) bossColor = 0xfbbf24; // golden: casting, untouchable
   else if (stage === 'recovery') bossColor = 0x22c55e;
   else if (stage === 'active') bossColor = 0xef4444;
@@ -206,7 +208,9 @@ export function fieldView(s: FieldSession): ViewState {
   // The cue text belongs to the CURRENT telegraph only (content `hint`), or to the
   // punish window. Dormant boss → no text at all.
   let msg = '';
-  if (atk) {
+  if (phaseShift) {
+    msg = 'PHASE SHIFT — boss invulnerable!';
+  } else if (atk) {
     if (atk.stage === 'telegraph') {
       const pattern = s.defs.bossPatterns.get(atk.patternId);
       const beats = patternBeats(pattern);
@@ -234,7 +238,7 @@ export function fieldView(s: FieldSession): ViewState {
   const fightLine = !s.boss.alive
     ? 'defeated'
     : s.fight.armed
-      ? `engaged (${s.ctl.current})${s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}`
+      ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}`
       : 'dormant';
   // While the fight is armed, the whole court (with a small margin) must be visible:
   // the safe circle of the enrage can be far from the player, so the camera fits the

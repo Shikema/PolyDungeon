@@ -1,15 +1,11 @@
-# PolyDungeon — технический handoff: движок и вся игровая логика
+# PolyDungeon — техническая спецификация движка и игровой логики
 
-**Версия документа:** 9 (состояние рабочей области на 2026-12-30, Europe/Kiev).
-**Назначение:** самодостаточное техническое описание ВСЕГО, что уже построено, — чтобы
-новая ИИ-сессия (или человек) с чистого листа смогла переписать движок и всю логику
-1-в-1: контракты, алгоритмы, формулы, числа контента, порядок шагов симуляции,
-сборку, тесты, ограничения и отвергнутые решения.
+**Назначение:** описание контрактов, алгоритмов, формул, чисел контента, порядка шагов
+симуляции, сборки и тестов по состоянию кода на 2026-12-30.
 
 **Как читать:** код в `engine/`, `game/`, `tests/` — источник истины; этот документ —
-его карта и спецификация. Если код и документ разойдутся — верь коду и поправь документ.
-Связанные документы (НЕ дублируются здесь): `PolyDungeon_PLAN.md` (история шагов 1–8,
-очередь идей Q1–Q11), `uploads/PolyDungeon_REWRITE_BRIEF.md` (исходный бриф §1/§5/§6).
+его карта и спецификация. При расхождении верен код. Связанный документ:
+`PolyDungeon_PLAN.md` (этапы разработки и очередь идей Q1–Q11).
 
 ---
 
@@ -18,7 +14,7 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **168/168** юнит-тестов;
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **173/173** юнит-теста;
   браузерный smoke (`tests/browser/smoke.mjs`) — проходит; сборка — один
   самодостаточный HTML `release/polydungeon.html` (**~631 KB**, 646 435 байт).
 - Копии релиза: `release/polydungeon.html`, `polydungeon.html`, `dist/polydungeon.html`
@@ -44,19 +40,14 @@
   - `build`: `npm run build:bundle && node scripts/build-single.mjs`
   - `serve`: `node scripts/serve.mjs` (порт 4173, слушает 0.0.0.0)
   - `test:browser`: `node tests/browser/smoke.mjs` (нужен `npx playwright install chromium`)
-- Рабочие команды проверки (проверено):
+- Команды проверки:
   ```
-  cd /home/user && npx tsc --noEmit
-  timeout 280 npm test
+  npm run typecheck
+  npm test
   npm run build
-  cp release/polydungeon.html polydungeon.html && cp release/polydungeon.html dist/polydungeon.html
-  node scripts/serve.mjs        # http://0.0.0.0:4173 → release/polydungeon.html
-  npm run test:browser
+  npm run serve         # http://0.0.0.0:4173 → release/polydungeon.html
+  npm run test:browser  # Playwright smoke (нужен npx playwright install chromium)
   ```
-- Пробные скрипты (проверки поведения через Playwright) лежат в `.scratch/*.mjs`
-  (`node --import tsx .scratch/arena_ai.mjs` и т.п.), картинки-пруфы там же
-  (`hook_telegraph.png`, `final_hook_pull.png`, `minions_big.png`, ...).
-  Inline TS через `tsx -e` не работает — писать `/tmp/*.mjs` или `.scratch/*.mjs`.
 
 ---
 
@@ -106,7 +97,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   8 файлов, 168 тестов (см. §10)
+  unit/*.test.ts   8 файлов, 173 теста (см. §10)
   browser/smoke.mjs 198     — Playwright smoke
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -120,8 +111,8 @@ release/polydungeon.html    — собранный однофайловый би
 
 ## 3. Инварианты архитектуры (жёсткие правила проекта)
 
-1. **Mode A**: движок (2D-симуляция, мировые координаты) + рендер (3D-кубы; 2D-фолбэк).
-   Никакой legacy-код не подключается. Название проекта — только **PolyDungeon**.
+1. **Разделение симуляции и рендера**: движок — 2D-симуляция в мировых координатах;
+   рендер — 3D-кубы (three.js) с 2D-фолбэком (Canvas2D).
 2. **Чистое ядро**: в `engine/` нет DOM/canvas/three; всё детерминировано сидом
    (`world.rng`, mulberry32) — одинаковый ввод ⇒ побайтно одинаковое состояние.
 3. **Один боевой путь**: прямой урон, DoT-тики, контратаки, execute, статусы, спавны,
@@ -495,16 +486,20 @@ spawnedSafe: ZoneShape[]|null, activeMsRolled: number|null, aimDeg, stageIndex}`
 damageTickMs?, spinDuring?, safeSpawn?, summon?, invulnerableWhileCasting?, randomActiveMs?, pull?}`;
 `PhaseTrigger {hpBelow: number, to: PhaseId}`;
 `BossController {bossId, initialPhase, current, attack: BossAttackState|null, pendingPhase,
+phaseTransitionMs, transition: {from, to, remainingMs, totalMs}|null,
 patternCursor (legacy, не влияет на порядок), forceNextPattern: string|null (тест/дебаг: следующий
 паттерн именно этот), lastPatternId, aiMemory, aiProfile ('full' default), lastDecision?:
 {patternId, score, ranked: {id,score}[], intent?, viaChain?}|null, recoveryScaleByPhase,
 phaseTriggers, defs}`.
+`isPhaseTransition(ctl)` — признак активного окна смены фазы.
 
 `patternBeats(pattern): PatternBeat[]` — stages → map в биты; иначе один бит из top-level полей;
 невалидный single-shot (нет dangerArea/telegraphMs/activeMs) → `[]`.
 
-`createBossController(world, {bossId, defs, phaseTriggers?, recoveryScaleByPhase?, aiProfile?})`:
-босс обязан быть `kind==='boss'` и иметь `phase` (иначе throw); `initialPhase = current = boss.phase`.
+`createBossController(world, {bossId, defs, phaseTriggers?, recoveryScaleByPhase?, aiProfile?,
+phaseTransitionMs?})`: босс обязан быть `kind==='boss'` и иметь `phase` (иначе throw);
+`initialPhase = current = boss.phase`. `phaseTransitionMs` (по умолчанию 0) задаёт длительность
+окна смены фазы.
 
 **Геометрия.**
 - `pointInZone(p, origin, zone)`: `rot = rotationDeg ?? 0`; центр зоны в мире = `origin + R(rot)*offset`;
@@ -561,12 +556,16 @@ phaseTriggers, defs}`.
 1. **Сэмплеры**: `samplePlanFrozen(world, aiMemory)`; если `!frozenSinceLastCast` — по ПЕРВОМУ
    живому player-актору: `speedMultiplier(a) === 0` → `frozenSinceLastCast = true` (break после
    первого живого игрока — читается только первый).
+1b. **Окно смены фазы** (`transition !== null`): таймер уменьшается на `dtMs`, босс остаётся
+   `invulnerable`, новых атак нет; по истечении окна флаг снимается и тик продолжается с
+   остатком `dtMs`.
 2. **Фазовые триггеры**: для каждого `trig` из `phaseTriggers`: `trig.to === current` → пропуск;
-   иначе если `boss.hp <= trig.hpBelow * boss.maxHp` → `requestPhaseTransition(world, ctl, trig.to)`.
+   иначе если `boss.hp <= trig.hpBelow * boss.maxHp` →
+   `requestPhaseTransition(world, ctl, trig.to, pipeline)`.
    (Список [0.6→phase_2, 0.3→phase_3] применяется по порядку; переход через фазу невозможен, если
    босс «перепрыгнул» сразу ниже 0.3 — phase_3-запрос отклоняется, пока current=phase_1; сработает
    на следующем тике после phase_2.)
-3. **Idle-ветка** (attack === null): если pendingPhase → `applyPhase`; `candidates =
+3. **Idle-ветка** (attack === null, transition === null): если pendingPhase → `applyPhase`; `candidates =
    patternsForPhase(current)`; пусто → return (босс стоит); `pattern = pickPattern(...)`;
    `patternCursor += 1`; `lastPatternId = pattern.id`;
    `if (lastDecision?.viaChain === true) dropPendingFollowUp(aiMemory)` — потреблённый план снимается
@@ -716,7 +715,7 @@ origin, pos, 0)`, `playerDisabled = speedMultiplier(actor) === 0`; нет игр
 - `AiDecision {pattern, score, ranked: [{id,score}...], intent?, viaChain?}`.
 `candidatesForPhase(defs, phase)` — фильтр по `p.phases.includes(phase)`.
 
-**Замеренное поведение (r7–r8):** игрок близко → доминируют cleave/slam; далеко → charge/bolt/
+**Замеренное поведение:** игрок близко → доминируют cleave/slam; далеко → charge/bolt/
 hook; адды живы → adjutants не перекастовывается; nova ~раз в 22 с (кд); хук→cleave срабатывает на
 каждом успешном подтягивании; уворачивающийся игрок не ловится; цепочка frost_totem→nova редкая
 (нужна заморозка + готовая нова; ~1 раз в 2–3 минуты при стоянии в мили) — это НЕ баг. Один бой
@@ -830,7 +829,7 @@ WALL=0.6, полстены 0.3):
 ### 7.5 Босс, призывы, статусы, абилки
 - `FIELD_BOSS = {id:'warden', kind:'boss', team:'enemy', maxHp:1600, radius:1.3, speed:0, phase:'phase_1'}`;
   `FIELD_BOSS_POS = {33.6, 0}`. (1600 hp выбрано, чтобы бой длился ~26 с и фазы 2–3 реально играли;
-  400 hp умирало за ~5 с до фазы 2 — баг r8.)
+  400 hp умирало за ~5 с до фазы 2, не доходя до призывов фазы 2.)
 - `FIELD_ADJUTANT = {id:'adjutant', kind:'minion', team:'enemy', maxHp:40, radius:0.55, speed:3.2,
   summonBehavior:{abilityId:'adjutant_hit', attackEveryMs:900, effectRange:0.35}}`
   (reach = 0.55 + r_player + 0.35).
@@ -923,6 +922,10 @@ FIELD_RECOVERY_SCALE  = { phase_3: 0.6 };   // recovery всех паттерн�
 phase_1: только aimed-касты и AoE (slam, cleave, charge, quake, bolt, hook, cross);
 phase_2: + спины и призывы (spin_bar_*, spin_cross_*, adjutants, acid_trail);
 phase_3: + enrage (frost_totem, nova) и ускорение смены паттернов.
+`FIELD_PHASE_TRANSITION_MS = 1200`: при каждом переходе босс на 1.2 с неуязвим, активные
+статусы снимаются через `statusRemove`, отложенные AI-цепочки сбрасываются, новые атаки не
+начинаются; `field-view` показывает голубой цвет босса, подсказку
+«PHASE SHIFT — boss invulnerable!» и строку `· phase shift` в HUD.
 
 ---
 
@@ -943,7 +946,8 @@ flags:{playerDead, bossDead, won}}`.
 4. `pipe = createCombatPipeline({definitions: defs})`; `ensureSummonRegistry(world)`;
    `sim = createSimulation(world, pipe)`;
    `ctl = createBossController(world, {bossId:'boss', defs, phaseTriggers: FIELD_PHASE_TRIGGERS,
-   recoveryScaleByPhase: FIELD_RECOVERY_SCALE})` (профиль по умолчанию 'full').
+   phaseTransitionMs: FIELD_PHASE_TRANSITION_MS, recoveryScaleByPhase: FIELD_RECOVERY_SCALE})`
+   (профиль по умолчанию 'full').
 5. `zoneTimers` — нули по числу зон; `fight {armed:false, justReset:false}`; флаги false.
 
 `tickZones(s, dtMs)`: только зоны `kind==='status'`; `inside = inRect(player.pos, z.rect)`;
@@ -1130,16 +1134,14 @@ aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт по�
   `release/polydungeon.html`; лог с размером в KB. Маркер не найден → throw.
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
-  (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из `/home/user`.
-- Копии релиза (ручные): `cp release/polydungeon.html polydungeon.html` и
-  `cp release/polydungeon.html dist/polydungeon.html` (в репозитории все три совпадают,
-  646 435 байт ≈ 631 KB).
+  (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
+- Выход сборки: `release/polydungeon.html` (646 435 байт ≈ 631 KB, один автономный файл).
 
 ---
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (168)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (173)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1179,7 +1181,7 @@ HUD содержит `Player HP`; далёкий телепорт (`Far corner`)
 
 ---
 
-## 11. Пользовательские требования и отвергнутые решения (соблюдать!)
+## 11. Реализованные требования и неиспользуемые альтернативы
 
 1. **Зоны атаки «наливаются» по мере каста** (MMO-стиль): с первого кадра виден полный контур;
    заливка растёт к моменту детонации. Не только контур.
@@ -1201,20 +1203,19 @@ HUD содержит `Player HP`; далёкий телепорт (`Far corner`)
 10. **Атака автоматическая, кнопки атаки нет**; тач-стик; «ничего не исчезает»; дебаг-меню
     функционально.
 11. Неактивные предложения — только как `INACTIVE_PROPOSAL` в конфиге.
-12. Очередь идей Q1–Q11 и «ситуативные» способности (ниже) — **НЕ реализовывать** без выбора
-    пользователя.
-13. Round 8 (AI): «не простые две-три логики, а серьёзные цепочки решений»; одна архитектура на
-    обычных врагов (упрощённый пул решений) и боссов/элиту (полный объём).
-14. Round 8 (хук): «хукнуть игрока и тянуть к себе» + «проверка, чтобы не хукать сквозь
-    препятствия» — сделано (`pull` + `segmentBlocked`).
+12. Очередь идей Q1–Q11 и «ситуативные» способности (раздел 13) не реализованы.
+13. AI: одна архитектура скоринга с двумя профилями — `basic` (обычные враги: вес,
+    дистанция, анти-спам) и `full` (боссы/элита: интенты и цепочки решений).
+14. Хук: притягивание игрока к боссу (`pull`) с проверкой линии видимости
+    (`segmentBlocked`) — препятствия блокируют захват.
 
 ---
 
 ## 12. История багфиксов и грабли (что уже ломалось и как чинили)
 
-- **400→1600 hp босса** (r8). С 400 hp босс умирал за ~5.3 с до фазы 2 → «босс ни разу не призвал
-  миньонов». Теперь 1600 hp (~26 с). В `field.test.ts` все hp-литералы переведены на
-  `s.boss.maxHp`-базу; если снова менять maxHp — `grep` по литералам.
+- **400→1600 hp босса.** При 400 hp бой длился ~5.3 с и заканчивался до фазы 2, поэтому
+  паттерны с призывами не воспроизводились; 1600 hp даёт ~26 с боя. В `field.test.ts`
+  hp-литералы привязаны к `s.boss.maxHp`; при изменении maxHp литералы.
 - **Колонны и LoS хука.** В `applyBeatPull` и в AI (`buildAiSituation`, `scorePattern`) —
   `segmentBlocked(world.obstacles, origin, target, 0)`; колонны `pillar_n/pillar_s` (x 26.4..28.8,
   y ±(5.8..8.2)). Тестовая «скрытая» позиция за колонной: `{x: c.x − 9.6, y: c.y − 11.2}` (луч
@@ -1235,7 +1236,7 @@ HUD содержит `Player HP`; далёкий телепорт (`Far corner`)
 - **Не добавлять постоянных актёров в fieldView** — `field.test.ts` ждёт
   `v.actors.length === FIELD_DUMMY_POSITIONS.length + 2` (когда саммонов нет).
 - **Smoke: первый cue** может быть «PUNISH WINDOW — attack!» — поллер обязан его пропускать;
-  допустимые phase_1 касты включают HOOK (регекс обновлён в r8).
+  допустимые phase_1 касты включают HOOK.
 - `hp.literals` и `field.test.ts` — все `maxHp`-базы.
 - `chill` имеет `stunAtStacks: 5` без `maxStacks`; заморозка за одно окно тотема не гарантирована;
   nova-цепочка намеренно редкая (~1 на 2–3 минуты в мили).
@@ -1244,26 +1245,24 @@ HUD содержит `Player HP`; далёкий телепорт (`Far corner`)
 
 ---
 
-## 13. Очередь идей (НЕ реализовывать без выбора пользователя)
+## 13. Очередь идей (не реализовано)
 
 **Q1–Q11** (полные тексты в `PolyDungeon_PLAN.md`, раздел «Очередь идей боёв»):
-Q1 фаза-переход как событие (1–1.5 с неуязвимости+«перезагрузка»); Q2 параллельные угрозы (макс 2);
+Q2 параллельные угрозы (макс 2);
 Q3 композитные паттерны (несколько зон/пересечение сейфов); Q4 статусные поля-правила (проклятие/
-кровотечение); Q5 живая арена (пол сужается на фазе 3); Q6 шипы/стены перед разгоном (идея
-пользователя); Q7 ArenaDef-модификаторы боёв; Q8 stagger/perfect dodge; Q9 линия видимости (бой в
-тени); Q10 элитники на том же контроллере; Q11 rogue-награда после боя. Предложенный порядок:
-Q1 → Q2 → Q7 → Q6 → Q8 → Q5 → остальное.
+кровотечение); Q5 живая арена (пол сужается на фазе 3); Q6 шипы/стены перед разгоном; Q7 ArenaDef-модификаторы боёв; Q8 stagger/perfect dodge; Q9 линия видимости (бой в
+тени); Q10 элитники на том же контроллере; Q11 rogue-награда после боя. Порядок реализации:
+Q2 → Q7 → Q6 → Q8 → Q5 → остальное.
 
-**Ситуативные способности (идеи r8, «влияют на ситуацию, а не только наносят урон»; хук уже
-сделан):** конус-толчок/knockback; гравитационная воронка; временные стены; блинк/обмен
+**Ситуативные способности (влияют на ситуацию, а не только наносят урон; хук уже реализован):** конус-толчок/knockback; гравитационная воронка; временные стены; блинк/обмен
 позициями; зеркальный двойник; замедление времени; сайленс/блок хила; отражение снарядов; кража
 баффов; якорные цепи (рут); лавовые дорожки; ветряной коридор; сжимающаяся арена.
 
 ---
 
-## 14. Пошаговый план восстановления с нуля (порядок + критерии приёмки)
+## 14. Порядок сборки проекта с нуля (критерии приёмки)
 
-Если чат/рабочая область потеряны — восстанавливать в этом порядке (это зеркало шагов 1–8):
+Порядок сборки компонентов (соответствует шагам 1–8):
 
 1. **Каркас**: `package.json` (скрипты §1), `tsconfig.json` (strict, NodeNext, noEmit,
    include engine/game/tests, lib ES2022+DOM, types node), установить deps.
@@ -1285,9 +1284,9 @@ Q1 → Q2 → Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (168), `npm run build`, `npm run test:browser`.
+13. Прогнать `tsc --noEmit`, `npm test` (173), `npm run build`, `npm run test:browser`.
 
-Критерии готовности: tsc чисто; 168/168; smoke ok; клиент: авто-атака убивает манекены; вход во
+Критерии готовности: tsc чисто; 173/173; smoke ok; клиент: авто-атака убивает манекены; вход во
 двор будит босса и показывает MMO-телеграфы; уход из двора — leash-сброс; фазы на 60%/30% hp;
 призывы (adjutants/acid/frost_totem) спавнятся; хук тянет и не тянет сквозь колонну; цепочки
 hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage даёт зелёный круг рядом с игроком и
@@ -1298,7 +1297,5 @@ hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage да�
 ## 15. Связанные документы
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
-- `uploads/PolyDungeon_REWRITE_BRIEF.md` — исходный бриф (непреложные решения §1, оси боя §5,
-  soulslike §6).
-- `.scratch/` — Playwright-пробы и PNG-пруфы.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (168 тестов).
+- `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (173 теста).

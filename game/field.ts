@@ -29,6 +29,7 @@ import {
   FIELD_PATTERNS,
   FIELD_SUMMONS,
   FIELD_PHASE_TRIGGERS,
+  FIELD_PHASE_TRANSITION_MS,
   FIELD_RECOVERY_SCALE,
   FIELD_ZONES,
   FIELD_PLAYER_ATTACK_RANGE,
@@ -91,6 +92,7 @@ export function createField(): FieldSession {
     bossId: 'boss',
     defs,
     phaseTriggers: FIELD_PHASE_TRIGGERS,
+    phaseTransitionMs: FIELD_PHASE_TRANSITION_MS,
     recoveryScaleByPhase: FIELD_RECOVERY_SCALE,
   });
 

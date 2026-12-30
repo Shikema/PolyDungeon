@@ -16,7 +16,7 @@ import { createField, stepField, type FieldSession } from '../../game/field.js';
 import { fieldView } from '../../game/field-view.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { damageEvent } from '../../engine/core/events.js';
-import { isInDanger, pointInZone, bossStage, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
+import { isInDanger, isPhaseTransition, pointInZone, bossStage, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
 import { spawnSummons, tickSummons } from '../../engine/sim/summons.js';
 import { dist } from '../../engine/core/math.js';
 import { createDefinitionSet, validateBossPatternDef } from '../../engine/core/definitions.js';
@@ -1571,4 +1571,42 @@ test('field: AI decisions — the boss picks a ranged answer for a far player an
   assert.ok(nearPicks.length >= 3, `several near picks (got ${nearPicks.length})`);
   assert.ok(nearPicks.some((p) => p === 'cleave' || p === 'slam'), `melee answers up close: ${nearPicks.join(',')}`);
   assert.ok(!nearPicks.slice(0, 2).includes('bolt'), `no bolt at point blank: ${nearPicks.join(',')}`);
+});
+
+test('field: phase shift shows a cyan boss + cue and blocks damage for 1.2 s', () => {
+  const s = createField();
+  s.player.pos = { x: BOSS_COURT.center.x - 2, y: BOSS_COURT.center.y };
+  stepField(s, idle);
+  s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: Math.ceil(s.boss.maxHp * 0.41) }),
+  );
+  // The hp trigger fires once the current attack ends (transitions never cut a swing).
+  for (let i = 0; i < 2000 && !isPhaseTransition(s.ctl); i++) stepField(s, idle);
+  assert.equal(s.ctl.current, 'phase_2');
+  assert.equal(isPhaseTransition(s.ctl), true);
+  assert.equal(s.boss.invulnerable, true);
+
+  const v = fieldView(s);
+  assert.equal(v.hud.msg, 'PHASE SHIFT — boss invulnerable!');
+  assert.equal(v.actors.find((a) => a.id === 'boss')?.color, 0x38bdf8);
+  assert.match(v.hud.lines.find((l) => l[0] === 'Boss')?.[1] ?? '', /phase shift/);
+  assert.equal(s.ctl.attack, null, 'no attack during the phase shift');
+
+  const hp = s.boss.hp;
+  s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 40 }),
+  );
+  assert.equal(s.boss.hp, hp, 'boss takes no damage during the shift');
+
+  // Let the 1.2 s phase-shift window elapse.
+  for (let i = 0; i < 200 && isPhaseTransition(s.ctl); i++) stepField(s, idle);
+  assert.equal(isPhaseTransition(s.ctl), false);
+  assert.equal(s.boss.invulnerable, false);
+  s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 40 }),
+  );
+  assert.equal(s.boss.hp, hp - 40, 'damage lands again once the shift ends');
 });

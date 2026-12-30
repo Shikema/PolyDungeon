@@ -16,6 +16,7 @@ import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
 import type { DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
+import { statusRemoveEvent } from '../core/events.js';
 import type { PhaseId } from '../core/types.js';
 import { nextPhase } from '../core/types.js';
 import type { Vec2 } from '../core/math.js';
@@ -139,8 +140,12 @@ export interface BossController {
   /** Explicit current phase (kept in sync with the boss actor's `phase`). */
   current: PhaseId;
   attack: BossAttackState | null;
-  /** Deferred transition (requested while an attack was in progress). */
+  /** Deferred transition (requested while an attack or phase shift was in progress). */
   pendingPhase: PhaseId | null;
+  /** Duration of the invulnerable phase-shift window (ms); 0 = disabled. */
+  phaseTransitionMs: number;
+  /** Active phase-shift event: boss invulnerable, statuses cleared, no attack. */
+  transition: { from: PhaseId; to: PhaseId; remainingMs: number; totalMs: number } | null;
   /** Legacy round-robin cursor (kept for compatibility; pattern ORDER is random now). */
   patternCursor: number;
   /** Test/debug hook: when set, the next pattern started is THIS id (bypassing the roll). */
@@ -176,6 +181,8 @@ export interface CreateBossControllerOptions {
   recoveryScaleByPhase?: Partial<Record<PhaseId, number>>;
   /** Brain profile (default 'full'). */
   aiProfile?: AiProfile;
+  /** Invulnerable phase-shift window on every transition (default 0 = disabled). */
+  phaseTransitionMs?: number;
 }
 
 export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
@@ -192,6 +199,8 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     current: boss.phase,
     attack: null,
     pendingPhase: null,
+    phaseTransitionMs: opts.phaseTransitionMs ?? 0,
+    transition: null,
     patternCursor: 0,
     forceNextPattern: null,
     lastPatternId: null,
@@ -426,6 +435,7 @@ export function resetBossFight(world: World, controller: BossController): void {
   controller.current = controller.initialPhase;
   controller.attack = null;
   controller.pendingPhase = null;
+  controller.transition = null;
   controller.patternCursor = 0;
   controller.lastPatternId = null;
   controller.aiMemory = createAiMemory();
@@ -466,7 +476,12 @@ export interface TransitionResult {
  *    nor duplicated;
  *  - when idle, the transition applies immediately.
  */
-export function requestPhaseTransition(world: World, controller: BossController, to: PhaseId): TransitionResult {
+export function requestPhaseTransition(
+  world: World,
+  controller: BossController,
+  to: PhaseId,
+  pipeline?: CombatPipeline,
+): TransitionResult {
   if (to === controller.current) {
     return { ok: false, reason: `already in '${to}' (duplicate transition rejected)` };
   }
@@ -474,20 +489,53 @@ export function requestPhaseTransition(world: World, controller: BossController,
   if (expected === null || to !== expected) {
     return { ok: false, reason: `cannot skip phases: only '${expected ?? 'none'}' is allowed from '${controller.current}'` };
   }
-  if (controller.attack !== null) {
-    // Defer: the current attack state must complete first.
+  if (controller.attack !== null || controller.transition !== null) {
+    // Defer: the current attack or phase-shift window must complete first.
     controller.pendingPhase = to;
-    return { ok: true, deferred: true, reason: `deferred until the current attack completes` };
+    return { ok: true, deferred: true, reason: `deferred until the current attack/transition completes` };
   }
-  applyPhase(world, controller, to);
+  applyPhase(world, controller, to, pipeline);
   return { ok: true, deferred: false };
 }
 
-function applyPhase(world: World, controller: BossController, to: PhaseId): void {
+function applyPhase(world: World, controller: BossController, to: PhaseId, pipeline?: CombatPipeline): void {
+  const from = controller.current;
   controller.current = to;
   controller.pendingPhase = null;
   const boss = world.actors.get(controller.bossId);
-  if (boss) boss.phase = to;
+  if (!boss) return;
+  boss.phase = to;
+  // Phase shift clears active statuses and pending AI chains: the boss enters the
+  // new phase with a clean state. When a pipeline is available, status removal goes
+  // through the same statusRemove event path as gameplay cleanse.
+  if (boss.components.statuses && boss.components.statuses.length > 0) {
+    const ids = [...new Set(boss.components.statuses.map((st) => st.statusId))];
+    if (pipeline) {
+      for (const statusId of ids) {
+        pipeline.resolveEvent(
+          world,
+          statusRemoveEvent({ sourceId: controller.bossId, targetId: boss.id, statusId }),
+        );
+      }
+    } else {
+      boss.components.statuses = [];
+    }
+  }
+  dropPendingFollowUp(controller.aiMemory);
+  if (controller.phaseTransitionMs > 0) {
+    controller.transition = {
+      from,
+      to,
+      remainingMs: controller.phaseTransitionMs,
+      totalMs: controller.phaseTransitionMs,
+    };
+    boss.invulnerable = true;
+  }
+}
+
+/** True while the boss is inside the invulnerable phase-shift window. */
+export function isPhaseTransition(controller: BossController): boolean {
+  return controller.transition !== null;
 }
 
 /** Is the boss currently inside its recovery/punish window? */
@@ -509,11 +557,15 @@ function patternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[]
 }
 
 /**
- * Caster invulnerability: while the current beat declares `invulnerableWhileCasting`
- * and the attack is in telegraph or active (NOT in recovery — the punish window stays
- * open), the boss actor is flagged invulnerable. All damage/execution paths respect it.
+ * Caster invulnerability: the boss is untouchable during an active phase-shift window,
+ * and while the current beat declares `invulnerableWhileCasting` in telegraph or active
+ * (NOT in recovery — the punish window stays open). All damage/execution paths respect it.
  */
 function syncCasterInvulnerability(boss: Actor, controller: BossController): void {
+  if (controller.transition !== null) {
+    boss.invulnerable = true;
+    return;
+  }
   const state = controller.attack;
   if (state === null || state.stage === 'recovery') {
     if (boss.invulnerable) boss.invulnerable = false;
@@ -592,19 +644,36 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     }
   }
 
+  // 0b. Active phase-shift window: the boss is invulnerable, has no attack state and
+  //     cannot start a new pattern until the window elapses.
+  if (controller.transition !== null) {
+    const used = Math.min(dtMs, controller.transition.remainingMs);
+    controller.transition.remainingMs -= used;
+    dtMs -= used;
+    if (controller.transition.remainingMs > 0) {
+      boss.invulnerable = true;
+      return;
+    }
+    controller.transition = null;
+    boss.invulnerable = false;
+    if (dtMs <= 0) return;
+  }
+
   // 1. Content-provided phase triggers (hp-based), expressed as explicit transition requests.
   for (const trig of controller.phaseTriggers) {
     if (trig.to === controller.current) continue;
     if (boss.hp <= trig.hpBelow * boss.maxHp) {
-      requestPhaseTransition(world, controller, trig.to);
+      requestPhaseTransition(world, controller, trig.to, pipeline);
     }
   }
 
   // 2. Idle: apply a deferred transition, otherwise start the next pattern.
   //    A started attack consumes the remainder of this tick (no time is lost).
+  //    A phase shift just started by step 1 blocks pattern selection until it ends.
+  if (controller.transition !== null) return;
   if (controller.attack === null) {
     if (controller.pendingPhase !== null) {
-      applyPhase(world, controller, controller.pendingPhase);
+      applyPhase(world, controller, controller.pendingPhase, pipeline);
     }
     const candidates = patternsForPhase(controller.defs, controller.current);
     if (candidates.length === 0) return; // phase has no patterns yet: stay idle

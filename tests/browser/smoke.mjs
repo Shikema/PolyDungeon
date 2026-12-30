@@ -1,5 +1,5 @@
 // tests/browser/smoke.mjs
-// Browser smoke test (brief §8: "browser smoke tests for actual rendering/input").
+// Browser smoke test of the built single-file HTML (rendering, HUD, input).
 // Starts the static server on an ephemeral port, loads the built release HTML in
 // headless Chromium (mobile viewport + touch), and verifies:
 //  - the page boots without console/page errors;

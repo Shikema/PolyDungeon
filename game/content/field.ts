@@ -495,6 +495,9 @@ export const FIELD_PHASE_TRIGGERS = [
   { hpBelow: 0.3, to: 'phase_3' as const },
 ];
 
+/** Invulnerable phase-shift window (ms) on every phase transition. */
+export const FIELD_PHASE_TRANSITION_MS = 1200;
+
 /** Per-phase tempo: the punish window (recovery) shrinks — phase 3 swaps patterns faster. */
 export const FIELD_RECOVERY_SCALE: Partial<Record<'phase_1' | 'phase_2' | 'phase_3', number>> = {
   phase_3: 0.6,

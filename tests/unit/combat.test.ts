@@ -486,7 +486,7 @@ test('status: explicit stack cap on the definition is honored; no implicit live 
   assert.equal(getActor(f.world, 'brute').components.statuses![0].stacks, 3);
 
   // 'shield' has no maxStacks in its def → unlimited at the engine level (cap strategy
-  // is a later, separately-approved decision; INACTIVE_PROPOSAL is NOT applied).
+  // is not active; INACTIVE_PROPOSAL is NOT applied).
   for (let i = 0; i < 8; i++) {
     const s = resolveEventFn(
       f.world,

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { createDefinitionSet, type DefinitionSet } from '../../engine/core/definitions.js';
 import { createCombatPipeline } from '../../engine/core/combat.js';
 import type { CombatPipeline } from '../../engine/core/combat-contracts.js';
-import { damageEvent } from '../../engine/core/events.js';
+import { damageEvent, statusApplyEvent } from '../../engine/core/events.js';
 import { createWorld, addActor, type World } from '../../engine/sim/world.js';
 import { createActor, type Actor } from '../../engine/sim/actor.js';
 import {
@@ -23,6 +23,8 @@ import {
   isPunishWindow,
   bossStage,
   isInDanger,
+  isPhaseTransition,
+  resetBossFight,
   pointInZone,
   type BossController,
 } from '../../engine/sim/boss.js';
@@ -53,9 +55,10 @@ interface Setup {
 }
 
 function makeSetup(
-  opts: { playerPos?: { x: number; y: number }; triggers?: { hpBelow: number; to: 'phase_3' }[]; firstPattern?: string } = {},
+  opts: { playerPos?: { x: number; y: number }; triggers?: { hpBelow: number; to: 'phase_3' }[]; firstPattern?: string; phaseTransitionMs?: number } = {},
 ): Setup {
   const defs = createDefinitionSet();
+  defs.statuses.register({ id: 'chilled', kind: 'slow', durationMs: 5000, modifiers: { speedMult: 0.5 } });
   defs.abilities.register({ id: 'slam_hit', damageType: 'physical', baseAmount: 12 });
   defs.bossPatterns.register({
     id: 'nova',
@@ -95,7 +98,7 @@ function makeSetup(
   addActor(world, boss);
   addActor(world, player);
   const pipe = createCombatPipeline({ definitions: defs });
-  const ctl = createBossController(world, { bossId: 'boss', defs, phaseTriggers: opts.triggers });
+  const ctl = createBossController(world, { bossId: 'boss', defs, phaseTriggers: opts.triggers, phaseTransitionMs: opts.phaseTransitionMs ?? 0 });
   // Pattern ORDER in the controller is random (seeded); tests that exercise a specific
   // pattern force the first pick through the debug hook.
   ctl.forceNextPattern = opts.firstPattern ?? 'nova';
@@ -315,4 +318,73 @@ test('§6.5d pattern rotation: clean stage sequence, no duplicate or skipped att
   ]);
   // After the cycle the machine is idle and starts the next pattern deterministically.
   assert.ok(active.length >= 6);
+});
+
+// ---------------------------------------------------------------------------
+// §6.6 — phase transition as an event (invulnerable shift window + reset)
+// ---------------------------------------------------------------------------
+
+test('§6.6a phase shift: boss is invulnerable, no pattern starts until the window ends', () => {
+  const s = makeSetup({ playerPos: { x: 400, y: 0 }, phaseTransitionMs: 1000 });
+  const res = requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
+  assert.equal(res.ok, true);
+  assert.equal(res.deferred, false);
+  assert.equal(isPhaseTransition(s.ctl), true);
+  assert.equal(s.ctl.transition!.from, 'phase_2');
+  assert.equal(s.ctl.transition!.to, 'phase_3');
+  assert.equal(s.ctl.transition!.totalMs, 1000);
+  assert.equal(s.boss.invulnerable, true);
+
+  // Damage and execution through the pipeline are blocked by invulnerability.
+  const hpBefore = s.boss.hp;
+  const hit = s.pipe.resolveEvent(
+    s.world,
+    damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 50 }),
+  );
+  assert.equal(hit.kind === 'damage', true);
+  assert.equal(hit.kind === 'damage' && hit.dealt, 0);
+  assert.equal(hit.kind === 'damage' && hit.blocked, 50);
+  assert.equal(s.boss.hp, hpBefore);
+
+  tickBossFor(s, 900);
+  assert.equal(isPhaseTransition(s.ctl), true);
+  assert.equal(s.ctl.attack, null, 'no attack starts during the shift');
+  assert.equal(s.boss.invulnerable, true);
+
+  tickBossFor(s, 150);
+  assert.equal(isPhaseTransition(s.ctl), false);
+  assert.equal(s.boss.invulnerable, false, 'invulnerability ends with the shift');
+  assert.equal(s.ctl.current, 'phase_3');
+});
+
+test('§6.6b phase shift clears active statuses through the statusRemove path', () => {
+  const s = makeSetup({ phaseTransitionMs: 500 });
+  s.pipe.resolveEvent(
+    s.world,
+    statusApplyEvent({ sourceId: 'player', targetId: 'boss', statusId: 'chilled' }),
+  );
+  assert.equal(s.boss.components.statuses?.length, 1);
+  requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
+  assert.equal(s.boss.components.statuses?.length ?? 0, 0);
+});
+
+test('§6.6c a transition requested during a shift is deferred until it ends', () => {
+  const s = makeSetup({ phaseTransitionMs: 600 });
+  assert.equal(requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe).ok, true);
+  const next = requestPhaseTransition(s.world, s.ctl, 'phase_4', s.pipe);
+  assert.equal(next.ok, true);
+  assert.equal(next.deferred, true);
+  assert.equal(s.ctl.current, 'phase_3');
+  tickBossFor(s, 650);
+  assert.equal(s.ctl.current, 'phase_4');
+  assert.equal(isPhaseTransition(s.ctl), true);
+});
+
+test('§6.6d leash reset clears the phase-shift state and invulnerability', () => {
+  const s = makeSetup({ phaseTransitionMs: 1000 });
+  requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
+  resetBossFight(s.world, s.ctl);
+  assert.equal(isPhaseTransition(s.ctl), false);
+  assert.equal(s.ctl.current, 'phase_2');
+  assert.equal(s.boss.invulnerable, false);
 });
