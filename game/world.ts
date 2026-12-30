@@ -44,6 +44,7 @@ import {
   WORLD_SCENE_CATALOG,
   WORLD_STATUSES,
 } from './content/scenes.js';
+import { WORLD_SKELETONS } from './content/skeletons.js';
 
 export interface WorldSceneInstance {
   def: SceneDef;
@@ -197,6 +198,7 @@ export function createWorldSession(
   const defs = createDefinitionSet();
   for (const status of WORLD_STATUSES) defs.statuses.register(status);
   for (const ability of WORLD_ABILITIES) defs.abilities.register(ability);
+  for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of WORLD_ACTOR_DEFS) defs.actors.register(actor);
   const referenceErrors = defs.validateReferences();
   for (const scene of catalog.scenes) {

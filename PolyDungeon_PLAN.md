@@ -630,14 +630,15 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   поддерживают primitives: Three.js — instanced геометрии, Canvas2D — top-down силуэты.
   В crossfire trial обычный `trial_guard` использует оригинальную геометрию PolyDungeon.
   Добавлены data-only skeleton joints/sockets, их валидация и pure static resolve
-  attachments (`engine/core/skeleton.ts`). Socketed content ещё не подключён к view/renderer;
-  анимационный rig, внешние 3D-модели и Q10 elite content пока не реализованы.
-  External assets не копируются.
+  attachments (`engine/core/skeleton.ts`). View-адаптеры resolve socketed assemblies,
+  а оба renderer используют полученные primitive transforms. В Crossfire есть обычные
+  legacy guard, biped и quadruped; анимационный rig, locomotion, внешние 3D-модели
+  и Q10 elite content пока не реализованы. External assets не копируются.
 - **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
   `InputCommand.actions`, targeting/range/AoE, damage/status effects, timed casts,
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
-  `animationId`/cast progress передаются в `ViewActor` как data-only cue; реальные
-  skeleton/part meshes для этого ещё не нужны и не реализованы.
+  `animationId`/cast progress передаются в `ViewActor` как data-only cue; анимационный
+  skeletal mesh/rig для этого пока не нужен и не реализован.
 - **Правило способности и UI (2026-12-30):** `dodge` — единственная активная
   геймплейная кнопка (Space / тач-кнопка внизу справа); направление — текущий input
   движения, не `facing`. Обычный dodge: invulnerability 0.2 с; perfect dodge по Q8:
@@ -645,9 +646,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   через `requestAutoCast`; остальные способности пассивные/автоматические, других
   активных ability-контролов нет. Мобильный shell, настройки и codex можно готовить
   постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
-- Для модульных врагов следующим слоем нужны: renderer integration для resolved sockets,
-  animation clips и их интеграция. Базовая content validation, data-only primitive
-  assembly и skeleton contract уже есть; ability runtime сам по себе меш-сборку не создаёт.
+- Для модульных врагов следующим слоем нужны: процедурная анимация, animation clips
+  и отдельная locomotion system. Базовая content validation, data-only primitive
+  assembly, skeleton contract и статический renderer integration уже есть;
+  ability runtime сам по себе меш-сборку не создаёт.
 
 ## Ограничение доставки (зафиксировано 2026-12-30)
 

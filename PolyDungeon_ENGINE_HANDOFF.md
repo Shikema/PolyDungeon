@@ -39,11 +39,12 @@
   detonation) grants invulnerability plus `adrenaline`. Cooldown is hardcoded at 2000 ms.
   Other abilities remain passive/automatic. Mobile shell, settings and codex may be
   prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
-  Modular enemy part registry, attachment points, rig/skeleton and animation clips are
-  still NOT implemented.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **244/244** юнит-тестов
-  (включая dodge direction/invulnerability/perfect/cooldown/persistence); браузерный smoke — **27/27**; сборка — один
-  самодостаточный HTML `release/polydungeon.html` (**721 363 байта**).
+  Data-only primitive assemblies, skeleton joints/sockets, static pose resolution and
+  view/renderer integration are implemented. Animated rigs, locomotion, external models
+  and Q10 elite content are still NOT implemented.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **259/259** юнит-тестов
+  (включая dodge direction/invulnerability/perfect/cooldown/persistence и skeleton content); браузерный smoke — **27/27**; сборка — один
+  самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
   активная геймплейная кнопка — `dodge`: `Space` / DODGE внизу справа, direction — текущий
@@ -121,6 +122,8 @@ engine/
     input-touch.ts    142   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
 game/
   content/scenes.ts new     — ACTIVE MAP: hub + training + trial + boss, portals, zones and labels
+  content/skeletons.ts new  — original biped/quadruped skeletons and ordinary enemy assemblies
+  assembly-view.ts new      — view-only assembly cloning and static socket resolution
   world.ts         new      — multi-scene session + chunk load/unload and suspended actor state
   persistence.ts   new      — complete JSON-safe WorldSession / FieldSession snapshots
   world-view.ts    new      — ViewState adapter for the active scene, boss HUD and chunk count
@@ -129,15 +132,15 @@ game/
   field-view.ts    267      — fieldView(session) → ViewState (HUD, зоны, тетеринг)
   view-state.ts     58      — ViewState/ViewZone/ViewActor/ViewWall/ViewLabel
   debug-menu.ts    new      — DOM-меню отладки + Save session / Load session
-  render/renderer3d.ts 555  — three.js: InstancedMesh кубы, пулы зон, камера
-  render/renderer2d.ts 265  — Canvas2D fallback (тот же ViewState)
+  render/renderer3d.ts 555  — three.js: legacy cubes + instanced primitive part pools, zones, camera
+  render/renderer2d.ts 265  — Canvas2D fallback with legacy squares and primitive parts
   main.ts          new      — точка входа: цикл, ввод, HUD, overlay, debug, localStorage save/load, window.__pd
   index.html        ~35     — каркас страницы + маркер <script src="./bundle.js"></script>
 scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   222 теста, включая chunks/persistence (см. §10)
+  unit/*.test.ts   259 теста, включая chunks/persistence и skeleton content (см. §10)
   browser/smoke.mjs new     — Playwright smoke: boss portal, labels, chunks и localStorage save/load
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -1125,7 +1128,8 @@ ViewState { arena: {w,h}; focus: {x,y}; focusRect?: {x,y,w,h}; timeMs; actors; z
 content data, and view adapters clone its parts into `ViewActor.parts`. Optional
 `assembly.skeletonId` and `part.socketId` reference the data-only skeleton registry;
 `resolveEnemyAssemblyPose` computes static socket transforms without mutating content.
-Socketed view/renderer integration and animated rigs are not implemented yet. `Actor`
+`game/assembly-view.ts` is shared by both view adapters; resolved parts are consumed by
+the existing primitive renderers. Animated rigs and Q10 remain unimplemented. `Actor`
 itself remains gameplay-only. No external model/Q10.
 
 ### 8.3 `field-view.ts` — `fieldView(s) → ViewState` (вся «нечёткая» геометрия тут)
@@ -1443,11 +1447,11 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (222), `npm run build`, `npm run test:browser` (24).
+13. Прогнать `tsc --noEmit`, `npm test` (259), `npm run build`, `npm run test:browser` (27).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 244/244; smoke 27/27; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 259/259; smoke 27/27; hub имеет три видимых портала;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
 порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;

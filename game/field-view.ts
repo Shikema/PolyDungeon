@@ -5,7 +5,7 @@
 
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
-import { cloneEnemyAssembly } from '../engine/core/assembly.js';
+import { assemblyViewParts } from './assembly-view.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -142,8 +142,8 @@ export function fieldView(s: FieldSession): ViewState {
   for (const viewActor of actors) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
-    const assembly = s.defs.actors.tryGet(actor.defId)?.assembly;
-    if (assembly) viewActor.parts = cloneEnemyAssembly(assembly).parts;
+    const parts = assemblyViewParts(actor, s.defs);
+    if (parts) viewActor.parts = parts;
     const cast = abilityCastView(actor, t);
     if (!cast) continue;
     viewActor.cast = cast;

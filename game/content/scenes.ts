@@ -7,6 +7,7 @@ import type { AbilityDef, ActorDef, StatusDef } from '../../engine/core/definiti
 import { createEnemyAssembly } from '../../engine/core/assembly.js';
 import type { SceneCatalog, SceneDef } from '../../engine/core/scene.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT, FIELD_ARENA, bossCourtObstacles } from './field.js';
+import { WORLD_BIPED, WORLD_QUADRUPED } from './skeletons.js';
 
 export const BOSS_SCENE_ID = 'boss';
 
@@ -68,7 +69,7 @@ export const WORLD_GUARD: ActorDef = {
   }),
 };
 
-export const WORLD_ACTOR_DEFS: ActorDef[] = [WORLD_PLAYER, WORLD_DUMMY, WORLD_GUARD];
+export const WORLD_ACTOR_DEFS: ActorDef[] = [WORLD_PLAYER, WORLD_DUMMY, WORLD_GUARD, WORLD_BIPED, WORLD_QUADRUPED];
 
 export const WORLD_STATUSES: StatusDef[] = [
   {
@@ -226,9 +227,10 @@ const trial: SceneDef = {
   ],
   obstacles: [{ id: 'trial_cover', minX: -5, minY: -5, maxX: -4, maxY: 5 }],
   actors: [
+    // Keep placement IDs stable for saves and existing scene tests.
     { id: 'trial_guard_0', defId: 'trial_guard', pos: { x: 12, y: -6 } },
-    { id: 'trial_guard_1', defId: 'trial_guard', pos: { x: 12, y: 6 } },
-    { id: 'trial_guard_2', defId: 'trial_guard', pos: { x: 0, y: -9 } },
+    { id: 'trial_guard_1', defId: 'trial_quadruped', pos: { x: 12, y: 6 } },
+    { id: 'trial_guard_2', defId: 'trial_biped', pos: { x: 0, y: -9 } },
   ],
 };
 
