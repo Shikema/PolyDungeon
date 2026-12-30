@@ -93,6 +93,8 @@ engine/
     events.ts      156      — дискриминированный union CombatEvent + фабрики
     results.ts     116      — результаты пайплайна + attribution
     definitions.ts 844      — ВСЕ определения + валидаторы + DefinitionSet + cross-refs
+    assembly.ts     new     — data-only parts/assemblies, pure constructor, validation, cloning
+    skeleton.ts     new     — data-only joints/sockets, validation, static pose resolver
     scene.ts        new     — SceneCatalog/SceneDef/SceneArea/zone/portal data + validation
     combat-contracts.ts 49  — PreviewFn/ApplyFn/ResolveEventFn/CombatPipeline(Deps)/PureDamageOptions
     combat.ts      595      — preview/apply/resolveEvent/createCombatPipeline/collectDotTicks/commitStatusTimers
@@ -1111,11 +1113,20 @@ resetBossFight(world, ctl)` (босс спит, hp восстановлен, с�
 ViewZone { shape: ZoneShape; offset?: {x,y}; color: 'danger'|'safe'|'status-slow'|'status-burn'|'ideas'|'link';
   label?: string; radius: number (для кругов — отображаемый радиус; иначе 0);
   scale?: number (рост не-круговых форм); outline?: boolean (default true); opacity: number }
-ViewActor { id; kind: 'player'|'boss'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; pulse? }
+ViewActor { id; kind: 'player'|'boss'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; parts?: EnemyPartDef[]; pulse? }
 ViewWall  { minX; minY; maxX; maxY }
 ViewState { arena: {w,h}; focus: {x,y}; focusRect?: {x,y,w,h}; timeMs; actors; zones; walls;
   hud: { title; lines: [string,string][]; msg } }
 ```
+
+`EnemyPartDef` — data-only primitive: `id`, `shape: 'box'|'sphere'|'cylinder'|'cone'`,
+`offset`/`size` (x/y ground plane, z height), hex `color`, optional `rotationYDeg`.
+`ActorDef.assembly` holds the serializable assembly; `createEnemyAssembly` validates/clones
+content data, and view adapters clone its parts into `ViewActor.parts`. Optional
+`assembly.skeletonId` and `part.socketId` reference the data-only skeleton registry;
+`resolveEnemyAssemblyPose` computes static socket transforms without mutating content.
+Socketed view/renderer integration and animated rigs are not implemented yet. `Actor`
+itself remains gameplay-only. No external model/Q10.
 
 ### 8.3 `field-view.ts` — `fieldView(s) → ViewState` (вся «нечёткая» геометрия тут)
 Помощники: `rotate(v, deg)`; `toViewZone(zone, origin, aimDeg, growth, color, opacity, outline=true,
@@ -1190,9 +1201,11 @@ save/load/getSaveStatus.
 камера `PerspectiveCamera(50, aspect, 0.1, 200)`, старт (0,13,8.5) → lookAt(0,0,0).
 Подложка (apron) `0x0e1424`; пол `MeshStandardMaterial 0x161b2c` (пересоздаётся под размер
 арены); стены — `InstancedMesh` кубов `0x3b4661`, высота `wallHeight = 1.4`.
-Актёры — один `InstancedMesh` кубов с per-instance цветом: высота `boss 1.6 | player 0.8 +
+Legacy-актёры — один `InstancedMesh` кубов с per-instance цветом: высота `boss 1.6 | player 0.8 +
 0.06*sin(t/180) | прочие 0.7 | мёртвые 0.08`; цвет мёртвых `0x475569`; масштаб `half*2` по X/Z,
-позиция (x, h/2, y). Пул зон:
+позиция (x, h/2, y). `ViewActor.parts` рисуются отдельными instanced-пулами box/sphere/cylinder/cone
+с per-instance цветом и локальными offset/size; пулы создаются лениво и не пересоздаются каждый кадр.
+Пул зон:
 - **круговой пул** (circle): fill `CircleGeometry(1,64)` + кольцо `RingGeometry(1,1.035,64)` +
   LineLoop из 96 сегментов; цвет/прозрачность из зоны; `group.scale.set(r,1,r)`; y-смещения:
   safe 0.05, danger 0.03, иначе 0; `renderOrder = zoneOrder(...)`.
@@ -1216,7 +1229,8 @@ arena/focusRect/focus пересчитывает камеру. Экспорт `c
 следует focus; малая → `scale = min(cssW/(arenaW+1), cssH/(arenaH+1))`, центр (0,0) (2D считает
 арену центрированной на 0 — для поля 100×100 рисуется пол от −50). Порядок отрисовки: фон →
 пол/рамка → стены → зоны (не-danger/safe → danger → safe; safe последними, чтобы оба цвета
-читались) → акторы (квадраты; мёртвые 0.5 размера, α0.3, серый). Внутри `renderZone`: circle/ring/
+читались) → акторы (legacy-квадраты; мёртвые 0.5 размера, α0.3, серый). `ViewActor.parts`
+рисуются top-down primitive силуэтами с z-based painter order. Внутри `renderZone`: circle/ring/
 aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт последний arena.
 
 ### 8.7 `main.ts` (точка входа браузера)

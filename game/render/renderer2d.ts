@@ -2,7 +2,8 @@
 // Canvas2D fallback renderer — top-down flat view driven by the same ViewState as the
 // 3D renderer. Used when WebGL2 is unavailable (old devices, restrictive iframes).
 
-import type { ViewState, ViewZone } from '../view-state.js';
+import type { EnemyPartDef } from '../../engine/core/assembly.js';
+import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 
 const COLORS: Record<string, string> = {
   danger: '#ef4444',
@@ -202,6 +203,37 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     void t;
   }
 
+  function drawAssemblyPart(actor: ViewActor, part: EnemyPartDef, planarScale: number): void {
+    const color = actor.alive ? part.color : 0x475569;
+    const width = part.size.x * scale * planarScale;
+    const depth = part.size.y * scale * planarScale;
+    ctx!.save();
+    ctx!.translate(wx(actor.x + part.offset.x * planarScale), wy(actor.y + part.offset.y * planarScale));
+    ctx!.rotate(((part.rotationYDeg ?? 0) * Math.PI) / 180);
+    ctx!.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
+    ctx!.globalAlpha = actor.alive ? 1 : 0.3;
+    ctx!.beginPath();
+    if (part.shape === 'box') {
+      ctx!.rect(-width / 2, -depth / 2, width, depth);
+    } else if (part.shape === 'cone') {
+      // A triangular top-down silhouette keeps the cone readable in the fallback.
+      ctx!.moveTo(0, -depth / 2);
+      ctx!.lineTo(width / 2, depth / 2);
+      ctx!.lineTo(-width / 2, depth / 2);
+      ctx!.closePath();
+    } else {
+      // Sphere and cylinder have the same elliptical ground-plane footprint.
+      ctx!.ellipse(0, 0, width / 2, depth / 2, 0, 0, Math.PI * 2);
+    }
+    ctx!.fill();
+    if (actor.alive) {
+      ctx!.strokeStyle = 'rgba(255,255,255,0.65)';
+      ctx!.lineWidth = 1.5;
+      ctx!.stroke();
+    }
+    ctx!.restore();
+  }
+
   function render(view: ViewState): void {
     const fr = view.focusRect ?? null;
     const rectChanged =
@@ -263,11 +295,19 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.restore();
     }
 
-    // Actors — colored squares (placeholder models)
+    // Actors — legacy colored squares, or data-only primitive assemblies. The
+    // fallback uses a top-down orthographic projection: X/Y is the footprint,
+    // rotationYDeg rotates in that plane, and Z controls painter order.
     for (const a of view.actors) {
-      const col = `#${a.alive ? a.color.toString(16).padStart(6, '0') : '475569'}`;
       const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
-      const s = a.half * 2 * scale * (a.alive ? 1 + pulse * 0.18 : 0.5);
+      const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
+      if (a.parts && a.parts.length > 0) {
+        const parts = [...a.parts].sort((left, right) => left.offset.z - right.offset.z);
+        for (const part of parts) drawAssemblyPart(a, part, planarScale);
+        continue;
+      }
+      const col = `#${a.alive ? a.color.toString(16).padStart(6, '0') : '475569'}`;
+      const s = a.half * 2 * scale * planarScale;
       ctx!.fillStyle = col;
       ctx!.globalAlpha = a.alive ? 1 : 0.3;
       ctx!.fillRect(wx(a.x) - s / 2, wy(a.y) - s / 2, s, s);

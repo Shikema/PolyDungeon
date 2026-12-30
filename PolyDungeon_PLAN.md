@@ -620,9 +620,19 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 ## Визуал (2026-12-30)
 
 - **Рендер-бэкенд: three.js + InstancedMesh (WebGL2)**, рендер-адаптер читает только `ViewState`.
-- **Модели не используются:** актёры отображаются **кубами разного цвета**
-  (player — синий, enemy — красный, boss — фиолетовый, recovery-окно — зелёный).
-- Модели и конструкторы врагов (сборка одного врага из нескольких частей) не реализованы.
+- **Legacy-актёры отображаются кубами/квадратами разного цвета** (player — синий,
+  enemy — красный, boss — фиолетовый, recovery-окно — зелёный).
+- **Минимальный foundation enemy assembly (2026-12-30):** `ActorDef.assembly` содержит
+  сериализуемые data-only parts (`box | sphere | cylinder | cone`), локальные offset/size,
+  оригинальную hex-палитру и необязательный `rotationYDeg`. `createEnemyAssembly` валидирует
+  и клонирует assembly при создании content data. `ViewActor.parts` получает
+  глубокой копией от view-адаптеров; `Actor` остаётся gameplay-only. Оба renderers
+  поддерживают primitives: Three.js — instanced геометрии, Canvas2D — top-down силуэты.
+  В crossfire trial обычный `trial_guard` использует оригинальную геометрию PolyDungeon.
+  Добавлены data-only skeleton joints/sockets, их валидация и pure static resolve
+  attachments (`engine/core/skeleton.ts`). Socketed content ещё не подключён к view/renderer;
+  анимационный rig, внешние 3D-модели и Q10 elite content пока не реализованы.
+  External assets не копируются.
 - **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
   `InputCommand.actions`, targeting/range/AoE, damage/status effects, timed casts,
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
@@ -635,9 +645,9 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   через `requestAutoCast`; остальные способности пассивные/автоматические, других
   активных ability-контролов нет. Мобильный shell, настройки и codex можно готовить
   постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
-- Для модульных врагов следующим слоем нужны: part registry/content validation,
-  attachment points, rig/skeleton + animation clips и renderer integration. Ability
-  runtime — необходимый фундамент, но сам по себе меш-сборку не создаёт.
+- Для модульных врагов следующим слоем нужны: renderer integration для resolved sockets,
+  animation clips и их интеграция. Базовая content validation, data-only primitive
+  assembly и skeleton contract уже есть; ability runtime сам по себе меш-сборку не создаёт.
 
 ## Ограничение доставки (зафиксировано 2026-12-30)
 

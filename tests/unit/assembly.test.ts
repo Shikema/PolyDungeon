@@ -1,0 +1,106 @@
+// tests/unit/assembly.test.ts
+// Data-only assembly foundation: validation, definition ownership, serialization,
+// and view-model propagation. Actor remains gameplay-only; no rig, skeleton, elite AI,
+// or external model is involved.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { validateActorDef, type ActorDef } from '../../engine/core/definitions.js';
+import { cloneEnemyAssembly, createEnemyAssembly, validateEnemyAssemblyDef, type EnemyAssemblyDef } from '../../engine/core/assembly.js';
+import { createActor } from '../../engine/sim/actor.js';
+import { WORLD_GUARD } from '../../game/content/scenes.js';
+import { createWorldSession, goToWorldScene } from '../../game/world.js';
+import { worldSessionView } from '../../game/world-view.js';
+
+function assembly(): EnemyAssemblyDef {
+  return {
+    id: 'test_sentinel',
+    parts: [
+      {
+        id: 'body', shape: 'box', offset: { x: 0, y: 0, z: 0.5 },
+        size: { x: 1, y: 0.8, z: 1 }, color: 0x334155,
+      },
+      {
+        id: 'eye', shape: 'sphere', offset: { x: 0, y: -0.4, z: 0.8 },
+        size: { x: 0.25, y: 0.25, z: 0.25 }, color: 0x22d3ee, rotationYDeg: 45,
+      },
+    ],
+  };
+}
+
+function enemyDef(): ActorDef {
+  return {
+    id: 'test_enemy', kind: 'enemy', team: 'enemy', maxHp: 40, radius: 0.6, speed: 0,
+    assembly: assembly(),
+  };
+}
+
+test('assembly: valid primitive data passes actor validation and the pure constructor', () => {
+  assert.deepEqual(validateEnemyAssemblyDef(assembly()), []);
+  assert.deepEqual(validateActorDef(enemyDef()), []);
+  assert.deepEqual(validateActorDef(WORLD_GUARD), []);
+  const source = assembly();
+  const constructed = createEnemyAssembly(source);
+  assert.notEqual(constructed, source);
+  assert.notEqual(constructed.parts[0], source.parts[0]);
+  assert.throws(() => createEnemyAssembly({ ...assembly(), parts: [] }), /parts must be a non-empty array/);
+});
+
+test('assembly: malformed parts are rejected with useful paths', () => {
+  const value = enemyDef() as unknown as Record<string, any>;
+  value.assembly.parts[0].size.x = 0;
+  value.assembly.parts[0].color = 0x1000000;
+  value.assembly.parts[1].shape = 'imported_model';
+  value.assembly.parts[1].id = 'body';
+  value.assembly.parts[1].offset.x = Number.NaN;
+  const errors = validateActorDef(value);
+  assert.ok(errors.some((error) => error.includes('assembly.parts[0].size')));
+  assert.ok(errors.some((error) => error.includes('assembly.parts[0].color')));
+  assert.ok(errors.some((error) => error.includes('assembly.parts[1].shape')));
+  assert.ok(errors.some((error) => error.includes('assembly.parts[1].id must be unique')));
+  assert.ok(errors.some((error) => error.includes('assembly.parts[1].offset')));
+});
+
+test('assembly: definitions clone and JSON round-trip without adding gameplay state', () => {
+  const def = enemyDef();
+  const cloned = cloneEnemyAssembly(def.assembly!);
+  assert.notEqual(cloned, def.assembly);
+  assert.notEqual(cloned.parts[0], def.assembly!.parts[0]);
+  assert.notEqual(cloned.parts[0].offset, def.assembly!.parts[0].offset);
+  cloned.parts[0].offset.x = 99;
+  assert.equal(def.assembly!.parts[0].offset.x, 0, 'view clones do not alias content data');
+
+  const restored = JSON.parse(JSON.stringify(def)) as ActorDef;
+  assert.deepEqual(restored.assembly, def.assembly);
+  const actor = createActor({ id: 'enemy_1', def });
+  assert.deepEqual(actor.components, {}, 'visual assembly is not live gameplay state');
+});
+
+test('assembly: actors without a definition keep the legacy view path', () => {
+  const actor = createActor({
+    id: 'plain', def: { id: 'plain', kind: 'enemy', team: 'enemy', maxHp: 10, radius: 1, speed: 0 },
+  });
+  assert.deepEqual(actor.components, {});
+});
+
+test('assembly: crossfire guard is constructed with original parts and exposed to views', () => {
+  const session = createWorldSession(undefined, { chunks: false });
+  goToWorldScene(session, 'trial');
+  const guard = session.world.actors.get('trial_guard_0')!;
+  assert.equal(guard.hp, 80);
+  assert.equal(guard.speed, 0);
+  const guardDef = session.defs.actors.get(guard.defId);
+  assert.equal(guardDef.assembly?.parts.length, 6);
+
+  const view = worldSessionView(session);
+  const viewGuard = view.actors.find((actor) => actor.id === 'trial_guard_0')!;
+  assert.equal(viewGuard.parts?.length, 6);
+  assert.deepEqual(new Set(viewGuard.parts?.map((part) => part.shape)), new Set(['box', 'sphere', 'cylinder', 'cone']));
+  assert.notEqual(viewGuard.parts, guardDef.assembly!.parts);
+  assert.notEqual(viewGuard.parts![0].offset, guardDef.assembly!.parts[0].offset);
+
+  goToWorldScene(session, 'training');
+  const dummy = worldSessionView(session).actors.find((actor) => actor.id === 'training_dummy_0')!;
+  assert.equal(dummy.parts, undefined, 'unassembled enemies retain their placeholder rendering');
+});

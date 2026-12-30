@@ -5,6 +5,10 @@
 
 import type { ActorKind, DamageType, Element, PhaseId, StatusKind, Team } from './types.js';
 import { isDamageType, isElement, PHASE_ORDER } from './types.js';
+import type { EnemyAssemblyDef } from './assembly.js';
+import { validateEnemyAssemblyDef } from './assembly.js';
+import type { SkeletonDef } from './skeleton.js';
+import { validateSkeletonDef } from './skeleton.js';
 import { Registry } from './registry.js';
 
 // ---------------------------------------------------------------------------
@@ -297,6 +301,8 @@ export interface ActorDef {
   phase?: PhaseId;
   /** Lifecycle data for minions / deployables / hazards (see SummonBehavior). */
   summonBehavior?: SummonBehavior;
+  /** Optional reusable data-only primitive assembly for this actor's view. */
+  assembly?: EnemyAssemblyDef;
 }
 
 const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'minion', 'deployable', 'hazard'];
@@ -331,6 +337,9 @@ export function validateActorDef(def: unknown): string[] {
   }
   if (d.kind === 'boss' && d.phase === undefined) {
     errs.push('boss actors must declare an explicit initial phase (PhaseId)');
+  }
+  if (d.assembly !== undefined) {
+    errs.push(...validateEnemyAssemblyDef(d.assembly).map((error) => `assembly.${error}`));
   }
   if (d.summonBehavior !== undefined) {
     const sb = d.summonBehavior as Record<string, unknown>;
@@ -920,6 +929,7 @@ export interface DefinitionSet {
   statuses: Registry<StatusDef>;
   abilities: Registry<AbilityDef>;
   actors: Registry<ActorDef>;
+  skeletons: Registry<SkeletonDef>;
   bossPatterns: Registry<BossPatternDef>;
   /** Returns [] if every cross-reference resolves; otherwise a list of problems. */
   validateReferences(): string[];
@@ -935,12 +945,14 @@ export function createDefinitionSet(): DefinitionSet {
   const statuses = new Registry<StatusDef>(wrap(validateStatusDef));
   const abilities = new Registry<AbilityDef>(wrap(validateAbilityDef));
   const actors = new Registry<ActorDef>(wrap(validateActorDef));
+  const skeletons = new Registry<SkeletonDef>(wrap(validateSkeletonDef));
   const bossPatterns = new Registry<BossPatternDef>(wrap(validateBossPatternDef));
 
   return {
     statuses,
     abilities,
     actors,
+    skeletons,
     bossPatterns,
     validateReferences(): string[] {
       const errs: string[] = [];
@@ -952,6 +964,26 @@ export function createDefinitionSet(): DefinitionSet {
       errs.push(
         ...actors.checkRefs((a) => a.abilityIds ?? [], abilities as unknown as Registry<{ id: string }>),
       );
+      // actor assembly → skeleton, and socketed parts → sockets in that skeleton
+      errs.push(
+        ...actors.checkRefs(
+          (a) => (a.assembly?.skeletonId ? [a.assembly.skeletonId] : []),
+          skeletons as unknown as Registry<{ id: string }>,
+        ),
+      );
+      for (const actor of actors.all()) {
+        const assembly = actor.assembly;
+        if (!assembly) continue;
+        const skeleton = assembly.skeletonId ? skeletons.tryGet(assembly.skeletonId) : undefined;
+        for (const part of assembly.parts) {
+          if (!part.socketId) continue;
+          if (!assembly.skeletonId) {
+            errs.push(`actor '${actor.id}' assembly part '${part.id}' has socketId but no assembly.skeletonId`);
+          } else if (skeleton && !skeleton.sockets.some((socket) => socket.id === part.socketId)) {
+            errs.push(`actor '${actor.id}' assembly part '${part.id}' references missing socket '${part.socketId}'`);
+          }
+        }
+      }
       // boss pattern → abilities (single-shot + every stage)
       errs.push(
         ...bossPatterns.checkRefs((p) => {

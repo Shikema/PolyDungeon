@@ -9,6 +9,7 @@ import type { WorldSceneInstance, WorldSession } from './world.js';
 import { currentWorldScene } from './world.js';
 import { fieldView } from './field-view.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
+import { cloneEnemyAssembly } from '../engine/core/assembly.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
 
 function areaView(area: SceneArea, color: ViewZone['color'], label: string, opacity: number): ViewZone {
@@ -136,6 +137,8 @@ export function worldSessionView(s: WorldSession): ViewState {
   for (const viewActor of actors) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
+    const assembly = scene.defs.actors.tryGet(actor.defId)?.assembly;
+    if (assembly) viewActor.parts = cloneEnemyAssembly(assembly).parts;
     const cast = abilityCastView(actor, s.world.timeMs);
     if (!cast) continue;
     viewActor.cast = cast;
