@@ -32,17 +32,23 @@
   cancellation и data-only cast cues. Cast/cooldown state lives in the optional actor
   `abilities` component and is included in world/session JSON. Automatic slash goes
   through `requestAutoCast`; `AbilityDef.autoCast` is an explicit passive/auto-cast flag.
-  **There must be no active ability buttons.** Future abilities should be passive,
-  possibly with automatic casting. Mobile shell, settings and codex may be prepared
-  gradually, while gameplay-dependent UX follows a validated gameplay loop.
+  **`dodge` is the only active gameplay control.** It is a discrete movement action,
+  not an `AbilityDef`: Space on PC and a bottom-right DODGE button on touch. Direction
+  comes from current movement input, never `facing`. Ordinary dodge grants 0.2 s
+  invulnerability; perfect dodge (the existing Q8 danger-zone exit within 150 ms of
+  detonation) grants invulnerability plus `adrenaline`. Cooldown is hardcoded at 2000 ms.
+  Other abilities remain passive/automatic. Mobile shell, settings and codex may be
+  prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
   Modular enemy part registry, attachment points, rig/skeleton and animation clips are
   still NOT implemented.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **236/236** юнит-тестов
-  (222 предыдущих + 14 ability/persistence/integration); браузерный smoke — **24/24**; сборка — один
-  самодостаточный HTML `release/polydungeon.html` (**718 255 байт**).
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **244/244** юнит-тестов
+  (включая dodge direction/invulnerability/perfect/cooldown/persistence); браузерный smoke — **27/27**; сборка — один
+  самодостаточный HTML `release/polydungeon.html` (**721 363 байта**).
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
-- Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая, активных
-  ability-кнопок нет** (и кнопки атаки тоже нет); отладочное меню ⚙ (телепорты по сценам, пауза, скорости 1/2/4/8×, тестовые
+- Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
+  активная геймплейная кнопка — `dodge`: `Space` / DODGE внизу справа, direction — текущий
+  movement input, invulnerability 0.2 с, perfect — + `adrenaline`, cooldown 2000 мс.
+  Отладочное меню ⚙ (телепорты по сценам, пауза, скорости 1/2/4/8×, тестовые
   статусы/урон/убийства, **Save session / Load session** через `localStorage`).
 
 ---
@@ -93,12 +99,13 @@ engine/
     status.ts       89      — effectiveModifiers, speedMultiplier, damageTaken/DealtMultiplier, isStunned, hasStunStatus
     index.ts        13      — реэкспорт всего core
   sim/                      — живые модели состояния (тоже без DOM)
-    actor.ts       ~150     — Actor, StatusInstance, AbilityComponent/cast state, компоненты, createActor, attach/detach/hasComponent, isAlive
+    actor.ts       ~150     — Actor, StatusInstance, AbilityComponent/cast state, DodgeComponent, компоненты, createActor, attach/detach/hasComponent, isAlive
     world.ts        153      — World, Bounds, Obstacle, createWorld, add/get/remove/actorCount, allocateSpawnId, serialize/deserialize
     scene.ts        new      — детерминированный runtime: текущая сцена, enter/exit зон, порталы/no-bounce
     scene-effects.ts new     — status/damage/safe zone rules через combat pipeline
     chunks.ts       new      — chunk grid, loaded neighbourhood and JSON chunk snapshots
-    input.ts        55       — InputCommand, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
+    input.ts        55       — InputCommand (+dodge), DodgeRequest, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
+    dodge.ts        new      — discrete movement dodge, 0.2 s invulnerability, 2000 ms cooldown, serializable state
     collision.ts   ~270     — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked, firstBlockingObstacle, navigationPoint
     pulls.ts       134      — PullState, applyPull, isPulled, clearPulls, tickPulls   (НЕ реэкспортируется из sim/index!)
     simulation.ts  ~190     — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
@@ -106,7 +113,7 @@ engine/
     boss.ts        867      — контроллер босса: state machine, геометрия зон, safeSpawn, tickBoss, detonate, tickDamage, applyBeatPull
     ai.ts          481      — движок решений: память, ситуация, интенты, скоринг, цепочки, профили   (НЕ реэкспортируется из sim/index!)
     summons.ts     276      — SummonInstance/Registry, spawnSummons, tickSummons, clearSummons       (НЕ реэкспортируется из sim/index!)
-    index.ts        new      — exports actor/world/input/collision/simulation/boss/scene/chunks + core/status
+    index.ts        new      — exports actor/world/input/abilities/dodge/collision/simulation/boss/scene/chunks + core/status
   adapters/                 — DOM-адаптеры (вне чистого ядра)
     input-keyboard.ts  60   — KeyboardInputAdapter
     input-touch.ts    142   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
@@ -158,7 +165,8 @@ release/polydungeon.html    — собранный однофайловый би
    можно отдать элитному мобу на том же контроллере (профиль `basic`).
 7. **Неактивные предложения** (pure/execution-баланс) живут ТОЛЬКО как
    `INACTIVE_PROPOSAL` в `engine/core/config.ts` и не являются живыми числами.
-8. **Мобильный UX**: тач-стик слева, авто-атака, кнопки атаки НЕТ. «Ничего не исчезает»
+8. **Мобильный UX**: тач-стик слева, авто-атака, кнопки атаки НЕТ; единственная активная
+   геймплейная кнопка — DODGE внизу справа. «Ничего не исчезает»
    (проверено smoke-тестом: игрок рендерится и в дальнем углу карты).
 9. **Отладка видима**: ошибки показываются баннером (`showNotice`), а не молчат.
    `window.__pd = { session, restart, goToScene, getView, save, load }` — ручка для консоли/Playwright.
@@ -481,7 +489,8 @@ deserializeWorld(sw): World   // rng.setState(rngState); глубокая коп
 ```
 
 ### 5.3 `input.ts`
-`InputCommand {actorId, moveX, moveY, actions?: Array<string|{abilityId,targetId?,targetPos?}>}`;
+`InputCommand {actorId, moveX, moveY, actions?: Array<string|{abilityId,targetId?,targetPos?}>, dodge?: boolean}`;
+`DodgeRequest {actorId, direction: Vec2}` — direction снапшотится из moveX/moveY при enqueue;
 `idleCommand(actorId)`;
 `commandFromKeys(actorId, keys: Set<string>, mapping?)` — default mapping:
 up `['ArrowUp','w','W']`, down `['ArrowDown','s','S']`, left `['ArrowLeft','a','A']`,
@@ -537,28 +546,35 @@ tickPulls(world, dtMs)           // вызывать ПОСЛЕ шага дви�
 
 ### 5.6 `simulation.ts`
 `FIXED_STEP_MS = 1000 / 60` (≈16.667). `Simulation {world, pipeline, definitions?, paused,
-accumulatorMs, pendingMoves: Map<actorId,{moveX,moveY}>, pendingActions: Array<{actorId, action}>}`.
+accumulatorMs, pendingMoves: Map<actorId,{moveX,moveY}>, pendingActions: Array<{actorId, action}>,
+pendingDodges: DodgeRequest[]}`.
 `createSimulation(world, pipeline, options?)`, `pause`, `resume`.
 `enqueueCommands(sim, commands)`: нормализует; **движение — персистентное намерение (последний
 победил)** — остаётся в `pendingMoves` до перезаписи; actions — дискретные, копируются и копятся
-в `pendingActions` (строковый хоткей или явная цель/точка).
+в `pendingActions` (строковый хоткей или явная цель/точка); `dodge: true` добавляет одиночный
+`pendingDodges` с нормализованным direction (не с `facing`).
 `stepFixed(sim, dtMs = FIXED_STEP_MS)` (порядок детерминированный; paused → no-op; dt ≤ 0 → throw):
 1. `world.timeMs += dtMs`;
-2. движение: для каждого `[actorId, mv]` из `pendingMoves`: мёртвых/отсутствующих пропустить;
-   активный timed cast корнит актора; нулевой вектор — пропустить (но затем его vel обнулится в конце);
-   `effSpeed = actor.speed * speedMultiplier(actor)` (slow/stun); `vel = mv * effSpeed`;
-   `facing` = нормированный mv; `actor.pos = resolveMove(world, actor, pos + vel*dtSec)`;
-   затем у всех акторов БЕЗ записи в `pendingMoves` — `vel = {0,0}`;
-3. статусы: для каждого живого актора `collectDotTicks(actor, dtMs)` → `resolveEvent` каждого тика →
+2. потребляются `pendingDodges`: `requestDodge` проверяет живость/стун/cast/cooldown и ненулевой
+   direction; активный dodge движется по сохранённому direction через `resolveMove`, не перезаписывая
+   `facing`; обычный movement во время этого окна пропускается;
+3. обычное движение: для каждого `[actorId, mv]` из `pendingMoves`: мёртвых/отсутствующих/активно
+   dodging пропустить; активный timed cast корнит актора; нулевой вектор — пропустить (но затем его
+   vel обнулится в конце); `effSpeed = actor.speed * speedMultiplier(actor)` (slow/stun);
+   `vel = mv * effSpeed`; `facing` = нормированный mv; `actor.pos = resolveMove(world, actor, pos + vel*dtSec)`;
+   затем у всех акторов БЕЗ записи в `pendingMoves` и без активного dodge — `vel = {0,0}`;
+4. статусы: для каждого живого актора `collectDotTicks(actor, dtMs)` → `resolveEvent` каждого тика →
    `commitStatusTimers(actor, dtMs)`;
-4. `tickAbilityCasts` завершает due-касты; мёртвый/стуннутый caster отменяет cast, кулдаун не возвращается;
-5. `pendingActions` потребляются ровно один раз через `requestAbility` (unknown/cooldown/invalid target
+5. `tickAbilityCasts` завершает due-касты; мёртвый/стуннутый caster отменяет cast, кулдаун не возвращается;
+6. `pendingActions` потребляются ровно один раз через `requestAbility` (unknown/cooldown/invalid target
    отклоняются без запуска кулдауна); мгновенные касты обрабатываются через тот же combat pipeline;
-6. `world.tick += 1`.
+7. `world.tick += 1`.
 `engine/sim/abilities.ts`: `requestAbility`, `activateAbility`, `tickAbilityCasts`,
 `abilityCooldownRemaining`, `abilityCastView`, `cancelAbilityCast`. Cast/cooldown живут в optional
 `actor.components.abilities`, поэтому существующая actor/world JSON-сериализация сохраняет их;
-`game/persistence.ts` также сохраняет explicit actions в `pendingActions`.
+`game/persistence.ts` также сохраняет explicit actions в `pendingActions` и `pendingDodges`.
+Dodge state живёт в optional `actor.components.dodge` (`cooldownUntilMs`, `activeUntilMs`,
+`direction`, `speed`), поэтому actor/world/session JSON сохраняет и active window, и cooldown.
 `advance(sim, dtMs)`: paused/≤0 → 0; `accumulatorMs = clamp(acc + dtMs, 0, FIXED_STEP_MS*10)`
 (защита от спирали смерти); выполняет целые шаги `stepFixed(FIXED_STEP_MS)`, возвращает их число.
 `stepWithInputs(sim, dtMs, inputs)` = enqueue + stepFixed.
@@ -865,7 +881,7 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
 `clearSummons(world, ownerId?)` — убить всех (или только принадлежащих владельцу).
 
 ### 5.10 `sim/index.ts`
-Реэкспорт: `actor`, `world`, `input`, `abilities`, `collision`, `simulation`, `boss` + `../core/status.js`.
+Реэкспорт: `actor`, `world`, `input`, `abilities`, `dodge`, `collision`, `simulation`, `boss` + `../core/status.js`.
 **НЕ реэкспортируются**: `ai.ts`, `pulls.ts`, `summons.ts` — импортировать напрямую
 (`../sim/ai.js` и т.д.). Так сделано намеренно (модули добавлялись позже); при рефакторинге можно
 включить, но тесты/импорты уже написаны от прямых путей.
@@ -875,20 +891,23 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
 ## 6. Адаптеры ввода (`engine/adapters`)
 
 **`input-keyboard.ts`** — `class KeyboardInputAdapter`:
-`constructor({actorId, mapping?, actionKeys?: Record<key, abilityId>})`;
+`constructor({actorId, mapping?, actionKeys?: Record<key, abilityId>, dodgeKey?})`;
 `onKeyDown(key): string[]` (добавляет ключ; возвращает `[abilityId]` для хоткея);
-`onKeyUp(key)`; `currentCommand(): InputCommand` (через `commandFromKeys`); `clear()`;
+`onKeyUp(key)`; `currentCommand(): InputCommand` (через `commandFromKeys`, одиночный
+`dodge: true` для `dodgeKey`); `consumeDodge()`; `clear()`;
 `attach(target): () => void` (вешает keydown/keyup на window/document, возвращает detach).
-Боевых формул нет.
+Боевых формул нет; браузер передаёт `dodgeKey: ' '`.
 
 **`input-touch.ts`** — `createTouchControls({actorId}) → TouchControls {enabled, currentCommand(),
-onTap(cb), destroy()}`; `isTouchDevice()`; `STICK_RADIUS = 48` px.
+onTap(cb), onDodge(cb), destroy()}`; `isTouchDevice()`; `STICK_RADIUS = 48` px.
 Нет DOM или нет тача → `enabled:false` с пустыми командами. Иначе создаёт два fixed-элемента
-(база 120px, кноб 52px, z-index 30/31, pointerEvents none). Стик активируется pointerdown в
+стика (база 120px, кноб 52px, z-index 30/31, pointerEvents none) и отдельную кнопку
+**DODGE внизу справа** (z-index 32). Стик активируется pointerdown в
 «зоне стика»: **x ≤ 55% ширины экрана и y ≥ 25% высоты**; игнорирует pointerdown по `#overlay`.
-Один указатель (pointerId). Вектор = clamp(смещение / 48) → moveX/moveY в [−1,1]. `pointerup`
+Один указатель стика (pointerId). Вектор = clamp(смещение / 48) → moveX/moveY в [−1,1]. `pointerup`
 с перемещением < 6 px — это «тап» → вызывает `onTap`-колбэки (используется для рестарта после
-смерти/победы). Кнопок атаки НЕТ.
+смерти/победы). Кнопка DODGE вызывает `onDodge`; направление берётся из текущего стика.
+Кнопок атаки НЕТ; других активных ability-контролов нет.
 
 ---
 
@@ -1214,6 +1233,8 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
   'player'})`; `currentCommand()` складывает клавиатуру и стик (если enabled), длина клэмпится к 1.
 - `hint.textContent`: тач — «Drag on the left — move (WASD works too). Attack is automatic. ⚙ debug /
   save / load.»; иначе «WASD / arrows — move. Attack is automatic. R — restart. F3/` — debug / save / load.».
+  В активной multi-scene версии тот же адаптер создаётся с `dodgeKey: ' '`, а `touch.onDodge` ставит
+  одиночный request; hint описывает Space и DODGE внизу справа.
 - `applyView(view)`: HUD перерисовывается только при смене сигнатуры (title + lines) —
   `.hud` innerHTML; `#msg` текст; overlay: `won` → «VICTORY — boss defeated. Tap here / R to
   restart.»; `playerDead` → «YOU DIED — tap here / R to restart.»; иначе скрыт.
@@ -1255,7 +1276,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (709 686 байт ≈ 693 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (721 363 байта ≈ 704 KB, один автономный файл).
 
 ---
 
@@ -1321,8 +1342,8 @@ and `.click()` for menu actions.
 8. **Cross (+/X)** — переиспользуемая форма для элитных мобов: паттерны = данные, не привязаны
    к боссу (тот же контроллер, профиль `basic`).
 9. **Акценты/визуал вращающихся зон** и отмена fire/cold — отложены.
-10. **Атака автоматическая, кнопки атаки нет**; тач-стик; «ничего не исчезает»; дебаг-меню
-    функционально.
+10. **Атака автоматическая, кнопки атаки нет**; тач-стик + единственная активная кнопка
+    DODGE внизу справа; «ничего не исчезает»; дебаг-меню функционально.
 11. Неактивные предложения — только как `INACTIVE_PROPOSAL` в конфиге.
 12. Очередь идей Q1–Q11 не реализована. Общий ability runtime уже есть; конкретные
     «ситуативные» эффекты (gravity/walls/blink и т.п., раздел 13) ещё не реализованы.
@@ -1412,7 +1433,7 @@ Q7 → Q6 → Q8 → Q5 → остальное.
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 222/222; smoke 24/24; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 244/244; smoke 27/27; hub имеет три видимых портала;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
 порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;

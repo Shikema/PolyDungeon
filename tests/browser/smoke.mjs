@@ -75,12 +75,66 @@ try {
   ok(boot.canvasW > 0 && boot.canvasH > 0, 'canvas has non-zero size');
   ok(!boot.errBanner.includes('Ошибка запуска'), 'no startup error banner');
 
-  const ui = await page.evaluate(() => ({
-    hasAttackButton: [...document.querySelectorAll('div')].some((item) => item.textContent === '⚔'),
-    hint: document.getElementById('hint')?.textContent ?? '',
-  }));
+  const ui = await page.evaluate(() => {
+    const dodge = [...document.querySelectorAll('button')].find((item) => item.textContent === 'DODGE');
+    const rect = dodge?.getBoundingClientRect();
+    return {
+      hasAttackButton: [...document.querySelectorAll('div')].some((item) => item.textContent === '⚔'),
+      hasDodgeButton: !!dodge,
+      dodgeBottomRight: !!rect && rect.right > window.innerWidth * 0.75 && rect.bottom > window.innerHeight * 0.75,
+      hint: document.getElementById('hint')?.textContent ?? '',
+    };
+  });
   ok(!ui.hasAttackButton, 'no attack button (attack is automatic)');
+  ok(ui.hasDodgeButton && ui.dodgeBottomRight, 'touch DODGE button is at the bottom-right');
   ok(/drag/i.test(ui.hint), 'hint explains drag-to-move');
+
+  // The real browser keyboard path queues a movement-direction dodge, not an ability.
+  const beforeSpace = await page.evaluate(() => ({ x: window.__pd.session.player.pos.x }));
+  await page.keyboard.down('d');
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(45);
+  const afterSpace = await page.evaluate(() => {
+    const pd = window.__pd;
+    const player = pd.session.player;
+    const dodge = player.components.dodge;
+    return {
+      x: player.pos.x,
+      remaining: dodge ? dodge.cooldownUntilMs - pd.session.world.timeMs : 0,
+      active: dodge && dodge.activeUntilMs !== undefined ? dodge.activeUntilMs - pd.session.world.timeMs : 0,
+    };
+  });
+  ok(afterSpace.x > beforeSpace.x && afterSpace.remaining > 0 && afterSpace.active > 0,
+    'Space triggers a movement-direction dodge with invulnerability/cooldown state');
+  await page.keyboard.up('d');
+
+  // A second pointer can press DODGE while the left stick continues to supply direction.
+  await page.evaluate(() => window.__pd.restart());
+  await page.waitForTimeout(100);
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('button')].find((item) => item.textContent === 'DODGE');
+    window.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 11, clientX: 40, clientY: 400 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 11, clientX: 100, clientY: 400 }));
+    button?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 12, clientX: 380, clientY: 800 }));
+  });
+  await page.waitForTimeout(45);
+  const afterTouch = await page.evaluate(() => {
+    const pd = window.__pd;
+    const player = pd.session.player;
+    const dodge = player.components.dodge;
+    return {
+      x: player.pos.x,
+      remaining: dodge ? dodge.cooldownUntilMs - pd.session.world.timeMs : 0,
+      active: dodge && dodge.activeUntilMs !== undefined ? dodge.activeUntilMs - pd.session.world.timeMs : 0,
+    };
+  });
+  ok(afterTouch.x > 0 && afterTouch.remaining > 0 && afterTouch.active > 0,
+    'bottom-right touch button dodges using the held stick direction');
+  await page.evaluate(() => {
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 11, clientX: 100, clientY: 400 }));
+    window.__pd.restart();
+  });
+  await page.waitForTimeout(100);
 
   // A debug scene teleport lands in the chill field and applies its status.
   await openDebug(page);

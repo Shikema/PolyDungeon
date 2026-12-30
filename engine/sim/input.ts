@@ -16,6 +16,12 @@ export interface AbilityAction {
 
 export type AbilityActionInput = string | AbilityAction;
 
+/** One-shot dodge request with a snapshot of the current movement direction. */
+export interface DodgeRequest {
+  actorId: string;
+  direction: Vec2;
+}
+
 export interface InputCommand {
   actorId: string;
   /** Desired movement direction (unit-ish; length is clamped to 1 by simulation). */
@@ -23,6 +29,8 @@ export interface InputCommand {
   moveY: number;
   /** Optional ability activation requests by id or explicit target request. */
   actions?: AbilityActionInput[];
+  /** One-shot active dodge request. Direction comes only from moveX/moveY. */
+  dodge?: boolean;
 }
 
 /** Neutral command (no movement, no actions). */
@@ -64,5 +72,11 @@ export interface KeyMapping {
 export function normalizeCommand(cmd: InputCommand): InputCommand {
   const len = Math.hypot(cmd.moveX, cmd.moveY);
   if (len <= 1 || len === 0) return { ...cmd, moveX: cmd.moveX, moveY: cmd.moveY };
-  return { actorId: cmd.actorId, moveX: cmd.moveX / len, moveY: cmd.moveY / len, actions: cmd.actions };
+  return {
+    actorId: cmd.actorId,
+    moveX: cmd.moveX / len,
+    moveY: cmd.moveY / len,
+    actions: cmd.actions,
+    ...(cmd.dodge === undefined ? {} : { dodge: cmd.dodge }),
+  };
 }

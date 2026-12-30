@@ -71,8 +71,9 @@ function main(): void {
     console.warn('WebGL renderer failed, using Canvas2D:', err);
   }
 
-  const kb = new KeyboardInputAdapter({ actorId: 'player' });
+  const kb = new KeyboardInputAdapter({ actorId: 'player', dodgeKey: ' ' });
   const touch = createTouchControls({ actorId: 'player' });
+  let touchDodgeRequested = false;
 
   function currentCommand(): InputCommand {
     const k = kb.currentCommand();
@@ -85,14 +86,19 @@ function main(): void {
       x /= l;
       y /= l;
     }
-    return { actorId: 'player', moveX: x, moveY: y };
+    return {
+      actorId: 'player',
+      moveX: x,
+      moveY: y,
+      ...(k.dodge === true || touchDodgeRequested ? { dodge: true } : {}),
+    };
   }
 
   const hint = document.getElementById('hint');
   if (hint) {
     hint.textContent = touch.enabled
-      ? 'Drag on the left — move (WASD works too). Attack is automatic. Portals change scenes. ⚙ debug / save / load.'
-      : 'WASD / arrows — move. Attack is automatic. Portals change scenes. R — restart. F3/` — debug / save / load.';
+      ? 'Drag left — move; DODGE bottom-right — dodge in movement direction. Attack is automatic. ⚙ debug / save / load.'
+      : 'WASD / arrows — move; Space — dodge in movement direction. Attack is automatic. R — restart. F3/` — debug / save / load.';
   }
 
   const hudRoot = document.querySelector('.hud');
@@ -156,6 +162,8 @@ function main(): void {
 
   function restart(): void {
     session = createWorldSession();
+    kb.clear();
+    touchDodgeRequested = false;
     lastHud = '';
     paused = false;
     acc = 0;
@@ -169,6 +177,8 @@ function main(): void {
   function stepOnce(cmd: InputCommand): void {
     if (paused || session.flags.playerDead || session.flags.won) return;
     stepWorldSession(session, [cmd]);
+    kb.consumeDodge();
+    touchDodgeRequested = false;
   }
 
   // ---------------------------------------------------------------------------
@@ -271,6 +281,7 @@ function main(): void {
       paused = !paused;
       return;
     }
+    if (event.key === ' ' || event.key === 'Spacebar') event.preventDefault();
     kb.onKeyDown(event.key);
     if (event.key === 'r' || event.key === 'R') restart();
   });
@@ -287,6 +298,9 @@ function main(): void {
   }
   touch.onTap(() => {
     if (session.flags.playerDead || session.flags.won) restart();
+  });
+  touch.onDodge(() => {
+    touchDodgeRequested = true;
   });
 
   // Console and browser-test handle. `session` exposes the active scene and world;

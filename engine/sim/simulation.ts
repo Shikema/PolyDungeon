@@ -7,8 +7,9 @@ import type { World } from './world.js';
 import type { Actor } from './actor.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { DefinitionSet } from '../core/definitions.js';
-import type { InputCommand, AbilityActionInput } from './input.js';
+import type { InputCommand, AbilityActionInput, DodgeRequest } from './input.js';
 import { normalizeCommand } from './input.js';
+import { isDodgeActive, requestDodge, DODGE_SPEED_MULTIPLIER } from './dodge.js';
 import { collectDotTicks, commitStatusTimers } from '../core/combat.js';
 import { pruneExpiredObstacles, resolveMove } from './collision.js';
 import { speedMultiplier } from '../core/status.js';
@@ -30,6 +31,8 @@ export interface Simulation {
   pendingMoves: Map<string, { moveX: number; moveY: number }>;
   /** Pending discrete actions queued via enqueueCommand. */
   pendingActions: Array<{ actorId: string; action: AbilityActionInput }>;
+  /** Pending one-shot dodge requests, snapshotted with their movement direction. */
+  pendingDodges: DodgeRequest[];
 }
 
 export interface SimulationOptions {
@@ -46,6 +49,7 @@ export function createSimulation(world: World, pipeline: CombatPipeline, options
     accumulatorMs: 0,
     pendingMoves: new Map(),
     pendingActions: [],
+    pendingDodges: [],
   };
 }
 
@@ -81,13 +85,22 @@ export function enqueueCommands(sim: Simulation, commands: readonly InputCommand
         sim.pendingActions.push({ actorId: c.actorId, action });
       }
     }
+    if (c.dodge) {
+      const length = Math.hypot(n.moveX, n.moveY);
+      sim.pendingDodges.push({
+        actorId: c.actorId,
+        direction: length > 1e-9
+          ? { x: n.moveX / length, y: n.moveY / length }
+          : { x: 0, y: 0 },
+      });
+    }
   }
 }
 
 /**
  * Advance the simulation by exactly one fixed step.
- * Order (deterministic): time → movement intents/movement → status timers/DoT →
- * due ability casts → queued ability actions → tick counter.
+ * Order (deterministic): time → dodge requests/movement → movement intents → status
+ * timers/DoT → due ability casts → queued ability actions → tick counter.
  */
 export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
   if (sim.paused) return;
@@ -100,17 +113,42 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
   world.timeMs += dtMs;
   pruneExpiredObstacles(world);
 
-  // 2. Movement intents (nothing queued = no movement this step)
+  // 2. Consume one-shot dodge requests before movement so their direction and
+  // invulnerability window apply to this fixed step.
+  const dodgeRequests = sim.pendingDodges.splice(0, sim.pendingDodges.length);
+  for (const request of dodgeRequests) requestDodge(world, request.actorId, request.direction);
+
+  // 3. Active dodge movement overrides ordinary input. It uses resolveMove, so walls
+  // and arena bounds still apply; facing is deliberately left to movement/auto-attack.
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.components.abilities?.cast || !isDodgeActive(actor, world.timeMs)) continue;
+    const dodge = actor.components.dodge!;
+    const direction = dodge.direction;
+    const baseSpeed = dodge.speed ?? actor.speed * DODGE_SPEED_MULTIPLIER;
+    const speed = baseSpeed * speedMultiplier(actor);
+    actor.vel.x = direction ? direction.x * speed : 0;
+    actor.vel.y = direction ? direction.y * speed : 0;
+    // Do not derive or overwrite facing here: automatic attacks may intentionally
+    // keep facing a target while the dodge uses the captured movement vector.
+    const dtSec = dtMs / 1000;
+    actor.pos = resolveMove(world, actor, {
+      x: actor.pos.x + actor.vel.x * dtSec,
+      y: actor.pos.y + actor.vel.y * dtSec,
+    });
+  }
+
+  // 4. Movement intents (nothing queued = no movement this step)
   for (const [actorId, mv] of sim.pendingMoves) {
     const actor = world.actors.get(actorId);
     if (!actor || !actor.alive) continue;
-    // A timed cast roots the caster. Forced displacement (pull/knockback) remains
-    // handled by its own systems after the fixed step.
+    // A timed cast roots the caster, including during an active dodge. Forced
+    // displacement (pull/knockback) remains handled after the fixed step.
     if (actor.components.abilities?.cast) {
       actor.vel.x = 0;
       actor.vel.y = 0;
       continue;
     }
+    if (isDodgeActive(actor, world.timeMs)) continue;
     const dtSec = dtMs / 1000;
     // Slippery floor (arena modifier): the PLAYER's velocity eases toward the
     // desired velocity (inertia) and glides to a stop when input is released.
@@ -152,15 +190,16 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
     const target = { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec };
     actor.pos = resolveMove(world, actor, target);
   }
-  // Clear velocities for actors with no intent (they stop when the key is released)
+  // Clear velocities for actors with no intent (they stop when the key is released),
+  // except while an active dodge owns the movement; timed casts always root.
   for (const actor of world.actors.values()) {
-    if (!sim.pendingMoves.has(actor.id)) {
+    if (actor.components.abilities?.cast || (!sim.pendingMoves.has(actor.id) && !isDodgeActive(actor, world.timeMs))) {
       actor.vel.x = 0;
       actor.vel.y = 0;
     }
   }
 
-  // 4. Status timers + DoT ticks through the SAME combat-event pipeline
+  // 5. Status timers + DoT ticks through the SAME combat-event pipeline
   for (const actor of world.actors.values()) {
     if (!actor.alive) continue;
     const ticks = collectDotTicks(actor, dtMs);

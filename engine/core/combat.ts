@@ -30,6 +30,7 @@ import { allocateSpawnId, getActor } from '../sim/world.js';
 import { INACTIVE_PROPOSAL } from './config.js';
 import { damageDealtMultiplier, damageTakenMultiplier } from './status.js';
 import { nextPhase, phaseIndex } from './types.js';
+import { isDodgeInvulnerable } from '../sim/dodge.js';
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -97,9 +98,9 @@ function previewDamage(
   }
   let after = requested;
 
-  if (target.invulnerable === true) {
-    // Runtime invulnerability (e.g. the caster during an enrage cast): EVERYTHING is
-    // blocked — pure damage included. Not a def: only the engine flips this flag.
+  if (target.invulnerable === true || isDodgeInvulnerable(target, world.timeMs)) {
+    // Runtime invulnerability (e.g. the caster during an enrage cast or an active
+    // dodge): EVERYTHING is blocked — pure damage included. Not a def: only the engine flips it.
     blocked = requested;
     after = 0;
   } else if (p.damageType === 'pure') {
@@ -246,7 +247,7 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       }
 
       const target = findActor(world, e.targetId);
-      if (target && target.invulnerable === true) {
+      if (target && (target.invulnerable === true || isDodgeInvulnerable(target, world.timeMs))) {
         return {
           kind: 'execute',
           sourceId: e.sourceId,
