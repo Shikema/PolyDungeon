@@ -11,7 +11,7 @@ import { fieldView } from './field-view.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
-import { actorStatusMetadata } from './actor-label.js';
+import { actorStatusMetadata, formatHp } from './actor-label.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
 
 function areaView(area: SceneArea, color: ViewZone['color'], label: string, opacity: number): ViewZone {
@@ -217,7 +217,7 @@ export function worldSessionView(s: WorldSession): ViewState {
   const lines: Array<[string, string]> = [
     ['Scene', scene.def.label],
     ['Enemies', `${enemiesAlive} / ${s.targets.length}`],
-    ['Player HP', `${Math.max(0, Math.round(s.player.hp))}`],
+    ['Player HP', formatHp(s.player.hp, s.player.maxHp)],
     ['Statuses', statuses.length ? statuses.join(' ') : '—'],
     ['Zone', zoneNote],
     chunkLine,

@@ -133,6 +133,7 @@ test('world: replacement map starts in hub and exposes scene view', () => {
   const view = worldSessionView(session);
   assert.equal(view.hud.title, 'POLYDUNGEON');
   assert.ok(view.hud.lines.some(([key, value]) => key === 'Scene' && value === 'Hub'));
+  assert.ok(view.hud.lines.some(([key, value]) => key === 'Player HP' && value === '100 / 100'));
   assert.ok(view.zones.some((zone) => zone.color === 'portal'));
   assert.equal(view.actors[0].kind, 'player');
 });

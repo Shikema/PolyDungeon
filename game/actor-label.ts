@@ -14,6 +14,12 @@ export interface ActorStatusMetadata {
   maxHp: number;
 }
 
+/** Textual HP is shared by HUD and renderer nameplates; no graphical bar is needed. */
+export function formatHp(hp: number, maxHp: number): string {
+  // Ceil the current value so a living actor with fractional HP never displays 0.
+  return `${Math.max(0, Math.ceil(hp))} / ${Math.max(0, Math.ceil(maxHp))}`;
+}
+
 const DISPLAY_NAMES: Record<string, string> = {
   training_dummy: 'DUMMY',
   trial_guard: 'SENTINEL',

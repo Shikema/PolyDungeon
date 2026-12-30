@@ -26,6 +26,13 @@ The ordinary scenes do not secretly run that AI. Training dummies and the other 
 | Recursive `followUp.next` chains | `AiMemory`/`choosePattern` engine support and `ai.test.ts` | Current field content declares single-step `followUp` plans, not recursive `next` chains. Recursive continuation is therefore test/engine capability, not a live authored sequence. |
 | Synthetic situations and forced pattern hooks | `ai.test.ts`, boss/field tests | These are deterministic test fixtures/debug hooks, not player-facing adaptive behavior. |
 
+## Debug and presentation controls
+
+- **Boss AI** in the debug menu lists the existing patterns eligible for the current phase. **Force next main** and **Force next background** use the controller's existing debug hooks; **Clear forced patterns** restores normal selection. This is a test control, not a new AI behavior.
+- The boss-scene HUD `AI` row shows the live pattern and stage (and intent/chain context when available), rather than only the last decision. The debug panel also keeps a compact live readout.
+- **Simulation** offers `0.25×`, `0.5×`, `1×`, `2×`, `4×`, and `8×`. The below-1 settings scale the fixed-step simulation clock; they are not just rendering labels.
+- HP is textual (`current / max`) in the HUD and actor nameplates. On narrow screens, chunk/zone and other secondary rows are hidden; detailed diagnostics remain available in debug.
+
 ## Explicitly not implemented
 
 - **Deep AI core:** no open-ended tactical search or planning beyond the authored, bounded decision pipeline.
@@ -34,7 +41,7 @@ The ordinary scenes do not secretly run that AI. Training dummies and the other 
 
 ## Verification
 
-- `npm test`: **302/302 unit tests passed**.
+- `npm test`: **305/305 unit tests passed**.
 - `npm run typecheck` and `npm run build`: passed.
-- Browser smoke: **35/35 checks passed** with the sandbox Chromium library path (`LD_LIBRARY_PATH=/tmp/al2023/lib`).
+- Browser smoke: **44/44 checks passed** with the sandbox Chromium library path (`LD_LIBRARY_PATH=/tmp/al2023/lib`).
 - Manual in-game checklist: see `MANUAL_TEST_RANGE.md`.

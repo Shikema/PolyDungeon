@@ -29,7 +29,7 @@ export interface ViewActor {
   half: number;
   color: number; // hex
   alive: boolean;
-  /** Optional presentation metadata for actor nameplates and health bars. */
+  /** Optional presentation metadata for actor nameplates and textual HP. */
   name?: string;
   hp?: number;
   maxHp?: number;

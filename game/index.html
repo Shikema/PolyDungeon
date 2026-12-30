@@ -7,11 +7,22 @@
     <style>
       html, body { margin: 0; padding: 0; height: 100%; background: #0b0f1a; overflow: hidden; font-family: system-ui, sans-serif; color: #e5e7eb; }
       #game { display: block; width: 100vw; height: 100vh; touch-action: none; }
-      .hud { position: fixed; top: 10px; left: 10px; z-index: 10; font-size: 14px; line-height: 1.5; text-shadow: 0 1px 2px #000; pointer-events: none; }
+      .hud { position: fixed; top: 10px; left: 10px; z-index: 10; max-width: min(52vw, 360px); font-size: 14px; line-height: 1.5; text-shadow: 0 1px 2px #000; pointer-events: none; }
+      .hud-title { font-weight: 800; color: #fbbf24; }
+      .hud-line { overflow-wrap: anywhere; }
       .hud b { color: #93c5fd; }
       #msg { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 10; font-weight: 700; font-size: 17px; color: #fde047; text-shadow: 0 2px 4px #000; pointer-events: none; text-align: center; max-width: 92vw; }
       #overlay { position: fixed; top: 45%; left: 50%; transform: translate(-50%, -50%); z-index: 20; padding: 18px 28px; background: rgba(0,0,0,.75); border: 1px solid #334155; border-radius: 10px; font-size: 22px; font-weight: 800; display: none; text-align: center; }
-      .hint { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 12px; color: #94a3b8; text-shadow: 0 1px 2px #000; z-index: 10; pointer-events: none; }
+      .hint { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 92vw; text-align: center; font-size: 12px; color: #94a3b8; text-shadow: 0 1px 2px #000; z-index: 10; pointer-events: none; }
+      @media (max-width: 600px) {
+        .hud { top: 8px; left: 8px; max-width: calc(100vw - 100px); font-size: 12px; line-height: 1.35; }
+        /* Keep HP, boss/AI and statuses; technical/map detail belongs in debug. */
+        .hud-line[data-hud-key="Chunks"],
+        .hud-line[data-hud-key="Zone"],
+        .hud-line[data-hud-key="Dummies alive"],
+        .hud-line[data-hud-key="Enemies"] { display: none; }
+        .hint { bottom: 6px; font-size: 10px; }
+      }
     </style>
   </head>
   <body>

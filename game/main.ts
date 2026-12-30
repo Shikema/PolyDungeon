@@ -12,7 +12,8 @@ import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
 import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
-import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
+import { statusApplyEvent, statusRemoveEvent, damageEvent } from '../engine/core/events.js';
+import { sanitizeTimeScale, scaleElapsedTime } from './simulation-clock.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
 import { summonDebugActor } from './debug-content.js';
@@ -142,9 +143,21 @@ function main(): void {
       const signature = view.hud.title + '|' + view.hud.lines.map((line) => line.join('=')).join('|');
       if (signature !== lastHud) {
         lastHud = signature;
-        hudRoot.innerHTML =
-          `<div style="font-weight:800;color:#fbbf24">${view.hud.title}</div>` +
-          view.hud.lines.map(([key, value]) => `<div>${key}: <b>${value}</b></div>`).join('');
+        const title = document.createElement('div');
+        title.className = 'hud-title';
+        title.textContent = view.hud.title;
+        const rows = view.hud.lines.map(([key, value]) => {
+          const row = document.createElement('div');
+          row.className = 'hud-line';
+          row.dataset.hudKey = key;
+          row.appendChild(document.createTextNode(`${key}: `));
+          const bold = document.createElement('b');
+          bold.textContent = value;
+          row.appendChild(bold);
+          return row;
+        });
+        // textContent keeps map/content labels inert while preserving the same HUD.
+        hudRoot.replaceChildren(title, ...rows);
       }
     }
     if (hudMsg) hudMsg.textContent = view.hud.msg;
@@ -169,6 +182,10 @@ function main(): void {
 
   function currentView(): ViewState {
     return worldSessionView(session);
+  }
+
+  function activeBossField() {
+    return session.scenes.get(session.currentSceneId)?.field;
   }
 
   function stepOnce(cmd: InputCommand): void {
@@ -215,7 +232,10 @@ function main(): void {
     },
     getSpeed: () => simSpeed,
     setSpeed: (speed) => {
-      simSpeed = speed;
+      simSpeed = sanitizeTimeScale(speed);
+      // Do not carry a partial accumulator from the old rate into the new one.
+      acc = 0;
+      last = performance.now();
     },
     teleportTo: (x, y, sceneId) => {
       if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
@@ -227,6 +247,48 @@ function main(): void {
       session.runtime.state.portalConsumed = false;
     },
     getTeleports: () => teleports,
+    getAi: () => {
+      const field = activeBossField();
+      if (!field) return undefined;
+      return {
+        phase: field.ctl.current,
+        forcedMain: field.ctl.forceNextPattern,
+        forcedBackground: field.ctl.forceNextParallelPattern,
+        patterns: field.defs.bossPatterns.all()
+          .filter((pattern) => pattern.phases.includes(field.ctl.current))
+          .map((pattern) => ({
+            id: pattern.id,
+            label: pattern.id,
+            parallel: pattern.parallel === true,
+          })),
+      };
+    },
+    forcePattern: (patternId, slot) => {
+      const field = activeBossField();
+      const pattern = field?.defs.bossPatterns.tryGet(patternId);
+      if (!field || !pattern || !pattern.phases.includes(field.ctl.current)) {
+        showNotice('Этот pattern недоступен в текущей фазе или сцене.', 'info');
+        return;
+      }
+      if (slot === 'background' && pattern.parallel !== true) {
+        showNotice('Для background слота нужен parallel pattern.', 'info');
+        return;
+      }
+      if (slot === 'main' && pattern.parallel === true) {
+        showNotice('Parallel pattern нельзя поставить в main слот.', 'info');
+        return;
+      }
+      if (slot === 'main') field.ctl.forceNextPattern = patternId;
+      else field.ctl.forceNextParallelPattern = patternId;
+      showNotice(`Следующий ${slot === 'main' ? 'main' : 'background'} pattern: ${patternId}.`, 'info');
+    },
+    clearForcedPatterns: () => {
+      const field = activeBossField();
+      if (!field) return;
+      field.ctl.forceNextPattern = null;
+      field.ctl.forceNextParallelPattern = null;
+      showNotice('Принудительные boss patterns очищены.', 'info');
+    },
     getSummons: () => MANUAL_DEBUG_ACTOR_BUTTONS,
     summon: (defId) => {
       const result = summonDebugActor(session, defId);
@@ -258,8 +320,31 @@ function main(): void {
       }
       session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId, targetId, statusId }));
     },
-    applyTestDamage: (amount, damageType = 'physical') => {
-      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType, amount }));
+    clearTestStatuses: () => {
+      const statuses = (session.player.components.statuses ?? []).filter((status) => status.remainingMs > 0);
+      for (const status of statuses) {
+        session.pipe.resolveEvent(session.world, statusRemoveEvent({
+          sourceId: 'debug',
+          targetId: 'player',
+          statusId: status.statusId,
+        }));
+      }
+    },
+    applyTestDamage: (amount, damageType = 'physical', target = 'player') => {
+      let targetId = 'player';
+      if (target === 'enemy') {
+        const enemy = session.targets.find((candidate) =>
+          candidate.alive
+          && candidate.team === 'enemy'
+          && session.world.actors.get(candidate.id) === candidate,
+        );
+        if (!enemy) {
+          showNotice('Нет живой цели для debug-урона.', 'info');
+          return;
+        }
+        targetId = enemy.id;
+      }
+      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId, damageType, amount }));
     },
     killPlayer: () => {
       session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount: 99999 }));
@@ -279,7 +364,7 @@ function main(): void {
   }
 
   function frame(now: number): void {
-    acc += Math.min(100, now - last) * simSpeed;
+    acc += scaleElapsedTime(now - last, simSpeed);
     last = now;
 
     let steps = 0;

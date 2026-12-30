@@ -4,7 +4,7 @@
 // unit tests and is not an automatic WebGL fallback.
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
-import { layoutScreenPlates } from '../actor-label.js';
+import { formatHp, layoutScreenPlates } from '../actor-label.js';
 import type { ScreenRect } from '../actor-label.js';
 import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
@@ -309,14 +309,16 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     const fontSize = Math.max(8, Math.min(12, scale * 0.5));
     const anchors = actors.map((actor) => {
       const ringRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      const width = Math.max(42, Math.min(112, (actor.name?.length ?? 0) * fontSize * 0.62 + 14));
+      const hpText = formatHp(actor.hp ?? 0, actor.maxHp ?? 1);
+      const textLength = Math.max(actor.name?.length ?? 0, hpText.length + 3);
+      const width = Math.max(54, Math.min(140, textLength * fontSize * 0.62 + 14));
       return {
         id: actor.id,
         x: wx(actor.x),
         y: wy(actor.y),
         radius: ringRadius,
         width,
-        height: 24,
+        height: 28,
       };
     });
     const actorObstacles: ScreenRect[] = view.actors.map((actor) => {
@@ -346,7 +348,6 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     for (const actor of actors) {
       const rect = placements.get(actor.id);
       if (!rect || actor.name === undefined || actor.hp === undefined || actor.maxHp === undefined) continue;
-      const ratio = Math.max(0, Math.min(1, actor.hp / actor.maxHp));
       const centerX = rect.x + rect.w / 2;
       ctx!.save();
       ctx!.fillStyle = 'rgba(2, 6, 23, 0.88)';
@@ -359,13 +360,9 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.textBaseline = 'middle';
       ctx!.fillStyle = actor.kind === 'boss' ? '#f0abfc' : '#e2e8f0';
       ctx!.fillText(actor.name, centerX, rect.y + 8, rect.w - 10);
-      const barX = rect.x + 6;
-      const barY = rect.y + 15;
-      const barWidth = rect.w - 12;
-      ctx!.fillStyle = 'rgba(15, 23, 42, 0.96)';
-      ctx!.fillRect(barX, barY, barWidth, 5);
-      ctx!.fillStyle = ratio <= 0.3 ? '#ef4444' : ratio <= 0.6 ? '#f59e0b' : '#22c55e';
-      ctx!.fillRect(barX + 1, barY + 1, (barWidth - 2) * ratio, 3);
+      ctx!.font = `600 ${fontSize}px system-ui, sans-serif`;
+      ctx!.fillStyle = '#cbd5e1';
+      ctx!.fillText(formatHp(actor.hp, actor.maxHp), centerX, rect.y + 20, rect.w - 10);
       ctx!.restore();
     }
   }

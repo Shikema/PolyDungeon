@@ -508,6 +508,21 @@ test('field: view model is complete (actors/zones/walls/hud) and deterministic',
   assert.equal(JSON.stringify(serializeWorld(a.world)), JSON.stringify(serializeWorld(b.world)));
 });
 
+test('field: view exposes textual HP and the live boss AI pattern/stage', () => {
+  const s = createField();
+  s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
+  s.ctl.forceNextPattern = 'slam';
+  stepField(s, idle);
+  const attack = s.ctl.attack;
+  assert.ok(attack, 'the forced boss cast is live');
+  const view = fieldView(s);
+  const playerHp = view.hud.lines.find(([key]) => key === 'Player HP')?.[1] ?? '';
+  assert.equal(playerHp, '100 / 100', 'player HP includes current and maximum values');
+  const ai = view.hud.lines.find(([key]) => key === 'AI')?.[1] ?? '';
+  assert.ok(ai.includes(attack.patternId), `AI readout names the live pattern (${ai})`);
+  assert.ok(ai.includes(attack.stage), `AI readout names the live stage (${ai})`);
+});
+
 test('field: teleport into the court arms the fight; pointInZone sanity for the arena shapes', () => {
   const s = createField();
   s.player.pos = { x: BOSS_COURT.center.x - 8, y: BOSS_COURT.center.y };

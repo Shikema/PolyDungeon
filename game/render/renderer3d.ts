@@ -11,7 +11,7 @@
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
-import { layoutScreenPlates } from '../actor-label.js';
+import { formatHp, layoutScreenPlates } from '../actor-label.js';
 import type { ScreenRect } from '../actor-label.js';
 import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from '../view-state.js';
@@ -367,7 +367,6 @@ function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): voi
   const name = actor.name ?? actor.id;
   const hp = Math.max(0, actor.hp ?? 0);
   const maxHp = actor.maxHp ?? 1;
-  const ratio = Math.max(0, Math.min(1, hp / maxHp));
   context.clearRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = 'rgba(2, 6, 23, 0.88)';
   context.fillRect(0, 0, canvas.width, canvas.height);
@@ -382,16 +381,9 @@ function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): voi
   context.strokeText(name, canvas.width / 2, 23, canvas.width - 32);
   context.fillStyle = actor.kind === 'boss' ? '#f0abfc' : '#e2e8f0';
   context.fillText(name, canvas.width / 2, 23, canvas.width - 32);
-  context.fillStyle = 'rgba(15, 23, 42, 0.94)';
-  context.fillRect(20, 45, 216, 20);
-  context.fillStyle = ratio <= 0.3 ? '#ef4444' : ratio <= 0.6 ? '#f59e0b' : '#22c55e';
-  context.fillRect(22, 47, 212 * ratio, 16);
-  context.strokeStyle = 'rgba(226, 232, 240, 0.55)';
-  context.lineWidth = 2;
-  context.strokeRect(20, 45, 216, 20);
-  context.font = '600 18px system-ui, sans-serif';
+  context.font = '600 26px system-ui, sans-serif';
   context.fillStyle = '#cbd5e1';
-  context.fillText(`${Math.ceil(hp)} / ${maxHp}`, canvas.width / 2, 82);
+  context.fillText(`HP ${formatHp(hp, maxHp)}`, canvas.width / 2, 66, canvas.width - 32);
 }
 
 export interface Renderer3D {

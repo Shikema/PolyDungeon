@@ -8,6 +8,15 @@
 2. Для детерминированных проверок включи **Pause / resume**. Debug teleports и статусные кнопки все равно применяются мгновенно.
 3. Автоматические browser smoke проверки уже проходят; этот список нужен для ручной проверки в живой игре, а не вместо unit/browser тестов.
 
+## Debug menu and HUD
+
+- Debug категории collapsible: **Map**, **Save / load**, **Simulation**, **Boss AI**, **Teleport (player)**, **Test actions**, **Debug summons**. На телефоне технические rows `Chunks`, `Zone`, `Dummies alive` и `Enemies` скрыты; их можно посмотреть в debug readout.
+- **Simulation** содержит `Speed 0.25×` и `Speed 0.5×` для настоящего slow motion, а также `1×`, `2×`, `4×`, `8×` и **Pause / resume**.
+- **Boss AI** доступен в boss scene: текущая фаза, существующие patterns текущей фазы, **Force next main**, **Force next background** и **Clear forced patterns**. Кнопки используют существующие debug hooks controller и не меняют AI правила.
+- **Test actions** дополнены **Damage enemy 25**, **Damage enemy pure 25** и **Clear player statuses**. Урон проходит через combat pipeline; очистка использует explicit `statusRemoveEvent` для активных статусов.
+- HP в HUD и nameplates текстовое `current / max`; графических HP bars больше нет. Строка `AI` в boss scene показывает текущий pattern и stage.
+- Правило для дальнейшей разработки: важная новая механика должна получить debug-кнопку в соответствующей категории и вызывать существующий gameplay/engine API, а не дублировать её логику.
+
 ## Manual range: polygons and entities
 
 | Area | What to check |
@@ -69,6 +78,6 @@ Use **Boss court** debug teleport for these checks. The manual range's static `w
 
 ## Automated evidence
 
-- Unit: **302/302**.
-- Browser: **35/35** real DOM/button checks, including manual portal, summon, cursed/blessed and pure damage.
+- Unit: **305/305**.
+- Browser: **44/44** real DOM/button checks, including manual portal, summon, cursed/blessed, pure damage, slow motion, textual/mobile HUD and AI debug controls.
 - Typecheck and production build: passed.

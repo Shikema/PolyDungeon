@@ -6,7 +6,7 @@
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
-import { actorStatusMetadata } from './actor-label.js';
+import { actorStatusMetadata, formatHp } from './actor-label.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -306,11 +306,24 @@ export function fieldView(s: FieldSession): ViewState {
   }
 
   const summonCount = s.world.summons ? s.world.summons.byId.size : 0;
-  // AI readout: what the boss decided last (pattern), why (dominant intent) and
-  // whether it was a planned chain step.
+  // AI readout: prefer the live cast so the player can see what the boss is doing
+  // now, not only the last pattern it chose. The last decision supplies intent/chain
+  // context when it belongs to that same cast; forced debug casts simply have none.
   const dec = s.ctl.lastDecision ?? null;
-  const intentPart = dec && dec.intent && dec.intent !== dec.patternId ? ` · ${dec.intent}` : '';
-  const aiLine = dec ? `${dec.patternId}${intentPart}${dec.viaChain === true ? ' · chain' : ''}` : '—';
+  const liveAttack = atk ?? bgAtk;
+  const liveDecision = dec && liveAttack && dec.patternId === liveAttack.patternId ? dec : null;
+  const intentPart = liveDecision?.intent && liveDecision.intent !== liveDecision.patternId
+    ? ` · ${liveDecision.intent}`
+    : '';
+  const chainPart = liveDecision?.viaChain === true ? ' · chain' : '';
+  const slotPart = liveAttack === bgAtk && liveAttack !== null ? ' · background' : '';
+  const aiLine = liveAttack
+    ? `${liveAttack.patternId} · ${liveAttack.stage}${slotPart}${intentPart}${chainPart}`
+    : phaseShift
+      ? `phase shift → ${s.ctl.transition?.to ?? '…'}`
+      : s.fight.armed
+        ? 'idle · choosing'
+        : '—';
   const fightLine = !s.boss.alive
     ? 'defeated'
     : s.fight.armed
@@ -335,8 +348,8 @@ export function fieldView(s: FieldSession): ViewState {
       title: 'TEST FIELD',
       lines: [
         ['Dummies alive', `${dummyAlive} / ${dummies.length}`],
-        ['Boss', `${fightLine} · ${Math.max(0, Math.round(s.boss.hp))} / ${s.boss.maxHp}`],
-        ['Player HP', `${Math.max(0, Math.round(s.player.hp))}`],
+        ['Boss', `${fightLine} · ${formatHp(s.boss.hp, s.boss.maxHp)}`],
+        ['Player HP', formatHp(s.player.hp, s.player.maxHp)],
         ['Statuses', statusNames.length ? statusNames.join(' ') : '—'],
         ['AI', s.fight.armed ? aiLine : '—'],
         ['Zone', zoneNote || '—'],
