@@ -1,17 +1,7 @@
 // tests/browser/smoke.mjs
-// Browser smoke test of the built single-file HTML (rendering, HUD, input).
-// Starts the static server on an ephemeral port, loads the built release HTML in
-// headless Chromium (mobile viewport + touch), and verifies:
-//  - the page boots without console/page errors;
-//  - the HUD updates over time (simulation is running);
-//  - the canvas is actually painted (non-zero size);
-//  - the boss is DORMANT until the player walks into the court, and cues appear only
-//    during an active telegraph;
-//  - walking far from the origin keeps rendering (the "everything vanishes" bug);
-//  - debug menu: opens, teleports, pause stops time, simulation speed;
-//  - touch controls exist on a touch device (movement only, no attack button).
-//
-// Run: npm run test:browser   (requires: npx playwright install chromium)
+// Browser smoke for the replacement multi-scene map: boot/render, portals, zones,
+// debug pause, touch input and the far-camera rendering regression.
+// Run: npm run test:browser (requires: npx playwright install chromium).
 
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
@@ -27,41 +17,51 @@ const server = spawn('node', ['scripts/serve.mjs'], {
   env: { ...process.env, PORT: String(PORT) },
   stdio: 'ignore',
 });
-await new Promise((r) => setTimeout(r, 600));
+await new Promise((resolve) => setTimeout(resolve, 600));
 
 async function openDebug(page) {
   await page.evaluate(() => {
-    const bs = [...document.querySelectorAll('button')].filter((x) => x.textContent.includes('DEBUG'));
-    bs[0]?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-  });
-  await page.waitForTimeout(200);
-}
-async function debugClick(page, text) {
-  await page.evaluate((t) => {
-    const b = [...document.querySelectorAll('#debug-menu button')].find((x) => x.textContent.includes(t));
-    b?.click();
-  }, text);
-  await page.waitForTimeout(250);
-}
-async function closeDebug(page) {
-  await page.evaluate(() => {
-    const c = [...document.querySelectorAll('#debug-menu button')].find((x) => x.textContent.includes('close'));
-    c?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    const button = [...document.querySelectorAll('button')].find((item) => item.textContent.includes('DEBUG'));
+    button?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   });
   await page.waitForTimeout(150);
+}
+
+async function debugClick(page, text) {
+  await page.evaluate((wanted) => {
+    const button = [...document.querySelectorAll('#debug-menu button')].find((item) => item.textContent.includes(wanted));
+    button?.click();
+  }, text);
+  await page.waitForTimeout(200);
+}
+
+async function closeDebug(page) {
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll('#debug-menu button')].find((item) => item.textContent.includes('close'));
+    button?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  });
+  await page.waitForTimeout(120);
+}
+
+async function currentScene(page) {
+  return page.evaluate(() => window.__pd?.session.currentSceneId ?? 'missing');
+}
+
+async function playerHp(page) {
+  return page.evaluate(() => window.__pd?.session.player.hp ?? -1);
 }
 
 try {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 420, height: 860 }, hasTouch: true, isMobile: true });
   const errors = [];
-  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-  page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+  page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
 
   await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: 'load' });
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1000);
 
   const boot = await page.evaluate(() => ({
     hud: document.querySelector('.hud')?.textContent ?? '',
@@ -70,116 +70,93 @@ try {
     errBanner: document.getElementById('err')?.textContent ?? '',
   }));
   ok(errors.length === 0, `no page/console errors${errors.length ? ` (${errors.join(' | ')})` : ''}`);
-  ok(boot.hud.includes('TEST FIELD'), 'HUD shows the main field title');
-  ok(boot.hud.includes('dormant'), 'boss starts DORMANT on the main map');
+  ok(boot.hud.includes('POLYDUNGEON') && boot.hud.includes('Hub'), 'HUD shows the new hub map');
   ok(boot.canvasW > 0 && boot.canvasH > 0, 'canvas has non-zero size');
   ok(!boot.errBanner.includes('Ошибка запуска'), 'no startup error banner');
 
-  // Dormant boss: NO boss cue text while walking the main square.
-  await page.waitForTimeout(2000);
-  const msgFar = await page.evaluate(() => document.getElementById('msg')?.textContent ?? '');
-  ok(msgFar === '', 'no boss cue text while away from the court (dormant)');
-
-  // Touch controls: virtual stick only (no attack button).
   const ui = await page.evaluate(() => ({
-    hasButton: [...document.querySelectorAll('div')].some((d) => d.textContent === '⚔'),
+    hasAttackButton: [...document.querySelectorAll('div')].some((item) => item.textContent === '⚔'),
     hint: document.getElementById('hint')?.textContent ?? '',
   }));
-  ok(!ui.hasButton, 'no attack button (attack is automatic)');
+  ok(!ui.hasAttackButton, 'no attack button (attack is automatic)');
   ok(/drag/i.test(ui.hint), 'hint explains drag-to-move');
 
-  // Walking works and the actor stays rendered far from (0,0): the "vanish" regression.
-  const before = await page.evaluate(() => document.querySelector('.hud')?.textContent ?? '');
-  await page.mouse.move(120, 600);
-  await page.mouse.down();
-  await page.mouse.move(200, 600, { steps: 6 });
-  await page.waitForTimeout(600);
-  await page.mouse.up();
-  ok(before.includes('Player HP'), 'player HP HUD present');
+  // A debug scene teleport lands in the chill field and applies its status.
+  await openDebug(page);
+  await debugClick(page, 'Training chill');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'training', 'debug teleport changes to training scene');
+  const chillHud = await page.evaluate(() => document.querySelector('.hud')?.textContent ?? '');
+  ok(chillHud.includes('chilled'), 'training chill zone applies status');
 
-  // Teleport far from the origin (Far corner) and confirm the renderer still paints
-  // the player: sample the center of the canvas via a screenshot pixel scan.
+  // Use the real hub portal, not just the debug scene-switch API.
+  await openDebug(page);
+  await debugClick(page, 'Hub training portal');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'training', 'walking into a hub portal changes scene');
+
+  // Pause must stop the active scene clock.
+  await openDebug(page);
+  await debugClick(page, 'Pause');
+  const timeA = await page.evaluate(() => document.querySelector('#debug-menu div')?.textContent ?? '');
+  await page.waitForTimeout(450);
+  const timeB = await page.evaluate(() => document.querySelector('#debug-menu div')?.textContent ?? '');
+  const timeOf = (text) => Number((text.match(/t: ([0-9.]+)s/) || [])[1] ?? -1);
+  ok(timeOf(timeA) === timeOf(timeB) && timeOf(timeA) > 0, 'debug: pause stops simulation time');
+  await debugClick(page, 'Pause');
+
+  // Safe core protects against the overlapping danger circle; danger hurts outside it.
+  await debugClick(page, 'Trial safe');
+  await page.waitForTimeout(250);
+  const safeHp = await playerHp(page);
+  await page.waitForTimeout(450);
+  ok((await playerHp(page)) === safeHp, 'safe core suppresses trial damage');
+  await debugClick(page, 'Trial danger');
+  await page.waitForTimeout(300);
+  ok((await playerHp(page)) < safeHp, 'trial danger damages outside the safe core');
+  await closeDebug(page);
+
+  // Restart and verify the status debug path still uses the same pipeline.
+  await openDebug(page);
+  await debugClick(page, 'Restart');
+  for (let i = 0; i < 5; i++) await debugClick(page, 'Apply chilled');
+  await closeDebug(page);
+  await page.waitForTimeout(250);
+  const frozenHud = await page.evaluate(() => document.querySelector('.hud')?.textContent ?? '');
+  ok(frozenHud.includes('frozen'), 'five chill applications produce frozen status');
+
+  // Far-camera regression: the player must remain painted away from the origin.
   await openDebug(page);
   await debugClick(page, 'Far corner');
   await closeDebug(page);
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(350);
   const farShot = await page.screenshot();
-  // PNG pixel scan: count blue-ish pixels (player #3b82f6) on the screenshot using
-  // a tiny canvas inside the page (no image deps needed).
-  const blueCount = await page.evaluate(async (b64) => {
-    const img = new Image();
-    img.src = 'data:image/png;base64,' + b64;
-    await new Promise((r) => (img.onload = r));
-    const c = document.createElement('canvas');
-    c.width = img.width;
-    c.height = img.height;
-    const x = c.getContext('2d');
-    x.drawImage(img, 0, 0);
-    const d = x.getImageData(0, 0, c.width, c.height).data;
-    let n = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      if (b > 150 && b > r + 50 && g < 170) n++;
+  const blueCount = await page.evaluate(async (base64) => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + base64;
+    await new Promise((resolve) => { image.onload = resolve; });
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      if (b > 150 && b > r + 50 && g < 170) count += 1;
     }
-    return n;
+    return count;
   }, farShot.toString('base64'));
-  ok(blueCount > 30, `player is still rendered far from the origin (blue px=${blueCount})`);
-  const hudFar = await page.evaluate(() => document.querySelector('.hud')?.textContent ?? '');
-  ok(hudFar.includes('Boss: dormant'), 'boss stays dormant at the far corner');
+  ok(blueCount > 30, `player remains rendered in the far corner (blue px=${blueCount})`);
 
-  // Teleport to the court → the fight arms and a telegraph cue appears.
-  await openDebug(page);
-  await debugClick(page, 'Boss court');
-  await closeDebug(page);
-  await page.waitForTimeout(700);
-  const hudCourt = await page.evaluate(() => document.querySelector('.hud')?.textContent ?? '');
-  ok(hudCourt.includes('engaged'), 'entering the court arms the boss fight');
-  let sawCue = false;
-  let firstCue = '';
-  for (let i = 0; i < 40 && !sawCue; i++) {
-    await page.waitForTimeout(200);
-    const msg = await page.evaluate(() => document.getElementById('msg')?.textContent ?? '');
-    // The punish-window text is not a telegraph cue: keep polling for a real cast cue.
-    if (msg.length > 0 && !/PUNISH WINDOW/.test(msg)) {
-      sawCue = true;
-      firstCue = msg;
-    }
-  }
-  ok(sawCue, 'telegraph cue appears while the fight is engaged');
-  // Pattern ORDER is random now (seeded), so the first cue is any phase_1 cast:
-  // the aimed casts (CLEAVE / CHARGE / BOLT) or the AoE patterns (SLAM / QUAKE / CROSS).
-  ok(
-    /SLAM|CLEAVE|CHARGE|QUAKE|BOLT|CROSS|HOOK/.test(firstCue) && !/SPIN|ENRAGE/.test(firstCue),
-    `first cue is a phase_1 cast (got: "${firstCue}")`,
-  );
-
-  // Pause stops simulation time.
-  await openDebug(page);
-  await debugClick(page, 'Pause');
-  const tA = await page.evaluate(() => document.querySelector('#debug-menu div')?.textContent ?? '');
-  await page.waitForTimeout(500);
-  const tB = await page.evaluate(() => document.querySelector('#debug-menu div')?.textContent ?? '');
-  const timeOf = (s) => Number((s.match(/t: ([0-9.]+)s/) || [])[1] ?? -1);
-  ok(timeOf(tA) === timeOf(tB) && timeOf(tA) > 0, 'debug: pause stops simulation time');
-  await debugClick(page, 'Pause');
-
-  // Statuses through the debug menu: chill 1 stack → slowed; 5 applications → frozen.
-  await debugClick(page, 'Apply chilled');
-  await debugClick(page, 'Apply chilled');
-  await debugClick(page, 'Apply chilled');
-  await debugClick(page, 'Apply chilled');
-  await debugClick(page, 'Apply chilled');
-  await closeDebug(page);
-  await page.waitForTimeout(300);
-  const hudFrozen = await page.evaluate(() => document.querySelector('.hud')?.textContent ?? '');
-  ok(hudFrozen.includes('frozen'), 'five chill stacks freeze the player (frozen status in HUD)');
-
-  // Canvas context exists.
   const painted = await page.evaluate(() => {
-    const c = document.getElementById('game');
-    if (!c) return false;
+    const canvas = document.getElementById('game');
+    if (!canvas) return false;
     try {
-      return !!(c.getContext('webgl2') || c.getContext('2d'));
+      return !!(canvas.getContext('webgl2') || canvas.getContext('2d'));
     } catch {
       return false;
     }

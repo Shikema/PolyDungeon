@@ -11,6 +11,7 @@ const COLORS: Record<string, string> = {
   'status-burn': '#f97316',
   ideas: '#64748b',
   link: '#93c5fd',
+  portal: '#a78bfa',
 };
 
 export interface Renderer2D {

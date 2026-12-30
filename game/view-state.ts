@@ -8,7 +8,7 @@ export interface ViewZone {
   shape: ZoneShape;
   /** World-space center of the zone. */
   offset?: { x: number; y: number };
-  color: 'danger' | 'safe' | 'status-slow' | 'status-burn' | 'ideas' | 'link';
+  color: 'danger' | 'safe' | 'status-slow' | 'status-burn' | 'ideas' | 'link' | 'portal';
   label?: string;
   /** Telegraph growth (0..1): radius is shown as fullR * growth. Only for circles. */
   radius: number;

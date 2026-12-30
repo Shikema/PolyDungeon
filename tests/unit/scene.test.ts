@@ -1,0 +1,191 @@
+// tests/unit/scene.test.ts
+// Executable specification for the multi-scene engine and the replacement map.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { pointInSceneArea, validateSceneCatalog, type SceneCatalog } from '../../engine/core/scene.js';
+import {
+  createSceneRuntime,
+  deserializeSceneRuntime,
+  serializeSceneRuntime,
+  tickScene,
+} from '../../engine/sim/scene.js';
+import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
+import { createWorldSession, goToWorldScene, stepWorldSession, type WorldSession } from '../../game/world.js';
+import { worldSessionView } from '../../game/world-view.js';
+import { WORLD_SCENE_CATALOG } from '../../game/content/scenes.js';
+
+const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
+
+function run(s: WorldSession, steps = 1): void {
+  for (let i = 0; i < steps; i++) stepWorldSession(s, idle);
+}
+
+function tinyCatalog(): SceneCatalog {
+  return {
+    initialSceneId: 'a',
+    scenes: [
+      {
+        id: 'a',
+        label: 'A',
+        bounds: { minX: -10, minY: -10, maxX: 10, maxY: 10 },
+        spawn: { x: 0, y: 5 },
+        zones: [{ id: 'a_zone', label: 'A zone', area: { shape: 'rect', x: 0, y: 0, w: 4, h: 4 }, kind: 'info' }],
+        portals: [
+          {
+            id: 'a_to_b',
+            label: 'B',
+            area: { shape: 'rect', x: 5, y: 0, w: 2, h: 2 },
+            toSceneId: 'b',
+            spawn: { x: 0, y: 0 },
+          },
+        ],
+      },
+      {
+        id: 'b',
+        label: 'B',
+        bounds: { minX: -10, minY: -10, maxX: 10, maxY: 10 },
+        spawn: { x: 0, y: 0 },
+        portals: [
+          {
+            id: 'b_to_a',
+            label: 'A',
+            area: { shape: 'rect', x: 0, y: 0, w: 2, h: 2 },
+            toSceneId: 'a',
+            spawn: { x: 5, y: 0 },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test('scene: catalog validation and area geometry', () => {
+  assert.deepEqual(validateSceneCatalog(WORLD_SCENE_CATALOG), []);
+  assert.equal(pointInSceneArea({ x: 1, y: 1 }, { shape: 'rect', x: 0, y: 0, w: 4, h: 4 }), true);
+  assert.equal(pointInSceneArea({ x: 3, y: 0 }, { shape: 'rect', x: 0, y: 0, w: 4, h: 4 }), false);
+  assert.equal(pointInSceneArea({ x: 1, y: 0 }, { shape: 'circle', x: 0, y: 0, radius: 1 }), true);
+
+  const invalid = tinyCatalog();
+  invalid.scenes[0].portals![0].toSceneId = 'missing';
+  assert.ok(validateSceneCatalog(invalid).some((error) => error.includes('missing scene')));
+});
+
+test('scene: portals change scene and destination portal cannot bounce instantly', () => {
+  const runtime = createSceneRuntime(tinyCatalog());
+  const transition = tickScene(runtime, { x: 5, y: 0 });
+  assert.equal(transition.transition?.toSceneId, 'b');
+  assert.equal(runtime.state.currentSceneId, 'b');
+  assert.deepEqual(transition.transition?.spawn, { x: 0, y: 0 });
+
+  // The destination spawn is inside the return portal, but it is consumed on entry.
+  assert.equal(tickScene(runtime, { x: 0, y: 0 }).transition, null);
+  assert.equal(runtime.state.currentSceneId, 'b');
+  tickScene(runtime, { x: 4, y: 4 });
+  assert.equal(tickScene(runtime, { x: 0, y: 0 }).transition?.toSceneId, 'a');
+});
+
+test('scene: zone enter/exit and runtime snapshot round-trip', () => {
+  const runtime = createSceneRuntime(tinyCatalog());
+  const entered = tickScene(runtime, { x: 0, y: 0 });
+  assert.deepEqual(entered.activeZoneIds, ['a_zone']);
+  assert.deepEqual(entered.enteredZoneIds, ['a_zone']);
+  assert.deepEqual(tickScene(runtime, { x: 0, y: 0 }).enteredZoneIds, []);
+  assert.deepEqual(tickScene(runtime, { x: 8, y: 8 }).exitedZoneIds, ['a_zone']);
+
+  const snapshot = serializeSceneRuntime(runtime);
+  const restored = deserializeSceneRuntime(tinyCatalog(), snapshot);
+  assert.deepEqual(serializeSceneRuntime(restored), snapshot);
+});
+
+test('world: replacement map starts in hub and exposes scene view', () => {
+  const session = createWorldSession();
+  assert.equal(session.currentSceneId, 'hub');
+  assert.equal(session.scenes.size, 3);
+  assert.equal(session.targets.length, 0);
+  const view = worldSessionView(session);
+  assert.equal(view.hud.title, 'POLYDUNGEON');
+  assert.ok(view.hud.lines.some(([key, value]) => key === 'Scene' && value === 'Hub'));
+  assert.ok(view.zones.some((zone) => zone.color === 'portal'));
+  assert.equal(view.actors[0].kind, 'player');
+});
+
+test('world: portal transfers player and preserves scene actor state', () => {
+  const session = createWorldSession();
+  goToWorldScene(session, 'training');
+  const dummy = session.targets.find((target) => target.id === 'training_dummy_0')!;
+  dummy.hp = 17;
+
+  goToWorldScene(session, 'hub');
+  goToWorldScene(session, 'training');
+  assert.equal(session.targets.find((target) => target.id === 'training_dummy_0')!.hp, 17);
+
+  session.player.pos = { x: -10, y: 0 };
+  // Explicitly return to hub first, then use the real hub portal.
+  goToWorldScene(session, 'hub');
+  session.player.pos = { x: -10, y: 0 };
+  session.runtime.state.portalConsumed = false;
+  run(session);
+  assert.equal(session.currentSceneId, 'training');
+  assert.deepEqual(session.player.pos, { x: -17, y: 10 });
+  assert.equal(session.scenes.get('hub')!.world.actors.has('player'), false);
+  assert.equal(session.world.actors.has('player'), true);
+  run(session);
+  assert.equal(session.currentSceneId, 'training', 'destination portal does not bounce');
+});
+
+test('world: status zones use the combat pipeline', () => {
+  const session = createWorldSession();
+  goToWorldScene(session, 'training');
+  session.player.pos = { x: -7, y: -6 };
+  run(session);
+  const chilled = session.player.components.statuses?.find((status) => status.statusId === 'chilled');
+  assert.ok(chilled);
+  assert.equal(chilled.stacks, 1);
+
+  session.player.pos = { x: 7, y: -6 };
+  run(session);
+  assert.ok(session.player.components.statuses?.some((status) => status.statusId === 'burning'));
+  const hpBeforeDot = session.player.hp;
+  run(session, 70);
+  assert.ok(session.player.hp < hpBeforeDot, 'burning zone ticks DoT through the simulation');
+});
+
+test('world: safe core suppresses danger damage, danger zone still hurts', () => {
+  const session = createWorldSession();
+  goToWorldScene(session, 'trial');
+  session.player.pos = { x: 4, y: 0 };
+  const safeHp = session.player.hp;
+  run(session, 120);
+  assert.equal(session.player.hp, safeHp, 'safe core protects from the overlapping danger circle');
+
+  session.player.pos = { x: 10, y: 0 };
+  const before = session.player.hp;
+  run(session);
+  assert.ok(session.player.hp < before, 'outside the safe core the danger zone deals damage');
+});
+
+test('world: auto-attack damages a nearby training dummy', () => {
+  const session = createWorldSession();
+  goToWorldScene(session, 'training');
+  const dummy = session.targets.find((target) => target.id === 'training_dummy_1')!;
+  const before = dummy.hp;
+  session.player.pos = { x: 0, y: 9 };
+  run(session);
+  assert.equal(dummy.hp, before - 25);
+});
+
+test('world: fixed-step scene simulation is deterministic', () => {
+  const a = createWorldSession();
+  const b = createWorldSession();
+  for (let i = 0; i < 30; i++) {
+    const command = [{ actorId: 'player', moveX: i % 2 === 0 ? 1 : 0, moveY: 0 }];
+    stepWorldSession(a, command);
+    stepWorldSession(b, command);
+  }
+  assert.deepEqual(serializeSceneRuntime(a.runtime), serializeSceneRuntime(b.runtime));
+  assert.deepEqual(a.player.pos, b.player.pos);
+  assert.equal(a.world.timeMs, b.world.timeMs);
+  assert.ok(Math.abs(a.world.timeMs - 30 * FIXED_STEP_MS) < 1e-6);
+});

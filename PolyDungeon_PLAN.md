@@ -153,6 +153,14 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 
 ## Статус выполнения (обновлено 2026-12-30)
 
+- [x] **Multi-scene engine + новая карта (2026-12-30):** активная карта заменена на
+  `hub` + `training` + `trial`. `engine/core/scene.ts` содержит data contracts и валидацию,
+  `engine/sim/scene.ts` — детерминированный scene runtime (enter/exit зон, порталы, защита
+  от instant-bounce), `engine/sim/scene-effects.ts` — эффекты зон через combat pipeline,
+  `game/world.ts` — World каждой сцены и перенос игрока, `game/content/scenes.ts` — контент.
+  Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки; старая field/boss
+  модель остаётся legacy-регрессией. **214/214 unit tests**; browser smoke обновлён.
+  Chunk loading, сохранение между save-сессиями и экономика/лут остаются будущей работой.
 - [x] **Шаг 1 — каркас проекта** — `package.json`, `tsconfig.json`, зависимости.
 - [x] **Шаг 2 — Engine definitions + model interfaces + validation-тесты** — ВЫПОЛНЕНО:
   - `engine/core/`: `types.ts`, `math.ts`, `rng.ts`, `schema.ts`, `registry.ts`, `config.ts`
@@ -568,7 +576,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 - [ ] **Очередь идей боёв (rogue-like × souls-like) — не реализовано:**
 
      Q3. **Композитные паттерны**: биты с несколькими зонами/пересечением безопасных зон
-         (полоса + кольцо; сейф = пересечение). Сейчас бит = одна dangerArea.
+         (полоса + кольцо; сейф = пересечение). Scene-zone safe suppression уже есть в новой карте;
+         для boss pattern бит по-прежнему описывает одну dangerArea — композитный Q3 не завершён.
      Q4. **Статусные правила-поля**: «проклятие» (получаешь ×1.3, наносишь ×1.2),
          «кровотечение» (движение в красной зоне добавляет стак) — через существующий
          statusApply + damageTaken/DealtMultiplier.
@@ -630,8 +639,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 ## Направление продукта (2026-12-30)
 
 - Целевая форма — браузерная RPG: хаб/локации → бой с мелкими мобами (ресурсы) → вход на арены с боссами.
-- Карта не ограничена размером мира: ограничивают видимые/активные сущности и память. Стратегия —
-  зоны/чанки с загрузкой/выгрузкой, culling через spatial hash, инстансинг; арена = World с bounds,
-  оверворлд = отдельные World-сцены с порталами; состояние между сценами — через persistence.
+- Карта не ограничена размером мира: ограничивают видимые/активные сущности и память. Первый
+  multi-scene increment реализован (отдельные World-сцены + порталы); chunk loading/выгрузка,
+  culling через spatial hash, инстансинг и сохранение состояния между save-сессиями — следующие шаги.
 - Модификаторы карт (бафы/дебафы к типам урона) — данные ArenaDef + чистая стадия в previewDamage.
 - Экономика/лут/XP не реализованы.

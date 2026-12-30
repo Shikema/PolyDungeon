@@ -11,3 +11,4 @@ export * from './definitions.js';
 export * from './combat-contracts.js';
 export * from './combat.js';
 export * from './status.js';
+export * from './scene.js';
