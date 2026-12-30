@@ -23,7 +23,7 @@ import type { Vec2 } from '../core/math.js';
 import { dist } from '../core/math.js';
 import { bossAttackEvent, damageEvent, executeEvent } from '../core/events.js';
 import { spawnSummons, clearSummons } from './summons.js';
-import { buildAiSituation, choosePattern, createAiMemory, dropPendingFollowUp, rememberCast, samplePlanFrozen, type AiMemory, type AiProfile } from './ai.js';
+import { buildAiSituation, choosePattern, createAiMemory, dropPendingFollowUp, onCooldown, rememberCast, samplePlanFrozen, type AiMemory, type AiProfile } from './ai.js';
 import { speedMultiplier } from '../core/status.js';
 import { applyPull, clearPulls } from './pulls.js';
 import { segmentBlocked } from './collision.js';
@@ -140,6 +140,10 @@ export interface BossController {
   /** Explicit current phase (kept in sync with the boss actor's `phase`). */
   current: PhaseId;
   attack: BossAttackState | null;
+  /** Background (parallel-threat) attack slot; null when no background cast is live. */
+  backgroundAttack: BossAttackState | null;
+  /** Whether parallel (background) threats may run alongside the main cast. */
+  parallelThreats: boolean;
   /** Deferred transition (requested while an attack or phase shift was in progress). */
   pendingPhase: PhaseId | null;
   /** Duration of the invulnerable phase-shift window (ms); 0 = disabled. */
@@ -150,7 +154,9 @@ export interface BossController {
   patternCursor: number;
   /** Test/debug hook: when set, the next pattern started is THIS id (bypassing the roll). */
   forceNextPattern: string | null;
-  /** The last pattern started (used by the AI to avoid immediate repeats). */
+  /** Test/debug hook for the background slot (same semantics as forceNextPattern). */
+  forceNextParallelPattern: string | null;
+  /** The last MAIN-rotation pattern started (background casts do not overwrite it). */
   lastPatternId: string | null;
   /** AI decision memory (recent casts, cooldowns, novelty, chain flags). */
   aiMemory: AiMemory;
@@ -158,6 +164,14 @@ export interface BossController {
   aiProfile: AiProfile;
   /** Last AI decision (best pattern + scores + intent/chain flags) — tests/debug. */
   lastDecision?: {
+    patternId: string;
+    score: number;
+    ranked: Array<{ id: string; score: number }>;
+    intent?: string;
+    viaChain?: boolean;
+  } | null;
+  /** Last BACKGROUND-slot decision (same shape as lastDecision; debug/tests). */
+  lastParallelDecision?: {
     patternId: string;
     score: number;
     ranked: Array<{ id: string; score: number }>;
@@ -183,6 +197,8 @@ export interface CreateBossControllerOptions {
   aiProfile?: AiProfile;
   /** Invulnerable phase-shift window on every transition (default 0 = disabled). */
   phaseTransitionMs?: number;
+  /** Allow background (parallel) threats next to the main cast (default false). */
+  parallelThreats?: boolean;
 }
 
 export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
@@ -198,15 +214,19 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     initialPhase: boss.phase,
     current: boss.phase,
     attack: null,
+    backgroundAttack: null,
+    parallelThreats: opts.parallelThreats ?? false,
     pendingPhase: null,
     phaseTransitionMs: opts.phaseTransitionMs ?? 0,
     transition: null,
     patternCursor: 0,
     forceNextPattern: null,
+    forceNextParallelPattern: null,
     lastPatternId: null,
     aiMemory: createAiMemory(),
     aiProfile: opts.aiProfile ?? 'full',
     lastDecision: null,
+    lastParallelDecision: null,
     recoveryScaleByPhase: opts.recoveryScaleByPhase ? { ...opts.recoveryScaleByPhase } : {},
     phaseTriggers: opts.phaseTriggers ? [...opts.phaseTriggers] : [],
     defs: opts.defs,
@@ -434,12 +454,14 @@ export function resetBossFight(world: World, controller: BossController): void {
   const boss = world.actors.get(controller.bossId);
   controller.current = controller.initialPhase;
   controller.attack = null;
+  controller.backgroundAttack = null;
   controller.pendingPhase = null;
   controller.transition = null;
   controller.patternCursor = 0;
   controller.lastPatternId = null;
   controller.aiMemory = createAiMemory();
   controller.lastDecision = null;
+  controller.lastParallelDecision = null;
   if (boss) {
     boss.hp = boss.maxHp;
     boss.phase = controller.initialPhase;
@@ -489,7 +511,7 @@ export function requestPhaseTransition(
   if (expected === null || to !== expected) {
     return { ok: false, reason: `cannot skip phases: only '${expected ?? 'none'}' is allowed from '${controller.current}'` };
   }
-  if (controller.attack !== null || controller.transition !== null) {
+  if (controller.attack !== null || controller.backgroundAttack !== null || controller.transition !== null) {
     // Defer: the current attack or phase-shift window must complete first.
     controller.pendingPhase = to;
     return { ok: true, deferred: true, reason: `deferred until the current attack/transition completes` };
@@ -538,14 +560,28 @@ export function isPhaseTransition(controller: BossController): boolean {
   return controller.transition !== null;
 }
 
-/** Is the boss currently inside its recovery/punish window? */
+/** Is the boss currently inside its recovery/punish window (either slot)? */
 export function isPunishWindow(controller: BossController): boolean {
-  return controller.attack !== null && controller.attack.stage === 'recovery';
+  return (
+    (controller.attack !== null && controller.attack.stage === 'recovery') ||
+    (controller.backgroundAttack !== null && controller.backgroundAttack.stage === 'recovery')
+  );
 }
 
-/** Current stage of the boss attack (or null when idle). */
+/** Current stage of the MAIN boss attack (or null when the main slot is idle). */
 export function bossStage(controller: BossController): BossAttackStage | null {
   return controller.attack ? controller.attack.stage : null;
+}
+
+/**
+ * All live attack states, main slot first (max 2: one main + one background).
+ * Empty when the boss is idle (or inside a phase shift).
+ */
+export function activeAttacks(controller: BossController): BossAttackState[] {
+  const out: BossAttackState[] = [];
+  if (controller.attack !== null) out.push(controller.attack);
+  if (controller.backgroundAttack !== null) out.push(controller.backgroundAttack);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +590,16 @@ export function bossStage(controller: BossController): BossAttackStage | null {
 
 function patternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
   return defs.bossPatterns.all().filter((p) => p.phases.includes(phase));
+}
+
+/** Main-rotation pool for a phase: non-parallel patterns only. */
+function mainPatternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
+  return patternsForPhase(defs, phase).filter((pt) => pt.parallel !== true);
+}
+
+/** Background pool for a phase: patterns flagged `parallel: true` only. */
+function parallelPatternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
+  return patternsForPhase(defs, phase).filter((pt) => pt.parallel === true);
 }
 
 /**
@@ -566,32 +612,43 @@ function syncCasterInvulnerability(boss: Actor, controller: BossController): voi
     boss.invulnerable = true;
     return;
   }
-  const state = controller.attack;
-  if (state === null || state.stage === 'recovery') {
-    if (boss.invulnerable) boss.invulnerable = false;
-    return;
+  // Untouchable while ANY live beat (main or background) casts invulnerably in its
+  // telegraph/active window; recovery beats never grant it (punish window stays open).
+  let invulnerable = false;
+  for (const state of [controller.attack, controller.backgroundAttack]) {
+    if (state === null || state.stage === 'recovery') continue;
+    const beats = patternBeats(patternOf(controller.defs, state.patternId));
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, state.stageIndex))];
+    if (beat?.invulnerableWhileCasting === true) {
+      invulnerable = true;
+      break;
+    }
   }
-  const beats = patternBeats(patternOf(controller.defs, state.patternId));
-  const beat = beats[Math.max(0, Math.min(beats.length - 1, state.stageIndex))];
-  boss.invulnerable = beat?.invulnerableWhileCasting === true;
+  boss.invulnerable = invulnerable;
 }
 
+/** Which attack slot a cast is started in (main rotation vs background threat). */
+type AttackSlot = 'main' | 'parallel';
+
 /**
- * Pick the next pattern for the current phase: the AI DECIDES by the situation
+ * Pick the next pattern for the current phase and slot: the AI DECIDES by the situation
  * (player distance, recent usage, adds) — see engine/sim/ai.ts. Deterministic: the
- * only randomness is a seeded jitter roll for tie-breaking.
+ * only randomness is a seeded jitter roll for tie-breaking. The decision is recorded
+ * in the slot's readout (`lastDecision` / `lastParallelDecision`).
  */
 function pickPattern(
   world: World,
   controller: BossController,
   candidates: BossPatternDef[],
+  slot: AttackSlot,
   origin?: { x: number; y: number },
-): BossPatternDef {
-  if (controller.forceNextPattern !== null) {
-    const forced = controller.forceNextPattern;
-    controller.forceNextPattern = null;
+): { pattern: BossPatternDef; viaChain: boolean } | null {
+  const forced = slot === 'main' ? controller.forceNextPattern : controller.forceNextParallelPattern;
+  if (slot === 'main') controller.forceNextPattern = null;
+  else controller.forceNextParallelPattern = null;
+  if (forced !== null) {
     const found = candidates.find((c) => c.id === forced) ?? controller.defs.bossPatterns.tryGet(forced);
-    if (found) return found;
+    if (found) return { pattern: found, viaChain: false };
   }
   const boss = world.actors.get(controller.bossId);
   const at = origin ?? (boss ? boss.pos : { x: 0, y: 0 });
@@ -603,125 +660,104 @@ function pickPattern(
     }
   }
   const sit = buildAiSituation(world, at, controller.aiMemory, adds, world.rng.next(), controller.current);
-  const decision = choosePattern(candidates, sit, {
+  // The background slot has no "must act" obligation: patterns still on their AI
+  // cooldown are skipped entirely (the slot idles until one is ready), instead of
+  // the main rotation's ignore-all-gates fallback.
+  let pool = candidates;
+  if (slot === 'parallel') {
+    pool = candidates.filter((c) => !onCooldown(c, sit));
+    if (pool.length === 0) return null;
+  }
+  const decision = choosePattern(pool, sit, {
     profile: controller.aiProfile,
     lookup: (id) => controller.defs.bossPatterns.tryGet(id),
   });
-  if (!decision) return candidates[world.rng.int(candidates.length)];
-  controller.lastDecision = {
+  if (!decision) return { pattern: pool[world.rng.int(pool.length)], viaChain: false };
+  const record = {
     patternId: decision.pattern.id,
     score: decision.score,
     ranked: decision.ranked,
     ...(decision.intent !== undefined ? { intent: decision.intent } : {}),
     ...(decision.viaChain === true ? { viaChain: true } : {}),
   };
-  return decision.pattern;
+  if (slot === 'main') controller.lastDecision = record;
+  else controller.lastParallelDecision = record;
+  return { pattern: decision.pattern, viaChain: decision.viaChain === true };
 }
 
 /**
- * Advance the boss controller by `dtMs`.
- * Order inside one tick: phase triggers → apply pending transition (only when idle) →
- * advance/start the attack state machine. All damage/execution goes through the
- * pipeline (single combat-event path).
+ * Try to start a cast in the given slot (main rotation or background threat).
+ * The bossAttack event flows through the pipeline (phase-gated acceptance); a
+ * rejected or malformed cast starts nothing (memory is still updated, as before).
+ * Returns true when a new attack state was installed.
  */
-export function tickBoss(world: World, controller: BossController, dtMs: number, pipeline: CombatPipeline): void {
-  const boss = world.actors.get(controller.bossId);
-  if (!boss || !isAlive(boss)) {
-    controller.attack = null;
-    if (boss && boss.invulnerable) boss.invulnerable = false;
-    return;
-  }
-
-  // 0. Chain sampler: remember whether the player was unable to move at ANY moment
-  //    since the last cast (freeze/stun) — `onlyIfFrozen` follow-ups read this; an
-  //    armed plan also samples its own frozen flag while it waits.
-  samplePlanFrozen(world, controller.aiMemory);
-  if (!controller.aiMemory.frozenSinceLastCast) {
-    for (const a of world.actors.values()) {
-      if (!a.alive || a.team !== 'player') continue;
-      if (speedMultiplier(a) === 0) controller.aiMemory.frozenSinceLastCast = true;
-      break;
-    }
-  }
-
-  // 0b. Active phase-shift window: the boss is invulnerable, has no attack state and
-  //     cannot start a new pattern until the window elapses.
-  if (controller.transition !== null) {
-    const used = Math.min(dtMs, controller.transition.remainingMs);
-    controller.transition.remainingMs -= used;
-    dtMs -= used;
-    if (controller.transition.remainingMs > 0) {
-      boss.invulnerable = true;
-      return;
-    }
-    controller.transition = null;
-    boss.invulnerable = false;
-    if (dtMs <= 0) return;
-  }
-
-  // 1. Content-provided phase triggers (hp-based), expressed as explicit transition requests.
-  for (const trig of controller.phaseTriggers) {
-    if (trig.to === controller.current) continue;
-    if (boss.hp <= trig.hpBelow * boss.maxHp) {
-      requestPhaseTransition(world, controller, trig.to, pipeline);
-    }
-  }
-
-  // 2. Idle: apply a deferred transition, otherwise start the next pattern.
-  //    A started attack consumes the remainder of this tick (no time is lost).
-  //    A phase shift just started by step 1 blocks pattern selection until it ends.
-  if (controller.transition !== null) return;
-  if (controller.attack === null) {
-    if (controller.pendingPhase !== null) {
-      applyPhase(world, controller, controller.pendingPhase, pipeline);
-    }
-    const candidates = patternsForPhase(controller.defs, controller.current);
-    if (candidates.length === 0) return; // phase has no patterns yet: stay idle
-    // RANDOM order (seeded world RNG): variety grows with the phase because more
-    // patterns list that phase (phase_1: aimed casts + AoE, phase_2: + spins,
-    // phase_3: + enrage).
-    const bossOrigin = { x: boss.pos.x, y: boss.pos.y };
-    const pattern = pickPattern(world, controller, candidates, bossOrigin);
+function tryStartAttack(
+  world: World,
+  controller: BossController,
+  boss: Actor,
+  pipeline: CombatPipeline,
+  slot: AttackSlot,
+): boolean {
+  const candidates =
+    slot === 'main' ? mainPatternsForPhase(controller.defs, controller.current) : parallelPatternsForPhase(controller.defs, controller.current);
+  if (candidates.length === 0) return false;
+  const origin = { x: boss.pos.x, y: boss.pos.y };
+  const picked = pickPattern(world, controller, candidates, slot, origin);
+  if (!picked) return false; // background pool fully on cooldown: slot stays idle
+  const { pattern, viaChain } = picked;
+  if (slot === 'main') {
     controller.patternCursor += 1;
     controller.lastPatternId = pattern.id;
-    // A consumed chain plan is dropped before the new cast re-arms (its own followUp).
-    if (controller.lastDecision?.viaChain === true) dropPendingFollowUp(controller.aiMemory);
-    rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp);
-
-    // Attack start flows through the SAME event path (phase-gated acceptance).
-    const res = pipeline.resolveEvent(
-      world,
-      bossAttackEvent({ sourceId: controller.bossId, patternId: pattern.id, phase: controller.current }),
-    );
-    if (!(res.kind === 'bossAttack' && res.accepted)) return;
-    const origin = { x: boss.pos.x, y: boss.pos.y };
-    if (patternBeats(pattern).length === 0) return; // malformed pattern: stay idle
-    controller.attack = {
-      patternId: pattern.id,
-      stage: 'telegraph',
-      stageElapsedMs: 0,
-      origin,
-      detonated: false,
-      ticksDone: 0,
-      spawnedSafe: null,
-      activeMsRolled: null,
-      aimDeg: pattern.aimAtPlayer ? aimAtFirstPlayer(world, origin) : 0,
-      stageIndex: 0,
-    };
   }
+  // A consumed chain plan is dropped before the new cast re-arms (its own followUp).
+  if (viaChain) dropPendingFollowUp(controller.aiMemory);
+  rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp, slot === 'parallel' ? { background: true } : undefined);
 
-  // 3. Advance the current attack across stage boundaries within this tick.
-  //    Multi-stage patterns run telegraph → active for every beat in order; the
-  //    recovery (punish window) opens once, after the LAST beat.
+  // Attack start flows through the SAME event path (phase-gated acceptance).
+  const res = pipeline.resolveEvent(
+    world,
+    bossAttackEvent({ sourceId: controller.bossId, patternId: pattern.id, phase: controller.current }),
+  );
+  if (!(res.kind === 'bossAttack' && res.accepted)) return false;
+  if (patternBeats(pattern).length === 0) return false; // malformed pattern: stay idle
+  const state: BossAttackState = {
+    patternId: pattern.id,
+    stage: 'telegraph',
+    stageElapsedMs: 0,
+    origin,
+    detonated: false,
+    ticksDone: 0,
+    spawnedSafe: null,
+    activeMsRolled: null,
+    aimDeg: pattern.aimAtPlayer ? aimAtFirstPlayer(world, origin) : 0,
+    stageIndex: 0,
+  };
+  if (slot === 'main') controller.attack = state;
+  else controller.backgroundAttack = state;
+  return true;
+}
+
+/**
+ * Advance ONE attack state by `dtMs` across stage boundaries (telegraph → active
+ * per beat; recovery once after the last beat). Returns true when the attack is
+ * finished (recovery elapsed or malformed pattern) and its slot must be cleared.
+ * Leftover time in the finishing tick is discarded (the next cast starts on the
+ * next tick), exactly as the single-slot machine behaved.
+ */
+function advanceAttack(
+  world: World,
+  controller: BossController,
+  boss: Actor,
+  state: BossAttackState,
+  dtMs: number,
+  pipeline: CombatPipeline,
+): boolean {
+  const pattern = patternOf(controller.defs, state.patternId);
+  const beats = patternBeats(pattern);
+  if (beats.length === 0) return true;
+
   let remaining = dtMs;
-  while (remaining > 0 && controller.attack !== null) {
-    const state = controller.attack;
-    const pattern = patternOf(controller.defs, state.patternId);
-    const beats = patternBeats(pattern);
-    if (beats.length === 0) {
-      controller.attack = null;
-      break;
-    }
+  while (remaining > 0) {
     const beat = beats[Math.max(0, Math.min(beats.length - 1, state.stageIndex))];
     const activeMs = state.activeMsRolled ?? beat.activeMs;
     const stageDuration =
@@ -795,8 +831,91 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
         }
       } else {
         // Recovery complete → idle. Attack state is fully consumed (no duplication).
-        controller.attack = null;
+        return true;
       }
+    }
+  }
+  return false;
+}
+
+/**
+ * Advance the boss controller by `dtMs`.
+ * Order inside one tick: phase triggers → apply pending transition (only when BOTH
+ * slots are idle) → start casts (main, then background when parallel threats are on)
+ * → advance each live attack by the full `dtMs` in parallel time (main first).
+ * At most 2 attacks are live at once: one main cast + one background cast. All
+ * damage/execution goes through the pipeline (single combat-event path).
+ */
+export function tickBoss(world: World, controller: BossController, dtMs: number, pipeline: CombatPipeline): void {
+  const boss = world.actors.get(controller.bossId);
+  if (!boss || !isAlive(boss)) {
+    controller.attack = null;
+    controller.backgroundAttack = null;
+    if (boss && boss.invulnerable) boss.invulnerable = false;
+    return;
+  }
+
+  // 0. Chain sampler: remember whether the player was unable to move at ANY moment
+  //    since the last cast (freeze/stun) — `onlyIfFrozen` follow-ups read this; an
+  //    armed plan also samples its own frozen flag while it waits.
+  samplePlanFrozen(world, controller.aiMemory);
+  if (!controller.aiMemory.frozenSinceLastCast) {
+    for (const a of world.actors.values()) {
+      if (!a.alive || a.team !== 'player') continue;
+      if (speedMultiplier(a) === 0) controller.aiMemory.frozenSinceLastCast = true;
+      break;
+    }
+  }
+
+  // 0b. Active phase-shift window: the boss is invulnerable, has no attack state and
+  //     cannot start a new pattern until the window elapses.
+  if (controller.transition !== null) {
+    const used = Math.min(dtMs, controller.transition.remainingMs);
+    controller.transition.remainingMs -= used;
+    dtMs -= used;
+    if (controller.transition.remainingMs > 0) {
+      boss.invulnerable = true;
+      return;
+    }
+    controller.transition = null;
+    boss.invulnerable = false;
+    if (dtMs <= 0) return;
+  }
+
+  // 1. Content-provided phase triggers (hp-based), expressed as explicit transition requests.
+  for (const trig of controller.phaseTriggers) {
+    if (trig.to === controller.current) continue;
+    if (boss.hp <= trig.hpBelow * boss.maxHp) {
+      requestPhaseTransition(world, controller, trig.to, pipeline);
+    }
+  }
+
+  // 2. Apply a deferred transition (both slots idle), then start casts in free slots.
+  //    A phase shift just started by step 1 (or by the apply) blocks all starts.
+  if (controller.transition !== null) return;
+  if (
+    controller.pendingPhase !== null &&
+    controller.attack === null &&
+    controller.backgroundAttack === null
+  ) {
+    applyPhase(world, controller, controller.pendingPhase, pipeline);
+    if (controller.transition !== null) return;
+  }
+  if (controller.attack === null && controller.pendingPhase === null) {
+    tryStartAttack(world, controller, boss, pipeline, 'main');
+  }
+  if (controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
+    tryStartAttack(world, controller, boss, pipeline, 'parallel');
+  }
+
+  // 3. Advance each live attack across stage boundaries within this tick. Both slots
+  //    consume the full dtMs (parallel time); a cast started this tick advances too.
+  if (controller.attack !== null) {
+    if (advanceAttack(world, controller, boss, controller.attack, dtMs, pipeline)) controller.attack = null;
+  }
+  if (controller.backgroundAttack !== null) {
+    if (advanceAttack(world, controller, boss, controller.backgroundAttack, dtMs, pipeline)) {
+      controller.backgroundAttack = null;
     }
   }
   syncCasterInvulnerability(boss, controller);

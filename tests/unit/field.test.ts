@@ -16,8 +16,8 @@ import { createField, stepField, type FieldSession } from '../../game/field.js';
 import { fieldView } from '../../game/field-view.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { damageEvent } from '../../engine/core/events.js';
-import { isInDanger, isPhaseTransition, pointInZone, bossStage, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
-import { spawnSummons, tickSummons } from '../../engine/sim/summons.js';
+import { isInDanger, isPhaseTransition, pointInZone, bossStage, activeAttacks, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
+import { spawnSummons, tickSummons, clearSummons } from '../../engine/sim/summons.js';
 import { dist } from '../../engine/core/math.js';
 import { createDefinitionSet, validateBossPatternDef } from '../../engine/core/definitions.js';
 import { serializeWorld } from '../../engine/sim/world.js';
@@ -480,6 +480,7 @@ test('field: slam is a 3-wave position dance — red and green zones swap each b
 
 test('field: slam waves run in order and each detonates with its own rule', () => {
   const s = createField();
+  s.ctl.parallelThreats = false; // isolate the main cast: no background bolt damage
   armWith(s, 'slam');
   assert.equal(s.ctl.attack?.patternId, 'slam');
   // Stand CLOSE (2.5 from the boss): wave 1 (red inner circle) hits, wave 2 (red far
@@ -504,6 +505,7 @@ test('field: slam waves run in order and each detonates with its own rule', () =
 
 test('field: view — full danger footprint from the first frame + a growing fill core', () => {
   const s = createField();
+  s.ctl.parallelThreats = false; // isolate the main cast: only its zones are drawn/asserted
   armWith(s, 'slam');
   // Very start of the telegraph.
   stepField(s, idle);
@@ -736,6 +738,7 @@ test('field: spin bar — still while charging, then sweeps: the damage zone fol
 
 test('field: spin patterns — charging does not hurt; the spinning active window ticks damage while you stand inside', () => {
   const s = createField();
+  s.ctl.parallelThreats = false; // isolate spin tick damage: no background bolt hits
   const ids = ['spin_bar_cw', 'spin_bar_ccw', 'spin_cross_cw', 'spin_cross_ccw'];
   for (const id of ids) {
     const p = s.defs.bossPatterns.get(id);
@@ -768,6 +771,7 @@ test('field: spin patterns — charging does not hurt; the spinning active windo
         curSpin = a.patternId;
         spinId = a.patternId;
         s.player.hp = 100; // measure THIS pattern only
+        clearSummons(s.world, s.boss.id); // leftover minions must not add damage to the measurement
       }
       if (a.activeMsRolled !== null) rollMs = a.activeMsRolled;
       s.player.pos = { x: a.origin.x, y: a.origin.y }; // always inside the sweeping zone
@@ -1609,4 +1613,30 @@ test('field: phase shift shows a cyan boss + cue and blocks damage for 1.2 s', (
     damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 40 }),
   );
   assert.equal(s.boss.hp, hp - 40, 'damage lands again once the shift ends');
+});
+
+test('field: parallel threat — a background bolt telegraphs and detonates alongside the main cast', () => {
+  const s = createField();
+  s.ctl.forceNextPattern = 'slam';
+  s.ctl.forceNextParallelPattern = 'bolt';
+  s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
+  stepField(s, idle);
+  assert.equal(s.ctl.attack?.patternId, 'slam', 'main slot holds the forced slam');
+  assert.equal(s.ctl.backgroundAttack?.patternId, 'bolt', 'background slot holds the forced bolt');
+  assert.deepEqual(
+    activeAttacks(s.ctl).map((a) => a.patternId),
+    ['slam', 'bolt'],
+    'max 2 concurrent threats: main first, background second',
+  );
+  const bossLine = fieldView(s).hud.lines.find((l) => l[0] === 'Boss')?.[1] ?? '';
+  assert.ok(bossLine.includes('bg bolt'), `HUD names the background threat (${bossLine})`);
+
+  // The background bolt reaches its active window while the slam dance is still running.
+  let sawBgActive = false;
+  for (let i = 0; i < 400 && !sawBgActive; i++) {
+    s.player.hp = 100; // survive scripted hits; only slot progression is asserted
+    stepField(s, idle);
+    if (s.ctl.backgroundAttack?.patternId === 'bolt' && s.ctl.backgroundAttack.stage === 'active') sawBgActive = true;
+  }
+  assert.equal(sawBgActive, true, 'background bolt detonated during the main cast');
 });

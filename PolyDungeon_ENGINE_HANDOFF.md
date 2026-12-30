@@ -14,7 +14,7 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **173/173** юнит-теста;
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **181/181** юнит-тест;
   браузерный smoke (`tests/browser/smoke.mjs`) — проходит; сборка — один
   самодостаточный HTML `release/polydungeon.html` (**~631 KB**, 646 435 байт).
 - Копии релиза: `release/polydungeon.html`, `polydungeon.html`, `dist/polydungeon.html`
@@ -97,7 +97,7 @@ scripts/
   build-single.mjs  ~15     — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         ~15     — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   8 файлов, 173 теста (см. §10)
+  unit/*.test.ts   8 файлов, 181 тест (см. §10)
   browser/smoke.mjs 198     — Playwright smoke
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -485,21 +485,25 @@ spawnedSafe: ZoneShape[]|null, activeMsRolled: number|null, aimDeg, stageIndex}`
 `PatternBeat {telegraphMs, activeMs, dangerArea, safeSegments?, execution?, abilityId?, hint?,
 damageTickMs?, spinDuring?, safeSpawn?, summon?, invulnerableWhileCasting?, randomActiveMs?, pull?}`;
 `PhaseTrigger {hpBelow: number, to: PhaseId}`;
-`BossController {bossId, initialPhase, current, attack: BossAttackState|null, pendingPhase,
+`BossController {bossId, initialPhase, current, attack: BossAttackState|null,
+backgroundAttack: BossAttackState|null, parallelThreats: boolean, pendingPhase,
 phaseTransitionMs, transition: {from, to, remainingMs, totalMs}|null,
-patternCursor (legacy, не влияет на порядок), forceNextPattern: string|null (тест/дебаг: следующий
-паттерн именно этот), lastPatternId, aiMemory, aiProfile ('full' default), lastDecision?:
-{patternId, score, ranked: {id,score}[], intent?, viaChain?}|null, recoveryScaleByPhase,
-phaseTriggers, defs}`.
-`isPhaseTransition(ctl)` — признак активного окна смены фазы.
+patternCursor (legacy, только main-касты), forceNextPattern: string|null (тест/дебаг: следующий
+main-паттерн именно этот), forceNextParallelPattern: string|null (тот же хук для фонового слота),
+lastPatternId (только main-касты), aiMemory, aiProfile ('full' default), lastDecision? /
+lastParallelDecision?: {patternId, score, ranked: {id,score}[], intent?, viaChain?}|null,
+recoveryScaleByPhase, phaseTriggers, defs}`.
+`isPhaseTransition(ctl)` — признак активного окна смены фазы. `activeAttacks(ctl)` — живые атаки
+(main первой; максимум 2). `BossPatternDef.parallel?: boolean` — паттерн фонового слота: при
+`parallelThreats: true` кастуется параллельно main-касту; без флага — никогда.
 
 `patternBeats(pattern): PatternBeat[]` — stages → map в биты; иначе один бит из top-level полей;
 невалидный single-shot (нет dangerArea/telegraphMs/activeMs) → `[]`.
 
 `createBossController(world, {bossId, defs, phaseTriggers?, recoveryScaleByPhase?, aiProfile?,
-phaseTransitionMs?})`: босс обязан быть `kind==='boss'` и иметь `phase` (иначе throw);
-`initialPhase = current = boss.phase`. `phaseTransitionMs` (по умолчанию 0) задаёт длительность
-окна смены фазы.
+phaseTransitionMs?, parallelThreats?})`: босс обязан быть `kind==='boss'` и иметь `phase` (иначе
+throw); `initialPhase = current = boss.phase`. `phaseTransitionMs` (по умолчанию 0) задаёт
+длительность окна смены фазы; `parallelThreats` (по умолчанию false) включает фоновый слот.
 
 **Геометрия.**
 - `pointInZone(p, origin, zone)`: `rot = rotationDeg ?? 0`; центр зоны в мире = `origin + R(rot)*offset`;
@@ -552,7 +556,7 @@ phaseTransitionMs?})`: босс обязан быть `kind==='boss'` и име�
 5. `lastDecision = {patternId, score, ranked, intent?, viaChain?}` — пишется всегда.
 
 **`tickBoss(world, controller, dtMs, pipeline)`** — точный порядок:
-0. Босса нет/мёртв → `attack=null; invulnerable=false; return`.
+0. Босса нет/мёртв → `attack=null; backgroundAttack=null; invulnerable=false; return`.
 1. **Сэмплеры**: `samplePlanFrozen(world, aiMemory)`; если `!frozenSinceLastCast` — по ПЕРВОМУ
    живому player-актору: `speedMultiplier(a) === 0` → `frozenSinceLastCast = true` (break после
    первого живого игрока — читается только первый).
@@ -565,18 +569,24 @@ phaseTransitionMs?})`: босс обязан быть `kind==='boss'` и име�
    (Список [0.6→phase_2, 0.3→phase_3] применяется по порядку; переход через фазу невозможен, если
    босс «перепрыгнул» сразу ниже 0.3 — phase_3-запрос отклоняется, пока current=phase_1; сработает
    на следующем тике после phase_2.)
-3. **Idle-ветка** (attack === null, transition === null): если pendingPhase → `applyPhase`; `candidates =
-   patternsForPhase(current)`; пусто → return (босс стоит); `pattern = pickPattern(...)`;
-   `patternCursor += 1`; `lastPatternId = pattern.id`;
-   `if (lastDecision?.viaChain === true) dropPendingFollowUp(aiMemory)` — потреблённый план снимается
-   ДО нового `rememberCast`; `rememberCast(aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp)`;
-   `res = pipeline.resolveEvent(world, bossAttackEvent({sourceId: bossId, patternId, phase: current}))`;
-   не accepted → return; `origin = boss.pos`; `patternBeats(pattern).length === 0` → return;
-   `controller.attack = {patternId, stage:'telegraph', stageElapsedMs:0, origin, detonated:false,
-   ticksDone:0, spawnedSafe:null, activeMsRolled:null,
+3. **Применение перехода и старты**: если pendingPhase задан и ОБА слота idle → `applyPhase`
+   (окно смены фазы блокирует старты в этом тике). Иначе, пока pendingPhase пуст: main-слот
+   (attack === null) → `tryStartAttack(..., 'main')` из пула non-parallel паттернов фазы;
+   фоновый слот (parallelThreats && backgroundAttack === null) → `tryStartAttack(..., 'parallel')`
+   из пула `parallel: true`. `tryStartAttack`: `pattern = pickPattern(...)` (форс-хук слота →
+   `defs.bossPatterns.tryGet`); main: `patternCursor += 1`, `lastPatternId = pattern.id`;
+   потреблённый chain-план снимается ДО `rememberCast(..., {background: true})` для фонового слота
+   (фон не трогает учёт цепочек main-ротации: lastPatternId/pull/frozen/castsTotal, но ставит свои
+   кулдауны и followUp-план); `res = pipeline.resolveEvent(world, bossAttackEvent({sourceId: bossId,
+   patternId, phase: current}))`; не accepted или `patternBeats(pattern).length === 0` → старт не
+   состоялся; иначе в слот ставится `BossAttackState {stage:'telegraph', stageElapsedMs:0, origin:
+   boss.pos, detonated:false, ticksDone:0, spawnedSafe:null, activeMsRolled:null,
    aimDeg: pattern.aimAtPlayer ? aimAtFirstPlayer(world, origin) : 0, stageIndex:0}`.
-   (Старт атаки «съедает» остаток тика — цикл ниже пойдёт с полным остатком.)
-4. **Продвижение стадии** (`remaining = dtMs; while (remaining > 0 && attack !== null)`):
+   Фоновый слот уважает AI-кулдауны: если все его паттерны на кулдауне — слот простаивает (без
+   fallback «игнорировать гейты», который есть у main-ротации).
+4. **Продвижение стадий** (`advanceAttack(state, dtMs)` — отдельно для каждого слота, main первым;
+   оба слота потребляют полный `dtMs` в параллельном времени; стартовавший в этом тике каст
+   продвигается сразу):
    - `beats`, `beat = beats[clamp(stageIndex)]`; `activeMs = activeMsRolled ?? beat.activeMs`;
      `stageDuration`: telegraph → `beat.telegraphMs`; active → `activeMs`; recovery →
      `pattern.recoveryMs * (recoveryScaleByPhase[current] ?? 1)`.
@@ -919,9 +929,13 @@ activeMs / recoveryMs.
 FIELD_PHASE_TRIGGERS = [ {hpBelow: 0.6, to: 'phase_2'}, {hpBelow: 0.3, to: 'phase_3'} ];
 FIELD_RECOVERY_SCALE  = { phase_3: 0.6 };   // recovery всех паттернов ×0.6 в 3-й фазе
 ```
-phase_1: только aimed-касты и AoE (slam, cleave, charge, quake, bolt, hook, cross);
-phase_2: + спины и призывы (spin_bar_*, spin_cross_*, adjutants, acid_trail);
-phase_3: + enrage (frost_totem, nova) и ускорение смены паттернов.
+phase_1: aimed-касты и AoE (slam, cleave, charge, quake, hook, cross); фон: bolt;
+phase_2: main + спины и призывы (spin_bar_*, spin_cross_*, adjutants); фон + acid_trail;
+phase_3: main + enrage (nova) и ускорение смены паттернов; фон + frost_totem.
+Параллельные угрозы включены в поле (`parallelThreats: true`): bolt/acid_trail/frost_totem
+кастуются в фоновом слоте параллельно main-касту (кулдауны AI: bolt 9 с, acid_trail 6 с,
+frost_totem 9 с); `field-view` рисует телеграфы обоих слотов, подсказка — main-каста (фоновая —
+только если у main нет своей), в HUD-строке боя: `· bg <patternId>`.
 `FIELD_PHASE_TRANSITION_MS = 1200`: при каждом переходе босс на 1.2 с неуязвим, активные
 статусы снимаются через `statusRemove`, отложенные AI-цепочки сбрасываются, новые атаки не
 начинаются; `field-view` показывает голубой цвет босса, подсказку
@@ -1141,7 +1155,7 @@ aabb/cone/line/cross/bar с opacity, outline, label. `resize()` берёт по�
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (173)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (181)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `core-foundation.test.ts` | 14 | RNG (сид/диапазоны/state round-trip), math, schema, Registry (валидатор/checkRefs), types (раздельные DamageType/Element, явный порядок фаз), события-фабрики, INACTIVE_PROPOSAL |
@@ -1248,11 +1262,10 @@ HUD содержит `Player HP`; далёкий телепорт (`Far corner`)
 ## 13. Очередь идей (не реализовано)
 
 **Q1–Q11** (полные тексты в `PolyDungeon_PLAN.md`, раздел «Очередь идей боёв»):
-Q2 параллельные угрозы (макс 2);
 Q3 композитные паттерны (несколько зон/пересечение сейфов); Q4 статусные поля-правила (проклятие/
 кровотечение); Q5 живая арена (пол сужается на фазе 3); Q6 шипы/стены перед разгоном; Q7 ArenaDef-модификаторы боёв; Q8 stagger/perfect dodge; Q9 линия видимости (бой в
 тени); Q10 элитники на том же контроллере; Q11 rogue-награда после боя. Порядок реализации:
-Q2 → Q7 → Q6 → Q8 → Q5 → остальное.
+Q7 → Q6 → Q8 → Q5 → остальное.
 
 **Ситуативные способности (влияют на ситуацию, а не только наносят урон; хук уже реализован):** конус-толчок/knockback; гравитационная воронка; временные стены; блинк/обмен
 позициями; зеркальный двойник; замедление времени; сайленс/блок хила; отражение снарядов; кража
@@ -1284,9 +1297,9 @@ Q2 → Q7 → Q6 → Q8 → Q5 → остальное.
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (173), `npm run build`, `npm run test:browser`.
+13. Прогнать `tsc --noEmit`, `npm test` (181), `npm run build`, `npm run test:browser`.
 
-Критерии готовности: tsc чисто; 173/173; smoke ok; клиент: авто-атака убивает манекены; вход во
+Критерии готовности: tsc чисто; 181/181; smoke ok; клиент: авто-атака убивает манекены; вход во
 двор будит босса и показывает MMO-телеграфы; уход из двора — leash-сброс; фазы на 60%/30% hp;
 призывы (adjutants/acid/frost_totem) спавнятся; хук тянет и не тянет сквозь колонну; цепочки
 hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage даёт зелёный круг рядом с игроком и
@@ -1298,4 +1311,4 @@ hook→cleave и totem→nova видны в HUD `AI: … · chain`; enrage да�
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (173 теста).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (181 тест).

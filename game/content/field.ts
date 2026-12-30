@@ -308,8 +308,11 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
   },
   {
     id: 'bolt',
+    // BACKGROUND THREAT: lobbed alongside the main cast (e.g. it detonates while a
+    // spin or the slam dance resolves) — see BossPatternDef.parallel.
+    parallel: true,
     phases: ['phase_1', 'phase_2', 'phase_3'],
-    ai: { weight: 1.0, range: { min: 6, max: 16 }, farBonus: 0.5, farAt: 9, cooldownMs: 5000, intents: { zone: 0.8 } },
+    ai: { weight: 1.0, range: { min: 6, max: 16 }, farBonus: 0.5, farAt: 9, cooldownMs: 9000, intents: { zone: 0.8 } },
     telegraphMs: 1600,
     activeMs: 150,
     recoveryMs: 1300,
@@ -430,6 +433,8 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
   },
   {
     id: 'acid_trail',
+    // BACKGROUND THREAT: the acid pools keep pulsing while the main rotation casts.
+    parallel: true,
     phases: ['phase_2', 'phase_3'],
     ai: { weight: 1.0, range: { min: 4, max: 14 }, addsPenalty: -0.5, addsAt: 2, cooldownMs: 6000, intents: { summon: 0.6, zone: 0.5 } },
     telegraphMs: 1300,
@@ -447,6 +452,9 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
   },
   {
     id: 'frost_totem',
+    // BACKGROUND THREAT: the totem stacks chill while the main rotation casts; its
+    // chain plan (freeze → nova) is read by the next MAIN decision.
+    parallel: true,
     phases: ['phase_3'],
     ai: {
       weight: 1.15, range: { min: 0, max: 9 }, addsPenalty: -0.6, addsAt: 1, cooldownMs: 9000,

@@ -6,7 +6,7 @@
 Что уже есть: одно большое тестовое поле (100×100), двор босса с триггером входа/leash-сброса,
 15 паттернов атак с MMO-телеграфами (slam-«танец», cone/line/ring/aabb, cross «+»/«X»,
 вращающиеся зоны, призывы миньонов/хазардов/тотемов, enrage-нова с исполнением), фазы по HP (60% / 30%) с 1.2-секундным окном смены фазы (неуязвимость и сброс
-статусов/AI-цепочек босса), AI-движок решений (интенты + цепочки hook→cleave, totem→nova), хук с проверкой
+статусов/AI-цепочки босса), параллельная фоновая угроза рядом с основным кастом (максимум 2), AI-движок решений (интенты + цепочки hook→cleave, totem→nova), хук с проверкой
 линии видимости. Управление: клавиатура + тач-стик, **атака автоматическая**.
 
 ## Управление
@@ -29,7 +29,7 @@
 npm ci                # установка зависимостей строго по package-lock.json
 npm run build         # esbuild-бандл + инлайн в один файл → release/polydungeon.html
 npm run serve         # локальный сервер: http://localhost:4173 (отдаёт release/polydungeon.html)
-npm test              # 173 юнит-теста (node --test + tsx, без браузера)
+npm test              # 181 юнит-тест (node --test + tsx, без браузера)
 npm run typecheck     # tsc --noEmit (strict, NodeNext)
 npm run test:browser  # Playwright smoke (нужен: npx playwright install chromium)
 ```
@@ -58,7 +58,7 @@ game/
   index.html     каркас страницы
 scripts/         build-single.mjs (инлайн в один HTML), serve.mjs (статика :4173)
 tests/
-  unit/          8 файлов, 173 теста (ядро, бой, статусы, симуляция, босс, AI, поле)
+  unit/          8 файлов, 181 тест (ядро, бой, статусы, симуляция, босс, AI, поле)
   browser/       smoke.mjs — Playwright-проверка собранной игры
 docs (в корне):  PolyDungeon_ENGINE_HANDOFF.md — тех. спецификация движка и логики;
                  PolyDungeon_PLAN.md — история шагов и очередь идей;

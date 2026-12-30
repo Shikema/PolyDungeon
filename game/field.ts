@@ -93,6 +93,7 @@ export function createField(): FieldSession {
     defs,
     phaseTriggers: FIELD_PHASE_TRIGGERS,
     phaseTransitionMs: FIELD_PHASE_TRANSITION_MS,
+    parallelThreats: true,
     recoveryScaleByPhase: FIELD_RECOVERY_SCALE,
   });
 

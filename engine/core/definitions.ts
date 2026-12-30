@@ -505,6 +505,14 @@ export interface BossPatternDef {
    */
   aimAtPlayer?: boolean;
   /**
+   * Background threat: when the controller enables parallel threats
+   * (`parallelThreats`), this pattern is cast in the BACKGROUND slot concurrently
+   * with a main pattern (max 2 attacks live: one main + one background). Without
+   * parallel threats it is never cast, and it is never part of the main rotation.
+   * A phase must keep at least one non-parallel pattern as its main rotation.
+   */
+  parallel?: boolean;
+  /**
    * AI hints: how attractive this pattern is in a given situation (player distance,
    * recent usage, adds). Absent = neutral (score 1).  See engine/sim/ai.ts.
    */
@@ -528,6 +536,7 @@ export function validateBossPatternDef(def: unknown): string[] {
     }
   }
   if (typeof d.recoveryMs !== 'number' || !(d.recoveryMs > 0)) errs.push('recoveryMs must be > 0');
+  if (d.parallel !== undefined && typeof d.parallel !== 'boolean') errs.push('parallel must be a boolean when present');
   const hasStages = d.stages !== undefined;
   if (!hasStages) {
     for (const k of ['telegraphMs', 'activeMs'] as const) {
