@@ -26,6 +26,7 @@ import {
   FIELD_DUMMY,
   FIELD_DUMMY_POSITIONS,
   FIELD_BOSS,
+  FIELD_ELITE,
   FIELD_BOSS_POS,
   FIELD_ABILITIES,
   FIELD_STATUSES,
@@ -82,19 +83,24 @@ export interface FieldOptions {
   player?: Actor;
   /** The legacy field includes its test sites by default; boss-arena scenes disable them. */
   includeTestSites?: boolean;
+  /** Q10: use the elite actor and a fixed pattern pool without boss phase transitions. */
+  elite?: boolean;
   bounds?: Bounds;
   spawn?: { x: number; y: number };
   obstacles?: World['obstacles'];
 }
 
 export function createField(options: FieldOptions = {}): FieldSession {
+  const elite = options.elite === true;
+  const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
   for (const s of FIELD_STATUSES) defs.statuses.register(s);
   for (const a of FIELD_ABILITIES) defs.abilities.register(a);
   defs.actors.register(FIELD_PLAYER);
   defs.actors.register(FIELD_DUMMY);
-  defs.actors.register(FIELD_BOSS);
+  defs.actors.register(elite ? FIELD_ELITE : FIELD_BOSS);
   for (const sd of FIELD_SUMMONS) defs.actors.register(sd);
+  // The elite controller ignores phase eligibility and reuses this complete catalog.
   for (const p of FIELD_PATTERNS) defs.bossPatterns.register(p);
   const errs = defs.validateReferences();
   for (const zone of FIELD_ZONES) {
@@ -125,11 +131,16 @@ export function createField(options: FieldOptions = {}): FieldSession {
       targets.push(d);
     });
   }
-  const boss = createActor({ id: 'boss', def: FIELD_BOSS, pos: { ...FIELD_BOSS_POS } });
+  const boss = createActor({
+    id: controlledId,
+    def: elite ? FIELD_ELITE : FIELD_BOSS,
+    pos: { ...FIELD_BOSS_POS },
+  });
   addActor(world, boss);
   targets.push(boss);
 
-  const modifier = rollArenaModifier(createRNG(20261230 ^ 0x5eed));
+  // Arena modifiers and phase-3 floor rules belong to the legacy boss fight, not Q10.
+  const modifier = elite ? null : rollArenaModifier(createRNG(20261230 ^ 0x5eed));
   const pipe = createCombatPipeline({
     definitions: defs,
     damageMultiplier: (c) => modifier?.elementMultipliers?.[c.element ?? 'none'] ?? 1,
@@ -137,13 +148,14 @@ export function createField(options: FieldOptions = {}): FieldSession {
   ensureSummonRegistry(world);
   const sim = createSimulation(world, pipe);
   const ctl = createBossController(world, {
-    bossId: 'boss',
+    bossId: controlledId,
     defs,
-    phaseTriggers: FIELD_PHASE_TRIGGERS,
-    phaseTransitionMs: FIELD_PHASE_TRANSITION_MS,
+    fixedPhase: elite ? 'phase_1' : undefined,
+    phaseTriggers: elite ? [] : FIELD_PHASE_TRIGGERS,
+    phaseTransitionMs: elite ? 0 : FIELD_PHASE_TRANSITION_MS,
     parallelThreats: true,
-    echoEverySecondCast: modifier?.echo === true,
-    recoveryScaleByPhase: FIELD_RECOVERY_SCALE,
+    echoEverySecondCast: elite ? false : modifier?.echo === true,
+    recoveryScaleByPhase: elite ? {} : FIELD_RECOVERY_SCALE,
   });
 
   if (modifier?.slippery) world.slippery = true;
@@ -177,6 +189,14 @@ export function createField(options: FieldOptions = {}): FieldSession {
  */
 export function createBossArena(player?: Actor): FieldSession {
   return createField({ player, includeTestSites: false, spawn: BOSS_ARENA_SPAWN });
+}
+
+/**
+ * Q10 arena: the same court, controller, telegraphs, summons and pattern catalog,
+ * but the elite actor has no phase and no boss phase transitions or arena modifiers.
+ */
+export function createEliteArena(player?: Actor): FieldSession {
+  return createField({ player, includeTestSites: false, elite: true, spawn: BOSS_ARENA_SPAWN });
 }
 
 /** Zone triggers: standing in a hazard field applies its status through the SAME
@@ -329,7 +349,7 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
       tickBoss(s.world, s.ctl, FIXED_STEP_MS, s.pipe);
     }
     if (!dodgeInProgress) tickPerfectDodge(s);
-    if (s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
+    if (s.boss.kind === 'boss' && s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
       // Shrunken phase-3 arena (Q5): a lava ring burns the outer court floor;
       // the middle rectangle stays walkable. Removed on reset (leash).
       spawnSummons(
@@ -337,7 +357,7 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
         s.defs,
         s.pipe,
         { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y },
-        'boss',
+        s.boss.id,
         [FIELD_LAVA_SPEC],
       );
       s.fight.lavaLaid = true;

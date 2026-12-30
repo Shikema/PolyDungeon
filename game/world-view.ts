@@ -106,6 +106,8 @@ function actorKind(actor: Actor): ViewActor['kind'] {
   switch (actor.kind) {
     case 'boss':
       return 'boss';
+    case 'elite':
+      return 'elite';
     case 'minion':
       return 'minion';
     case 'hazard':
@@ -121,6 +123,8 @@ function actorColor(actor: Actor): number {
   switch (actor.kind) {
     case 'boss':
       return 0xa855f7;
+    case 'elite':
+      return 0xf59e0b;
     case 'minion':
       return 0xf97316;
     case 'hazard':

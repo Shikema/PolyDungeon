@@ -14,6 +14,7 @@ export type ActorKind =
   | 'player'
   | 'enemy'
   | 'boss'
+  | 'elite'
   | 'minion' // future modular actor, not a field forced into a monolith
   | 'deployable' // future modular system
   | 'hazard'; // future modular system

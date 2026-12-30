@@ -295,6 +295,74 @@ try {
   await page.waitForTimeout(400);
   ok((await currentScene(page)) === 'hub', 'boss return portal brings the player back to the hub');
 
+  // Q10 elite arena: the same controller/patterns without boss phases.
+  await openDebug(page);
+  await debugClick(page, 'Hub elite portal');
+  await closeDebug(page);
+  await page.waitForTimeout(350);
+  ok((await currentScene(page)) === 'elite', 'hub opens the Q10 elite arena');
+  const eliteBoot = await page.evaluate(() => {
+    const field = window.__pd.session.scenes.get('elite')?.field;
+    return {
+      hud: document.querySelector('.hud')?.textContent ?? '',
+      labels: window.__pd.getView().labels?.map((label) => label.text) ?? [],
+      kind: field?.boss.kind ?? 'missing',
+      phase: field?.boss.phase ?? null,
+      phaseLess: field?.ctl.phaseLess ?? false,
+      triggers: field?.ctl.phaseTriggers.length ?? -1,
+      armed: field?.fight.armed ?? true,
+    };
+  });
+  ok(eliteBoot.hud.includes('Elite arena') && eliteBoot.labels.some((text) => text.includes('NO BOSS PHASES')),
+    'elite HUD and map labels identify the phase-less arena');
+  ok(eliteBoot.kind === 'elite' && eliteBoot.phase === null && eliteBoot.phaseLess && eliteBoot.triggers === 0 && eliteBoot.armed === false,
+    'elite starts dormant with no actor phase or boss phase triggers');
+
+  await openDebug(page);
+  await debugClick(page, 'Elite court');
+  await closeDebug(page);
+  await page.waitForTimeout(500);
+  const eliteFight = await page.evaluate(() => {
+    const field = window.__pd.session.scenes.get('elite')?.field;
+    return {
+      armed: field?.fight.armed ?? false,
+      attack: field?.ctl.attack?.patternId ?? null,
+      phase: field?.boss.phase ?? null,
+      ai: document.querySelector('[data-hud-key="AI"]')?.textContent ?? '',
+      eliteHud: document.querySelector('[data-hud-key="Elite"]')?.textContent ?? '',
+      hudHeight: document.querySelector('.hud')?.getBoundingClientRect().height ?? 0,
+    };
+  });
+  ok(eliteFight.armed && eliteFight.attack !== null && eliteFight.phase === null,
+    'elite arms and starts a telegraph without a boss phase');
+  ok(/telegraph|active|recovery/.test(eliteFight.ai) && eliteFight.eliteHud.includes('no boss phases')
+    && eliteFight.hudHeight > 0 && eliteFight.hudHeight < 260,
+  'elite AI/HUD remains live and compact on a phone');
+
+  await openDebug(page);
+  const eliteAiControls = await page.evaluate(() => {
+    const select = document.querySelector('#debug-menu select[data-debug-ai-select]');
+    const option = select ? Array.from(select.options).find((item) => item.value === 'nova') : null;
+    if (select && option) select.value = option.value;
+    const force = [...document.querySelectorAll('#debug-menu button')]
+      .find((item) => item.textContent === 'Force next main');
+    force?.click();
+    const field = window.__pd?.session.scenes.get('elite')?.field;
+    const forced = field?.ctl.forceNextPattern ?? null;
+    const clear = [...document.querySelectorAll('#debug-menu button')]
+      .find((item) => item.textContent === 'Clear forced patterns');
+    clear?.click();
+    const note = document.querySelector('#debug-menu details[data-debug-section="Boss AI"] div')?.textContent ?? '';
+    return { selected: option?.value ?? null, forced, cleared: field?.ctl.forceNextPattern ?? null, note };
+  });
+  ok(eliteAiControls.selected === 'nova' && eliteAiControls.forced === 'nova' && eliteAiControls.cleared === null,
+    'debug AI exposes and forces a former phase-3 pattern for the elite');
+  ok(eliteAiControls.note.includes('no boss phases'), 'elite debug readout explicitly reports no boss phases');
+  await debugClick(page, 'Elite arena spawn');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'hub', 'elite return portal brings the player back to the hub');
+
   // The separate manual range is reachable through its real hub portal. Pause
   // before using debug combat buttons so the pure-damage assertion is exact.
   await openDebug(page);

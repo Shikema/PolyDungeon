@@ -174,6 +174,8 @@ export interface BossController {
   initialPhase: PhaseId;
   /** Explicit current phase (kept in sync with the boss actor's `phase`). */
   current: PhaseId;
+  /** Phase-less elites use a fixed event key but never transition between boss phases. */
+  phaseLess: boolean;
   attack: BossAttackState | null;
   /** Background (parallel-threat) attack slot; null when no background cast is live. */
   backgroundAttack: BossAttackState | null;
@@ -236,6 +238,8 @@ export interface BossController {
 export interface CreateBossControllerOptions {
   bossId: string;
   defs: DefinitionSet;
+  /** Fixed internal event key for a phase-less elite. Defaults to phase_1. */
+  fixedPhase?: PhaseId;
   phaseTriggers?: PhaseTrigger[];
   /** Per-phase recovery multiplier (e.g. { phase_3: 0.6 } = faster pattern switching). */
   recoveryScaleByPhase?: Partial<Record<PhaseId, number>>;
@@ -251,16 +255,19 @@ export interface CreateBossControllerOptions {
 
 export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
   const boss = getActor(world, opts.bossId);
-  if (boss.kind !== 'boss') {
-    throw new Error(`createBossController: '${opts.bossId}' is not a boss actor (kind=${boss.kind})`);
+  if (boss.kind !== 'boss' && boss.kind !== 'elite') {
+    throw new Error(`createBossController: '${opts.bossId}' is not a boss/elite actor (kind=${boss.kind})`);
   }
-  if (boss.phase === undefined) {
+  const phaseLess = boss.kind === 'elite' && boss.phase === undefined;
+  if (boss.phase === undefined && !phaseLess) {
     throw new Error(`createBossController: boss '${opts.bossId}' must declare an explicit phase`);
   }
+  const initialPhase = boss.phase ?? opts.fixedPhase ?? 'phase_1';
   return {
     bossId: opts.bossId,
-    initialPhase: boss.phase,
-    current: boss.phase,
+    initialPhase,
+    current: initialPhase,
+    phaseLess,
     attack: null,
     backgroundAttack: null,
     parallelThreats: opts.parallelThreats ?? false,
@@ -579,7 +586,7 @@ export function resetBossFight(world: World, controller: BossController): void {
   controller.lastParallelDecision = null;
   if (boss) {
     boss.hp = boss.maxHp;
-    boss.phase = controller.initialPhase;
+    boss.phase = controller.phaseLess ? undefined : controller.initialPhase;
     boss.invulnerable = false;
   }
   // Summons belong to the fight: the leash reset removes them (fight restart).
@@ -625,6 +632,9 @@ export function requestPhaseTransition(
   to: PhaseId,
   pipeline?: CombatPipeline,
 ): TransitionResult {
+  if (controller.phaseLess) {
+    return { ok: false, reason: 'phase-less elite controllers do not have boss phase transitions' };
+  }
   if (to === controller.current) {
     return { ok: false, reason: `already in '${to}' (duplicate transition rejected)` };
   }
@@ -709,18 +719,21 @@ export function activeAttacks(controller: BossController): BossAttackState[] {
 // Tick — deterministic, consumes `dtMs` across stage boundaries
 // ---------------------------------------------------------------------------
 
-function patternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
-  return defs.bossPatterns.all().filter((p) => p.phases.includes(phase));
+function patternsForPhase(controller: BossController, phase: PhaseId): BossPatternDef[] {
+  // A phase-less elite deliberately shares the complete pattern catalog. The fixed
+  // phase key is only an event-compatibility value, not a boss phase restriction.
+  if (controller.phaseLess) return controller.defs.bossPatterns.all();
+  return controller.defs.bossPatterns.all().filter((p) => p.phases.includes(phase));
 }
 
 /** Main-rotation pool for a phase: non-parallel patterns only. */
-function mainPatternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
-  return patternsForPhase(defs, phase).filter((pt) => pt.parallel !== true);
+function mainPatternsForPhase(controller: BossController, phase: PhaseId): BossPatternDef[] {
+  return patternsForPhase(controller, phase).filter((pt) => pt.parallel !== true);
 }
 
 /** Background pool for a phase: patterns flagged `parallel: true` only. */
-function parallelPatternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
-  return patternsForPhase(defs, phase).filter((pt) => pt.parallel === true);
+function parallelPatternsForPhase(controller: BossController, phase: PhaseId): BossPatternDef[] {
+  return patternsForPhase(controller, phase).filter((pt) => pt.parallel === true);
 }
 
 /**
@@ -857,7 +870,7 @@ function tryStartAttack(
   slot: AttackSlot,
 ): BossPatternDef | null {
   const candidates =
-    slot === 'main' ? mainPatternsForPhase(controller.defs, controller.current) : parallelPatternsForPhase(controller.defs, controller.current);
+    slot === 'main' ? mainPatternsForPhase(controller, controller.current) : parallelPatternsForPhase(controller, controller.current);
   if (candidates.length === 0) return null;
   const picked = pickPattern(world, controller, candidates, slot, boss.pos);
   if (!picked) return null; // background pool fully on cooldown: slot stays idle
@@ -1200,7 +1213,7 @@ function detonate(
       if (!actor.alive || actor.team !== 'player') continue;
       const inDanger = isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe);
       // The execute event carries the full context; the pipeline re-validates it
-      // (boss source, explicit phase match, inDangerZone flag).
+      // (boss/elite source, phase match for phased actors, inDangerZone flag).
       pipeline.resolveEvent(
         world,
         executeEvent({

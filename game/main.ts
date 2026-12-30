@@ -204,6 +204,7 @@ function main(): void {
     { label: 'Hub training portal', x: -10, y: 0, sceneId: 'hub' },
     { label: 'Hub trial portal', x: 10, y: 0, sceneId: 'hub' },
     { label: 'Hub boss portal', x: 0, y: 0, sceneId: 'hub' },
+    { label: 'Hub elite portal', x: 10, y: -8, sceneId: 'hub' },
     { label: 'Hub manual portal', x: 0, y: -8, sceneId: 'hub' },
     { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
     { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
@@ -218,6 +219,8 @@ function main(): void {
     { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },
     { label: 'Boss arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'boss' },
     { label: 'Boss court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'boss' },
+    { label: 'Elite arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'elite' },
+    { label: 'Elite court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'elite' },
     { label: 'Far corner', x: 18, y: 12, sceneId: 'hub' },
   ];
 
@@ -251,11 +254,11 @@ function main(): void {
       const field = activeBossField();
       if (!field) return undefined;
       return {
-        phase: field.ctl.current,
+        phase: field.ctl.phaseLess ? 'elite · no boss phases' : field.ctl.current,
         forcedMain: field.ctl.forceNextPattern,
         forcedBackground: field.ctl.forceNextParallelPattern,
         patterns: field.defs.bossPatterns.all()
-          .filter((pattern) => pattern.phases.includes(field.ctl.current))
+          .filter((pattern) => field.ctl.phaseLess || pattern.phases.includes(field.ctl.current))
           .map((pattern) => ({
             id: pattern.id,
             label: pattern.id,
@@ -266,8 +269,10 @@ function main(): void {
     forcePattern: (patternId, slot) => {
       const field = activeBossField();
       const pattern = field?.defs.bossPatterns.tryGet(patternId);
-      if (!field || !pattern || !pattern.phases.includes(field.ctl.current)) {
-        showNotice('Этот pattern недоступен в текущей фазе или сцене.', 'info');
+      if (!field || !pattern || (!field.ctl.phaseLess && !pattern.phases.includes(field.ctl.current))) {
+        showNotice(field?.ctl.phaseLess
+          ? 'Этот pattern недоступен в сцене elite.'
+          : 'Этот pattern недоступен в текущей фазе или сцене.', 'info');
         return;
       }
       if (slot === 'background' && pattern.parallel !== true) {

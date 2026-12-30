@@ -140,16 +140,17 @@ export function fieldView(s: FieldSession): ViewState {
   }
 
   const stage = bossStage(s.ctl);
-  let bossColor = 0xa855f7;
+  const elite = s.boss.kind === 'elite';
+  let bossColor = elite ? 0xf59e0b : 0xa855f7;
   const phaseShift = isPhaseTransition(s.ctl);
-  if (!s.fight.armed) bossColor = 0x6d5a8f; // dormant: dimmed purple
+  if (!s.fight.armed) bossColor = elite ? 0x8a6d3b : 0x6d5a8f; // dormant: dimmed
   else if (phaseShift) bossColor = 0x38bdf8; // cyan: phase shift
   else if (s.boss.invulnerable === true) bossColor = 0xfbbf24; // golden: casting, untouchable
   else if (stage === 'recovery') bossColor = 0x22c55e;
   else if (stage === 'active') bossColor = 0xef4444;
   actors.push({
-    id: 'boss',
-    kind: 'boss',
+    id: s.boss.id,
+    kind: elite ? 'elite' : 'boss',
     x: s.boss.pos.x,
     y: s.boss.pos.y,
     half: s.boss.radius,
@@ -257,7 +258,7 @@ export function fieldView(s: FieldSession): ViewState {
   const walls: ViewWall[] = (s.world.obstacles ?? []).map((o) => ({ minX: o.minX, minY: o.minY, maxX: o.maxX, maxY: o.maxY }));
   // Shrunken phase-3 arena (Q5): fiery floor tint outside the safe rectangle.
   // ViewZone.offset is the world-space center, not the rectangle's top-left corner.
-  if (s.ctl.current === 'phase_3' && s.fight.lavaLaid) {
+  if (s.boss.kind === 'boss' && s.ctl.current === 'phase_3' && s.fight.lavaLaid) {
     zones.push({
       shape: { shape: 'aabb', w: BOSS_COURT.w, h: BOSS_COURT.h },
       offset: { ...BOSS_COURT.center },
@@ -327,7 +328,7 @@ export function fieldView(s: FieldSession): ViewState {
   const fightLine = !s.boss.alive
     ? 'defeated'
     : s.fight.armed
-      ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
+      ? `engaged (${elite ? 'elite · no boss phases' : s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
       : 'dormant';
   // While the fight is armed, request the whole court (with a small margin) on wide
   // screens: the safe circle of the enrage can be far from the player. The 3D portrait
@@ -348,7 +349,7 @@ export function fieldView(s: FieldSession): ViewState {
       title: 'TEST FIELD',
       lines: [
         ['Dummies alive', `${dummyAlive} / ${dummies.length}`],
-        ['Boss', `${fightLine} · ${formatHp(s.boss.hp, s.boss.maxHp)}`],
+        [elite ? 'Elite' : 'Boss', `${fightLine} · ${formatHp(s.boss.hp, s.boss.maxHp)}`],
         ['Player HP', formatHp(s.player.hp, s.player.maxHp)],
         ['Statuses', statusNames.length ? statusNames.join(' ') : '—'],
         ['AI', s.fight.armed ? aiLine : '—'],

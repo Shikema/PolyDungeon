@@ -288,7 +288,11 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     for (const actor of view.actors) {
       if (!isTargetViewActor(actor)) continue;
       const radius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      ctx!.strokeStyle = actor.kind === 'boss' ? 'rgba(240, 171, 252, 0.85)' : 'rgba(226, 232, 240, 0.72)';
+      ctx!.strokeStyle = actor.kind === 'boss'
+        ? 'rgba(240, 171, 252, 0.85)'
+        : actor.kind === 'elite'
+          ? 'rgba(251, 191, 36, 0.85)'
+          : 'rgba(226, 232, 240, 0.72)';
       ctx!.beginPath();
       ctx!.arc(wx(actor.x), wy(actor.y), radius, 0, Math.PI * 2);
       ctx!.stroke();
@@ -358,7 +362,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.font = `700 ${fontSize}px system-ui, sans-serif`;
       ctx!.textAlign = 'center';
       ctx!.textBaseline = 'middle';
-      ctx!.fillStyle = actor.kind === 'boss' ? '#f0abfc' : '#e2e8f0';
+      ctx!.fillStyle = actor.kind === 'boss' ? '#f0abfc' : actor.kind === 'elite' ? '#fbbf24' : '#e2e8f0';
       ctx!.fillText(actor.name, centerX, rect.y + 8, rect.w - 10);
       ctx!.font = `600 ${fontSize}px system-ui, sans-serif`;
       ctx!.fillStyle = '#cbd5e1';

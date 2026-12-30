@@ -124,7 +124,7 @@ export interface Actor {
    * controller grants it to the caster while an `invulnerableWhileCasting` beat runs).
    */
   invulnerable?: boolean;
-  /** Explicit boss phase identity; set for bosses (from ActorDef.phase), absent otherwise. */
+  /** Explicit boss phase identity; set for phased actors, absent for phase-less elites. */
   phase?: PhaseId;
   components: ActorComponents;
 }

@@ -14,12 +14,14 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- **Multi-scene map:** активная браузерная карта — `hub` с тремя порталами,
-  `training`, `trial` и отдельная `boss`-сцена. Контракты — `engine/core/scene.ts`
+- **Multi-scene map:** активная браузерная карта — `hub` с пятью порталами,
+  `training`, `trial`, `manual`, `boss` и `elite`. Контракты — `engine/core/scene.ts`
   (включая visual labels), runtime — `engine/sim/scene.ts`, эффекты зон —
   `engine/sim/scene-effects.ts`, сессия — `game/world.ts`, контент — `game/content/scenes.ts`.
   Центральный портал hub открывает старую босс-арену: `createBossArena` использует legacy
   `FieldSession`, поэтому phases, summons, telegraphs и leash работают в активной карте.
+  Отдельный `elite` портал открывает `createEliteArena`: тот же controller/patterns,
+  но actor без `phase`, без boss phase transitions/modifiers/lava. Manual test range сохранён.
   Подписи локаций и порталов рендерятся обоими renderer adapters.
 - **Chunk lifecycle + persistence:** `engine/sim/chunks.ts` задаёт сетку и загружаемую
   окрестность; `game/world.ts` выгружает и загружает актёров вокруг игрока. `game/persistence.ts`
@@ -45,20 +47,25 @@
   content definitions only (not scene placements, speed 0). Opt-in `ActorDef.locomotion` and
   `Actor.components.locomotion` ground/fly patrol are implemented; current scene content does
   not activate them. Fly ignores static walls in the existing 2D plane while retaining bounds
-  and actor separation; vertical/full 3D flight is still NOT implemented. Animated rigs,
-  external models and Q10 elite content are also still NOT implemented. Locomotion state is
-  included in actor/world/session JSON. Primitive assembly remains definition/view-only; its
-  Actor/world assembly serialization is still unreconciled.
+  and actor separation; vertical/full 3D flight is still NOT implemented. Animated rigs and
+  external models are also still NOT implemented. **Skeleton AI models are NOT implemented**:
+  skeleton data/static attachments/locomotion must not be presented as skeleton enemy AI.
+  Q10 elite content is implemented separately on the existing controller without boss phases.
+  Locomotion state is included in actor/world/session JSON. Primitive assembly remains
+  definition/view-only; its Actor/world assembly serialization is still unreconciled.
 - **Arena combat increments:** Q3 composite boss danger areas/intersection safe regions, Q5 phase-3 lava arena, Q6 charge spikes/temporary walls/knockback,
   Q7 arena modifiers (`elemental_surge`, `slippery_floor`, `echo`), Q8 perfect dodge (stagger remains
-  postponed), and Q9 opt-in LOS for ordinary boss detonation and persistent ticks (`bolt_hit` and
-  `hook_hit`). See §13 for the remaining queue and the exact Q9 scope.
+  postponed), Q9 opt-in LOS for ordinary boss detonation and persistent ticks (`bolt_hit` and
+  `hook_hit`), and Q10 phase-less elite content on the same controller/pattern catalog. See §13
+  for the revised priority queue and exact scopes.
 - **AI v2 bounded increment:** explicit multi-step tactical chains through optional
   `followUp.next` are implemented; each continuation is armed only after the current
   `viaChain` step is consumed. This does not implement group coordination or adaptive
   behavior, and the open-ended Deep AI core remains a separate future milestone (see §13).
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **289/289** юнит-тестов
-  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content); браузерный smoke — **27/27**; сборка — один
+  Skeleton AI models are still absent; bounded boss/elite pattern chains are not skeleton AI.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **311/311** юнит-тестов
+  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content,
+  а также Q10 elite controller/execution/reset/save coverage); браузерный smoke — **52/52**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
@@ -192,7 +199,8 @@ release/polydungeon.html    — собранный однофайловый би
    рост телеграфа, спин) разрешается в `game/field-view.ts` в мировые зоны.
 6. **Контент — данные**: паттерны/статусы/абилки/акторы описаны в `game/content/field.ts`.
    Код босса не знает конкретных паттернов; паттерн «cross» не привязан к боссу — его
-   можно отдать элитному мобу на том же контроллере (профиль `basic`).
+   можно отдать элитному мобу на том же контроллере; Q10 использует существующий full profile,
+   но это не skeleton AI.
 7. **Неактивные предложения** (pure/execution-баланс) живут ТОЛЬКО как
    `INACTIVE_PROPOSAL` в `engine/core/config.ts` и не являются живыми числами.
 8. **Мобильный UX**: тач-стик слева, авто-атака, кнопки атаки НЕТ; единственная активная
@@ -206,13 +214,17 @@ release/polydungeon.html    — собранный однофайловый би
 
 ### Active multi-scene map (2026-12-30)
 
-- `hub` — безопасный spawn и три видимых портала: `training`, `trial` и центральный `boss`.
+- `hub` — безопасный spawn и пять видимых порталов: `training`, `trial`, центральный `boss`,
+  `manual` и `elite`.
 - `training` — chill/burn поля, манекены для авто-атаки, укрытия и возвратный портал.
 - `trial` — круг опасности с пересекающимся зелёным safe core; safe подавляет
   статусные/уронные эффекты зон, обычный combat pipeline остаётся неизменным.
 - `boss` — отдельная сцена со старой босс-ареной. `WorldSceneInstance.field` содержит
   legacy `FieldSession`; общий игрок переносится между сценами без дублирования actor.
   Вход в court arm'ит бой, выход/leash сбрасывает boss и summons, return portal сохраняет HP.
+- `manual` — отдельный test range с существующими enemy/summon debug controls.
+- `elite` — Q10 field-backed arena: same controller and complete pattern catalog, no actor
+  phase, boss phase triggers, arena modifiers or phase-3 lava ring.
 - `SceneCatalog` валидирует bounds/spawns/формы зон, labels и цели всех порталов. `tickScene`
   возвращает enter/exit зон и не более одного перехода за тик; `portalConsumed`
   защищает от мгновенного возврата через портал на spawn назначения.
@@ -1229,14 +1241,14 @@ resetBossFight(world, ctl)` (босс спит, hp восстановлен, с�
 ViewZone { shape: ZoneShape; offset?: {x,y}; color: 'danger'|'safe'|'status-slow'|'status-burn'|'ideas'|'link';
   label?: string; radius: number (для кругов — отображаемый радиус; иначе 0);
   scale?: number (рост не-круговых форм); outline?: boolean (default true); opacity: number }
-ViewActor { id; kind: 'player'|'boss'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; name?: string; hp?: number; maxHp?: number; parts?: EnemyPartDef[]; pulse? }
+ViewActor { id; kind: 'player'|'boss'|'elite'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; name?: string; hp?: number; maxHp?: number; parts?: EnemyPartDef[]; pulse? }
 ViewWall  { minX; minY; maxX; maxY }
 ViewState { arena: {w,h}; focus: {x,y}; focusRect?: {x,y,w,h}; timeMs; actors; zones; walls;
   hud: { title; lines: [string,string][]; msg } }
 ```
 
-Optional `name`/`hp`/`maxHp` fields are presentation metadata for ordinary enemies/dummies and
-bosses only; player and summon view actors leave them absent. `game/actor-label.ts` owns display
+Optional `name`/`hp`/`maxHp` fields are presentation metadata for ordinary enemies/dummies,
+elites and bosses; player and summon view actors leave them absent. `game/actor-label.ts` owns display
 names and screen-space plate placement, not gameplay state.
 
 `EnemyPartDef` — data-only primitive: `id`, `shape: 'box'|'sphere'|'cylinder'|'cone'`,
@@ -1246,8 +1258,9 @@ content data, and view adapters clone its parts into `ViewActor.parts`. Optional
 `assembly.skeletonId` and `part.socketId` reference the data-only skeleton registry;
 `resolveEnemyAssemblyPose` computes static socket transforms without mutating content.
 `game/assembly-view.ts` is shared by both view adapters; resolved parts are consumed by
-the existing primitive renderers. Animated rigs and Q10 remain unimplemented. `Actor`
-itself remains gameplay-only. No external model/Q10.
+the existing primitive renderers. Animated rigs and external models remain unimplemented;
+Q10 elite content uses the existing primitive/controller path and is not a skeleton AI model.
+`Actor` itself remains gameplay-only.
 
 ### 8.3 `field-view.ts` — `fieldView(s) → ViewState` (вся «нечёткая» геометрия тут)
 Помощники: `rotate(v, deg)`; `toViewZone(zone, origin, aimDeg, growth, color, opacity, outline=true,
@@ -1555,7 +1568,9 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
 - **Реализовано:** Q3 (composite `dangerAreas`, intersection-safe mode, `lane_ring` content),
   Q5 (phase-3 lava ring и leash reset), Q6 (charge spikes, temporary walls и knockback),
   Q7 (arena modifier catalog, elemental surge, slippery floor и echo), perfect dodge по Q8,
-  cursed/blessed (10 с, refresh-only, faction-checked explicit events) и отдельный manual test range.
+  cursed/blessed (10 с, refresh-only, faction-checked explicit events), отдельный manual test range,
+  и Q10 elite arena на том же controller/pattern catalog без boss phases. Elite stats являются
+  provisional content, не finished balance.
 - **Частично / с явным объёмом:** stagger по Q8 отложен; Q9 реализован как opt-in LOS для ordinary
   boss damage (`detonate` и `tickDamage`, `bolt_hit`/`hook_hit`), а не как универсальный LOS для
   execution или всех damage sources.
@@ -1568,9 +1583,11 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
   Q10 и последующие контентные milestones могут служить интеграционными проверками этих апгрейдов.
   Recursive `followUp.next` есть в engine/unit tests, но текущий field content использует только
   single-step plans.
-- **Не реализовано:** кровотечение из Q4, Q10 elite content на том же controller и Q11
-  rogue-награда после боя. Cursed/blessed из Q4 реализованы; Deep AI, group coordination и
-  adaptive AI по-прежнему не реализованы.
+- **Не реализовано:** кровотечение из Q4, Q11 rogue-награда после боя, skeleton AI models,
+  Deep AI, group coordination и adaptive AI. Cursed/blessed из Q4 реализованы.
+- **Актуальный порядок работ:** Q10 (этот increment) → core ability system → ability
+  variations/combinations → balance and abuse/problem checks → только затем reconsider Q11
+  boss-fight rewards. Q8 stagger остаётся отдельной отложенной задачей.
 
 **Ситуативные способности, которые ещё не реализованы как generic abilities:** конус-толчок/knockback;
 гравитационная воронка; блинк/обмен позициями; зеркальный двойник; замедление времени;
@@ -1604,14 +1621,15 @@ Charge spikes/temp walls и phase-3 lava уже существуют как ко
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (289), `npm run build`, `npm run test:browser` (27).
+13. Прогнать `tsc --noEmit`, `npm test` (311), `npm run build`, `npm run test:browser` (52).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 289/289; smoke 27/27; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 311/311; smoke 52/52; hub имеет пять видимых порталов;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
-порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;
+порталом и сохраняет phases/summons/telegraphs/leash; Q10 elite arena открывается отдельным порталом
+и сохраняет phase-less controller/patterns без boss transitions; labels видимы в обоих renderers;
 chunk loading/unloading и JSON save/load восстанавливают все сцены и suspended-актёров. Legacy
 field/boss критерии выше остаются регрессионной спецификацией старой модели.
 

@@ -259,6 +259,19 @@ export const FIELD_BOSS: ActorDef = {
 
 export const FIELD_BOSS_POS = { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y };
 
+/**
+ * Q10 elite test actor. It has no boss phase: the controller supplies only a fixed
+ * internal event key. Stats are provisional until the later balance milestone.
+ */
+export const FIELD_ELITE: ActorDef = {
+  id: 'elite_warden',
+  kind: 'elite',
+  team: 'enemy',
+  maxHp: 800,
+  radius: 1.1,
+  speed: 0,
+};
+
 export const FIELD_SLASH_DAMAGE = 25;
 export const FIELD_SLASH_COOLDOWN_MS = 350;
 

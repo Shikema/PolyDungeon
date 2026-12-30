@@ -359,7 +359,7 @@ function actorStatusTop(actor: ViewActor): number {
   if (actor.parts && actor.parts.length > 0) {
     return Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2));
   }
-  return actor.kind === 'boss' ? 1.6 : actor.kind === 'player' ? 0.8 : 0.7;
+  return actor.kind === 'boss' ? 1.6 : actor.kind === 'elite' ? 1.2 : actor.kind === 'player' ? 0.8 : 0.7;
 }
 
 function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): void {
@@ -379,7 +379,7 @@ function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): voi
   context.lineWidth = 5;
   context.strokeStyle = 'rgba(2, 6, 23, 0.95)';
   context.strokeText(name, canvas.width / 2, 23, canvas.width - 32);
-  context.fillStyle = actor.kind === 'boss' ? '#f0abfc' : '#e2e8f0';
+  context.fillStyle = actor.kind === 'boss' ? '#f0abfc' : actor.kind === 'elite' ? '#fbbf24' : '#e2e8f0';
   context.fillText(name, canvas.width / 2, 23, canvas.width - 32);
   context.font = '600 26px system-ui, sans-serif';
   context.fillStyle = '#cbd5e1';
@@ -889,7 +889,7 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         continue;
       }
       const isBoss = a.kind === 'boss';
-      const baseHeight = isBoss ? 1.6 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7;
+      const baseHeight = isBoss ? 1.6 : a.kind === 'elite' ? 1.2 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7;
       const height = a.alive ? baseHeight * (1 + pulse * 0.18) : 0.08;
       tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
       tmpMatrix.setPosition(a.x, height / 2, a.y);
@@ -919,8 +919,8 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
       ring.position.set(actor.x, 0.07, actor.y);
       ring.scale.set(radius, radius, 1);
       const material = ring.material as THREE.MeshBasicMaterial;
-      material.color.setHex(actor.kind === 'boss' ? 0xf0abfc : 0xe2e8f0);
-      material.opacity = actor.kind === 'boss' ? 0.7 : 0.5;
+      material.color.setHex(actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0);
+      material.opacity = actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
     }
     for (; ringIndex < targetRings.length; ringIndex++) targetRings[ringIndex].visible = false;
 

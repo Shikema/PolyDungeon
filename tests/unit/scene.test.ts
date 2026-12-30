@@ -128,7 +128,7 @@ test('scene: zone enter/exit and runtime snapshot round-trip', () => {
 test('world: replacement map starts in hub and exposes scene view', () => {
   const session = createWorldSession();
   assert.equal(session.currentSceneId, 'hub');
-  assert.equal(session.scenes.size, 5);
+  assert.equal(session.scenes.size, 6);
   assert.equal(session.targets.length, 0);
   const view = worldSessionView(session);
   assert.equal(view.hud.title, 'POLYDUNGEON');

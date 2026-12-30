@@ -1,6 +1,6 @@
 // game/content/scenes.ts
-// The replacement map: a small hub with four portals, a mechanics range, a
-// crossfire trial, a separate manual test range and the restored legacy boss arena.
+// The replacement map: a small hub with five portals, a mechanics range, a
+// crossfire trial, a separate manual test range, the legacy boss arena and Q10 elite arena.
 // All rules remain in engine/;
 // this file is content data only.
 
@@ -21,6 +21,7 @@ import { WORLD_BIPED, WORLD_CRAWLER, WORLD_FLYER, WORLD_QUADRUPED } from './skel
 import { CURSE_BLESS_STATUSES } from './statuses.js';
 
 export const BOSS_SCENE_ID = 'boss';
+export const ELITE_SCENE_ID = 'elite';
 export const MANUAL_SCENE_ID = 'manual';
 
 export const WORLD_PLAYER: ActorDef = {
@@ -151,6 +152,7 @@ const hub: SceneDef = {
     { id: 'hub_trial_sign', text: 'CROSSFIRE', pos: { x: 10, y: -4 }, color: '#93c5fd', size: 0.9 },
     { id: 'hub_boss_sign', text: 'BOSS ARENA', pos: { x: 0, y: -4 }, color: '#c4b5fd', size: 0.9 },
     { id: 'hub_manual_sign', text: 'MANUAL TEST', pos: { x: 0, y: -12 }, color: '#fbbf24', size: 0.9 },
+    { id: 'hub_elite_sign', text: 'ELITE ARENA · NO BOSS PHASES', pos: { x: 10, y: -12 }, color: '#fbbf24', size: 0.75 },
   ],
   portals: [
     {
@@ -180,6 +182,13 @@ const hub: SceneDef = {
       area: { shape: 'rect', x: 0, y: -8, w: 4, h: 4 },
       toSceneId: MANUAL_SCENE_ID,
       spawn: { x: -25, y: 19 },
+    },
+    {
+      id: 'hub_to_elite',
+      label: 'Elite arena · no boss phases',
+      area: { shape: 'rect', x: 10, y: -8, w: 4, h: 4 },
+      toSceneId: ELITE_SCENE_ID,
+      spawn: { ...BOSS_ARENA_SPAWN },
     },
   ],
 };
@@ -386,7 +395,32 @@ const boss: SceneDef = {
   obstacles: bossCourtObstacles(),
 };
 
+const elite: SceneDef = {
+  id: ELITE_SCENE_ID,
+  label: 'Elite arena',
+  bounds: { ...FIELD_ARENA },
+  spawn: { ...BOSS_ARENA_SPAWN },
+  // The field adapter creates the phase-less elite and its controller. As in the
+  // boss scene, generic placements would duplicate those actors.
+  zones: [],
+  labels: [
+    { id: 'elite_title', text: 'ELITE ARENA · NO BOSS PHASES', pos: { x: 14, y: -5 }, color: '#fbbf24', size: 1.2 },
+    { id: 'elite_court_sign', text: 'STEP INSIDE TO ARM · SAME TELEGRAPHS', pos: { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y - BOSS_COURT.h / 2 - 2 }, color: '#fbbf24', size: 1.0 },
+    { id: 'elite_mechanics_sign', text: 'FULL PATTERN CATALOG · FIXED ELITE', pos: { x: 24, y: 5 }, color: '#93c5fd', size: 0.8 },
+  ],
+  portals: [
+    {
+      id: 'elite_to_hub',
+      label: 'Back to hub',
+      area: { shape: 'rect', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, w: 4, h: 4 },
+      toSceneId: 'hub',
+      spawn: { x: 10, y: -5 },
+    },
+  ],
+  obstacles: bossCourtObstacles(),
+};
+
 export const WORLD_SCENE_CATALOG: SceneCatalog = {
   initialSceneId: 'hub',
-  scenes: [hub, training, trial, manual, boss],
+  scenes: [hub, training, trial, manual, boss, elite],
 };

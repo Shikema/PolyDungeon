@@ -316,7 +316,7 @@ export interface ActorDef {
   abilityIds?: string[];
   /** Damage types this actor is immune to. Ordinary immunity remains effective. */
   immuneTo?: DamageType[];
-  /** Explicit initial phase id. REQUIRED for kind 'boss'. */
+  /** Explicit initial phase id. REQUIRED for kind 'boss'; omitted for phase-less elites. */
   phase?: PhaseId;
   /** Lifecycle data for minions / deployables / hazards (see SummonBehavior). */
   summonBehavior?: SummonBehavior;
@@ -326,7 +326,7 @@ export interface ActorDef {
   locomotion?: LocomotionDef;
 }
 
-const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'minion', 'deployable', 'hazard'];
+const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'elite', 'minion', 'deployable', 'hazard'];
 const TEAMS: readonly Team[] = ['player', 'enemy', 'neutral'];
 
 export function validateActorDef(def: unknown): string[] {
