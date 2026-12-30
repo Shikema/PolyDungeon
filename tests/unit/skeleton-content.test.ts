@@ -1,15 +1,21 @@
 // tests/unit/skeleton-content.test.ts
-// Content/view integration for the first static biped and quadruped examples.
+// Content/view integration for serializable biped, quadruped, flyer and crawler examples.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { validateActorDef } from '../../engine/core/definitions.js';
 import { validateSkeletonDef } from '../../engine/core/skeleton.js';
+import { createActor } from '../../engine/sim/actor.js';
+import { assemblyViewParts } from '../../game/assembly-view.js';
 import {
   BIPED_SKELETON,
+  CRAWLER_SKELETON,
+  FLYER_SKELETON,
   QUADRUPED_SKELETON,
   WORLD_BIPED,
+  WORLD_CRAWLER,
+  WORLD_FLYER,
   WORLD_QUADRUPED,
   WORLD_SKELETONS,
 } from '../../game/content/skeletons.js';
@@ -22,16 +28,18 @@ function closeVec(actual: { x: number; y: number; z: number }, expected: { x: nu
   assert.ok(Math.abs(actual.z - expected.z) < 1e-9, `z: ${actual.z} != ${expected.z}`);
 }
 
-test('skeleton content: biped and quadruped definitions and references are valid', () => {
-  assert.deepEqual(validateSkeletonDef(BIPED_SKELETON), []);
-  assert.deepEqual(validateSkeletonDef(QUADRUPED_SKELETON), []);
-  assert.deepEqual(validateActorDef(WORLD_BIPED), []);
-  assert.deepEqual(validateActorDef(WORLD_QUADRUPED), []);
-  assert.equal(WORLD_SKELETONS.length, 2);
+test('skeleton content: all four categories have valid definitions and references', () => {
+  for (const skeleton of [BIPED_SKELETON, QUADRUPED_SKELETON, FLYER_SKELETON, CRAWLER_SKELETON]) {
+    assert.deepEqual(validateSkeletonDef(skeleton), []);
+  }
+  for (const actor of [WORLD_BIPED, WORLD_QUADRUPED, WORLD_FLYER, WORLD_CRAWLER]) {
+    assert.deepEqual(validateActorDef(actor), []);
+  }
+  assert.equal(WORLD_SKELETONS.length, 4);
 
   const session = createWorldSession(undefined, { chunks: false });
   assert.deepEqual(session.defs.validateReferences(), []);
-  assert.equal(session.defs.skeletons.size(), 2);
+  assert.equal(session.defs.skeletons.size(), 4);
 });
 
 test('skeleton content: world view resolves attachments and preserves legacy actors', () => {
@@ -67,4 +75,42 @@ test('skeleton content: world view resolves attachments and preserves legacy act
 
   const bipedDefinition = session.defs.actors.get('trial_biped').assembly!;
   assert.ok(bipedDefinition.parts.every((part) => part.socketId !== undefined), 'view resolution does not mutate content');
+});
+
+test('skeleton content: flyer and crawler examples resolve without changing gameplay data', () => {
+  const session = createWorldSession(undefined, { chunks: false });
+  const flyerDef = session.defs.actors.get(WORLD_FLYER.id)!;
+  const crawlerDef = session.defs.actors.get(WORLD_CRAWLER.id)!;
+  const flyer = createActor({ id: 'flyer_preview', def: flyerDef });
+  const crawler = createActor({ id: 'crawler_preview', def: crawlerDef });
+
+  const flyerParts = assemblyViewParts(flyer, session.defs, 0)!;
+  const crawlerParts = assemblyViewParts(crawler, session.defs, 0)!;
+  assert.equal(flyerParts.length, 5);
+  assert.equal(crawlerParts.length, 8);
+  assert.ok(flyerParts.every((part) => part.socketId === undefined));
+  assert.ok(crawlerParts.every((part) => part.socketId === undefined));
+  assert.ok(flyerDef.assembly!.parts.every((part) => part.socketId !== undefined));
+  assert.ok(crawlerDef.assembly!.parts.every((part) => part.socketId !== undefined));
+  assert.deepEqual(JSON.parse(JSON.stringify(WORLD_FLYER)), WORLD_FLYER);
+  assert.deepEqual(JSON.parse(JSON.stringify(WORLD_CRAWLER)), WORLD_CRAWLER);
+
+  const movingFlyerParts = assemblyViewParts(flyer, session.defs, 250)!;
+  const movingCrawlerParts = assemblyViewParts(crawler, session.defs, 250)!;
+  assert.notEqual(
+    movingFlyerParts.find((part) => part.id === 'wing_left')?.rotationYDeg,
+    flyerParts.find((part) => part.id === 'wing_left')?.rotationYDeg,
+  );
+  assert.notDeepEqual(
+    movingCrawlerParts.find((part) => part.id === 'segment_0')?.offset,
+    crawlerParts.find((part) => part.id === 'segment_0')?.offset,
+  );
+
+  const originalWingOffset = flyerDef.assembly!.parts.find((part) => part.id === 'wing_left')!.offset.x;
+  flyerParts.find((part) => part.id === 'wing_left')!.offset.x = 99;
+  assert.equal(flyerDef.assembly!.parts.find((part) => part.id === 'wing_left')!.offset.x, originalWingOffset);
+  assert.equal(flyer.hp, 80);
+  assert.equal(crawler.hp, 80);
+  assert.equal(flyer.speed, 0);
+  assert.equal(crawler.speed, 0);
 });

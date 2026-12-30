@@ -633,9 +633,11 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   attachments (`engine/core/skeleton.ts`). View-адаптеры resolve socketed assemblies,
   а оба renderer используют полученные primitive transforms. View-адаптеры также применяют
   presentation-only procedural idle/walk poses; generic flyer/crawler joint motion подготовлен
-  для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped;
-  анимационный rig, gameplay locomotion, внешние 3D-модели и Q10 elite content пока не
-  реализованы. External assets не копируются.
+  для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped.
+  Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet,
+  но намеренно не добавлены в scene placements: они имеют speed 0 и не означают flight
+  или gameplay locomotion. Анимационный rig, gameplay locomotion, внешние 3D-модели и Q10
+  elite content пока не реализованы. External assets не копируются.
 - **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
   `InputCommand.actions`, targeting/range/AoE, damage/status effects, timed casts,
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
@@ -650,8 +652,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
 - Для модульных врагов следующим слоем нужны: animation clips/full 3D rig и отдельная
   gameplay locomotion system. Базовая content validation, data-only primitive assembly,
-  skeleton contract, статический renderer integration и procedural view animation уже есть;
-  ability runtime сам по себе меш-сборку не создаёт.
+  skeleton contract, examples для всех четырёх категорий, статический renderer integration
+  и procedural view animation уже есть; ability runtime сам по себе меш-сборку не создаёт.
 
 ## Ограничение доставки (зафиксировано 2026-12-30)
 
