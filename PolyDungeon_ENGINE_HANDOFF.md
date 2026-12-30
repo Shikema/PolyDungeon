@@ -39,11 +39,11 @@
   detonation) grants invulnerability plus `adrenaline`. Cooldown is hardcoded at 2000 ms.
   Other abilities remain passive/automatic. Mobile shell, settings and codex may be
   prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
-  Data-only primitive assemblies, skeleton joints/sockets, static pose resolution and
-  view/renderer integration are implemented. Animated rigs, locomotion, external models
-  and Q10 elite content are still NOT implemented.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **259/259** юнит-тестов
-  (включая dodge direction/invulnerability/perfect/cooldown/persistence и skeleton content); браузерный smoke — **27/27**; сборка — один
+  Data-only primitive assemblies, skeleton joints/sockets, static pose resolution,
+  view/renderer integration and presentation-only procedural view animation are implemented.
+  Animated rigs, gameplay locomotion, external models and Q10 elite content are still NOT implemented.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **264/264** юнит-тестов
+  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton and procedural content); браузерный smoke — **27/27**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
@@ -123,7 +123,8 @@ engine/
 game/
   content/scenes.ts new     — ACTIVE MAP: hub + training + trial + boss, portals, zones and labels
   content/skeletons.ts new  — original biped/quadruped skeletons and ordinary enemy assemblies
-  assembly-view.ts new      — view-only assembly cloning and static socket resolution
+  assembly-view.ts new      — view-only assembly cloning, socket resolution and procedural pose input
+  procedural-animation.ts new — presentation-only idle/walk/fly/crawler joint overrides
   world.ts         new      — multi-scene session + chunk load/unload and suspended actor state
   persistence.ts   new      — complete JSON-safe WorldSession / FieldSession snapshots
   world-view.ts    new      — ViewState adapter for the active scene, boss HUD and chunk count

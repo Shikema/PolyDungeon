@@ -1,6 +1,7 @@
 // game/content/skeletons.ts
 // Original PolyDungeon skeleton/assembly content. These are stationary ordinary enemies;
-// no animation, locomotion, elite AI, or external assets are introduced here.
+// presentation animation lives in the view adapter; no gameplay locomotion, elite AI,
+// or external assets are introduced here.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
 import type { EnemyPartDef, EnemyPartShape, EnemyPartVec3 } from '../../engine/core/assembly.js';
