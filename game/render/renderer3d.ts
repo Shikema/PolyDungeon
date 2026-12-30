@@ -387,8 +387,38 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
   let floor: THREE.Mesh | null = null;
   let floorSize = { w: 18, h: 12 };
   const floorMat = new THREE.MeshStandardMaterial({ color: 0x161b2c, roughness: 0.95 });
+  let grid: THREE.LineSegments | null = null;
+  let gridSize = { w: 0, h: 0 };
+  const gridMat = new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.32 });
+
+  function ensureGrid(w: number, h: number): void {
+    if (grid && gridSize.w === w && gridSize.h === h) return;
+    if (grid) {
+      scene.remove(grid);
+      grid.geometry.dispose();
+    }
+    const vertices: number[] = [];
+    const spacing = 4;
+    const minX = -w / 2;
+    const maxX = w / 2;
+    const minY = -h / 2;
+    const maxY = h / 2;
+    for (let x = Math.ceil(minX / spacing) * spacing; x <= maxX; x += spacing) {
+      vertices.push(x, 0.006, minY, x, 0.006, maxY);
+    }
+    for (let y = Math.ceil(minY / spacing) * spacing; y <= maxY; y += spacing) {
+      vertices.push(minX, 0.006, y, maxX, 0.006, y);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    grid = new THREE.LineSegments(geometry, gridMat);
+    grid.frustumCulled = false;
+    scene.add(grid);
+    gridSize = { w, h };
+  }
 
   function ensureFloor(w: number, h: number): void {
+    ensureGrid(w, h);
     if (floor && floorSize.w === w && floorSize.h === h) return;
     if (floor) {
       scene.remove(floor);
@@ -473,6 +503,27 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
   const tmpQuaternion = new THREE.Quaternion();
   const tmpScale = new THREE.Vector3();
   const upAxis = new THREE.Vector3(0, 1, 0);
+
+  // Neutral ground rings make targets readable over both dark floors and colored zones.
+  const targetRingGeometry = new THREE.RingGeometry(0.9, 1, 32);
+  const targetRings: THREE.Mesh[] = [];
+  function ensureTargetRingCapacity(n: number): void {
+    while (targetRings.length < n) {
+      const material = new THREE.MeshBasicMaterial({
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0.5,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const ring = new THREE.Mesh(targetRingGeometry, material);
+      ring.rotation.x = -Math.PI / 2;
+      ring.renderOrder = 50;
+      ring.visible = false;
+      scene.add(ring);
+      targetRings.push(ring);
+    }
+  }
 
   // Zone pools
   const circles = Array.from({ length: ZONE_POOL }, (_, i) => {
@@ -650,6 +701,22 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
       if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
     }
 
+    // ---- Target rings (presentation only; hazards and deployables are excluded) ----
+    ensureTargetRingCapacity(Math.max(1, view.actors.length));
+    let ringIndex = 0;
+    for (const actor of view.actors) {
+      if (!actor.alive || actor.kind === 'player' || actor.kind === 'hazard' || actor.kind === 'deployable') continue;
+      const ring = targetRings[ringIndex++];
+      const radius = Math.max(0.65, actor.half * 1.8 + 0.25);
+      ring.visible = true;
+      ring.position.set(actor.x, 0.07, actor.y);
+      ring.scale.set(radius, radius, 1);
+      const material = ring.material as THREE.MeshBasicMaterial;
+      material.color.setHex(actor.kind === 'boss' ? 0xf0abfc : 0xe2e8f0);
+      material.opacity = actor.kind === 'boss' ? 0.7 : 0.5;
+    }
+    for (; ringIndex < targetRings.length; ringIndex++) targetRings[ringIndex].visible = false;
+
     // ---- Walls (blocking rects → tall dark blocks) ----
     ensureWallCapacity(Math.max(1, view.walls.length));
     let wi = 0;
@@ -732,6 +799,11 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         g.edge.dispose();
       }
       shapeGeos.clear();
+      if (grid) grid.geometry.dispose();
+      gridMat.dispose();
+      targetRingGeometry.dispose();
+      for (const ring of targetRings) (ring.material as THREE.Material).dispose();
+      targetRings.length = 0;
       apron.geometry.dispose();
       (apron.material as THREE.Material).dispose();
       wallGeo.dispose();
