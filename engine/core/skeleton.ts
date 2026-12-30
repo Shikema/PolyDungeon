@@ -160,6 +160,17 @@ interface Pose {
   rotationYDeg: number;
 }
 
+export interface SkeletonJointPoseOverride {
+  /** Additional local offset relative to the rest joint offset. */
+  offset?: EnemyPartVec3;
+  /** Additional local rotation around the vertical axis, in degrees. */
+  rotationYDeg?: number;
+}
+
+export interface SkeletonPoseOptions {
+  joints?: Readonly<Record<string, SkeletonJointPoseOverride>>;
+}
+
 const ZERO: EnemyPartVec3 = { x: 0, y: 0, z: 0 };
 
 function identityPose(): Pose {
@@ -196,10 +207,15 @@ function clonePart(part: EnemyPartDef): EnemyPartDef {
 /**
  * Resolve an assembly against a skeleton without mutating either definition.
  * Socketed part offsets are relative to their socket; unattached parts retain
- * their existing actor-local offset. Resolved socket references are removed so
- * passing the result through this function again cannot apply the pose twice.
+ * their existing actor-local offset. Optional joint overrides add presentation-only
+ * local transforms. Resolved socket references are removed so passing the result
+ * through this function again cannot apply the pose twice.
  */
-export function resolveEnemyAssemblyPose(assembly: EnemyAssemblyDef, skeleton: SkeletonDef): EnemyAssemblyDef {
+export function resolveEnemyAssemblyPose(
+  assembly: EnemyAssemblyDef,
+  skeleton: SkeletonDef,
+  options: SkeletonPoseOptions = {},
+): EnemyAssemblyDef {
   const skeletonErrors = validateSkeletonDef(skeleton);
   if (skeletonErrors.length > 0) throw new Error(`invalid skeleton '${skeleton.id}': ${skeletonErrors.join('; ')}`);
   const assemblyErrors = validateEnemyAssemblyDef(assembly);
@@ -221,7 +237,10 @@ export function resolveEnemyAssemblyPose(assembly: EnemyAssemblyDef, skeleton: S
     if (resolving.has(id)) throw new Error(`skeleton '${skeleton.id}' contains a joint cycle at '${id}'`);
     resolving.add(id);
     const parent = joint.parentId ? resolveJoint(joint.parentId) : identityPose();
-    const pose = compose(parent, joint.offset, joint.rotationYDeg ?? 0);
+    const override = options.joints?.[id];
+    const offset = override?.offset ? addVec(joint.offset, override.offset) : joint.offset;
+    const rotationYDeg = (joint.rotationYDeg ?? 0) + (override?.rotationYDeg ?? 0);
+    const pose = compose(parent, offset, rotationYDeg);
     resolving.delete(id);
     jointPoses.set(id, pose);
     return pose;

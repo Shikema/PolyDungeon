@@ -137,7 +137,7 @@ export function worldSessionView(s: WorldSession): ViewState {
   for (const viewActor of actors) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
-    const parts = assemblyViewParts(actor, scene.defs);
+    const parts = assemblyViewParts(actor, scene.defs, s.world.timeMs);
     if (parts) viewActor.parts = parts;
     const cast = abilityCastView(actor, s.world.timeMs);
     if (!cast) continue;

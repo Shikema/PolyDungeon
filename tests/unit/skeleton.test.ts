@@ -141,6 +141,23 @@ test('skeleton: static resolver composes nested offsets and rotations without mu
   assert.notEqual(resolved.parts[0].offset, sourceAssembly.parts[0].offset);
 });
 
+test('skeleton: joint overrides compose through descendants without mutating rest data', () => {
+  const sourceSkeleton = skeleton();
+  const sourceAssembly = assembly();
+  const skeletonBefore = copy(sourceSkeleton);
+  const assemblyBefore = copy(sourceAssembly);
+  const resolved = resolveEnemyAssemblyPose(sourceAssembly, sourceSkeleton, {
+    joints: {
+      spine: { offset: { x: 1, y: 0, z: 0 }, rotationYDeg: 90 },
+    },
+  });
+  const attached = resolved.parts.find((item) => item.id === 'attached')!;
+  closeVec(attached.offset, { x: -1, y: 0, z: 1 });
+  assert.ok(Math.abs((attached.rotationYDeg ?? 0) - 270) < 1e-9);
+  assert.deepEqual(sourceSkeleton, skeletonBefore);
+  assert.deepEqual(sourceAssembly, assemblyBefore);
+});
+
 test('skeleton: resolver rejects missing sockets and skeleton mismatches', () => {
   const missingSocket = assembly();
   missingSocket.parts[1].socketId = 'not_a_socket';

@@ -631,9 +631,11 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   В crossfire trial обычный `trial_guard` использует оригинальную геометрию PolyDungeon.
   Добавлены data-only skeleton joints/sockets, их валидация и pure static resolve
   attachments (`engine/core/skeleton.ts`). View-адаптеры resolve socketed assemblies,
-  а оба renderer используют полученные primitive transforms. В Crossfire есть обычные
-  legacy guard, biped и quadruped; анимационный rig, locomotion, внешние 3D-модели
-  и Q10 elite content пока не реализованы. External assets не копируются.
+  а оба renderer используют полученные primitive transforms. View-адаптеры также применяют
+  presentation-only procedural idle/walk poses; generic flyer/crawler joint motion подготовлен
+  для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped;
+  анимационный rig, gameplay locomotion, внешние 3D-модели и Q10 elite content пока не
+  реализованы. External assets не копируются.
 - **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
   `InputCommand.actions`, targeting/range/AoE, damage/status effects, timed casts,
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
@@ -646,9 +648,9 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   через `requestAutoCast`; остальные способности пассивные/автоматические, других
   активных ability-контролов нет. Мобильный shell, настройки и codex можно готовить
   постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
-- Для модульных врагов следующим слоем нужны: процедурная анимация, animation clips
-  и отдельная locomotion system. Базовая content validation, data-only primitive
-  assembly, skeleton contract и статический renderer integration уже есть;
+- Для модульных врагов следующим слоем нужны: animation clips/full 3D rig и отдельная
+  gameplay locomotion system. Базовая content validation, data-only primitive assembly,
+  skeleton contract, статический renderer integration и procedural view animation уже есть;
   ability runtime сам по себе меш-сборку не создаёт.
 
 ## Ограничение доставки (зафиксировано 2026-12-30)

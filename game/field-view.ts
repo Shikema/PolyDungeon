@@ -142,7 +142,7 @@ export function fieldView(s: FieldSession): ViewState {
   for (const viewActor of actors) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
-    const parts = assemblyViewParts(actor, s.defs);
+    const parts = assemblyViewParts(actor, s.defs, t);
     if (parts) viewActor.parts = parts;
     const cast = abilityCastView(actor, t);
     if (!cast) continue;

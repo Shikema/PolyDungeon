@@ -6,14 +6,16 @@ import type { DefinitionSet } from '../engine/core/definitions.js';
 import type { EnemyPartDef } from '../engine/core/assembly.js';
 import { cloneEnemyAssembly } from '../engine/core/assembly.js';
 import { resolveEnemyAssemblyPose } from '../engine/core/skeleton.js';
+import { proceduralSkeletonPose } from './procedural-animation.js';
 
-/** Return detached primitive parts ready for ViewActor, resolving sockets when present. */
-export function assemblyViewParts(actor: Actor, defs: DefinitionSet): EnemyPartDef[] | undefined {
+/** Return detached primitive parts ready for ViewActor, resolving sockets and optional procedural pose. */
+export function assemblyViewParts(actor: Actor, defs: DefinitionSet, timeMs = 0): EnemyPartDef[] | undefined {
   const assembly = defs.actors.tryGet(actor.defId)?.assembly;
   if (!assembly) return undefined;
   if (!assembly.skeletonId) return cloneEnemyAssembly(assembly).parts;
 
   const skeleton = defs.skeletons.tryGet(assembly.skeletonId);
   if (!skeleton) throw new Error(`actor '${actor.id}' references missing skeleton '${assembly.skeletonId}'`);
-  return resolveEnemyAssemblyPose(assembly, skeleton).parts;
+  const pose = proceduralSkeletonPose(skeleton, actor.vel, timeMs);
+  return resolveEnemyAssemblyPose(assembly, skeleton, pose).parts;
 }
