@@ -1,7 +1,7 @@
 // engine/adapters/input-touch.ts
-// Touch input adapter — a virtual stick on the left part of the screen. Movement only:
-// attack is automatic (see game/field.ts auto-attack). DOM adapter, lives outside the
-// pure core: raw pointer events → InputCommand. No combat formulas here.
+// Touch input adapter — a virtual stick on the left and one active DODGE button at
+// the bottom-right. Attack is automatic (see game/field.ts auto-attack). DOM adapter,
+// lives outside the pure core: raw pointer events → InputCommand. No combat formulas.
 
 import type { InputCommand } from '../sim/input.js';
 
@@ -16,6 +16,8 @@ export interface TouchControls {
   currentCommand(): InputCommand;
   /** Fires when the screen is tapped outside the stick zone (used for restart). */
   onTap(cb: () => void): void;
+  /** Fires from the bottom-right DODGE button; movement direction comes from the stick. */
+  onDodge(cb: () => void): void;
   destroy(): void;
 }
 
@@ -34,6 +36,7 @@ export function createTouchControls(opts: TouchControlsOptions): TouchControls {
   let vx = 0;
   let vy = 0;
   const tapHandlers: Array<() => void> = [];
+  const dodgeHandlers: Array<() => void> = [];
 
   const hasDom = typeof document !== 'undefined' && typeof window !== 'undefined';
   if (!hasDom || !isTouchDevice()) {
@@ -41,6 +44,7 @@ export function createTouchControls(opts: TouchControlsOptions): TouchControls {
       enabled: false,
       currentCommand: () => ({ actorId, moveX: 0, moveY: 0 }),
       onTap: (cb) => tapHandlers.push(cb),
+      onDodge: (cb) => dodgeHandlers.push(cb),
       destroy: () => {},
     };
   }
@@ -76,6 +80,34 @@ export function createTouchControls(opts: TouchControlsOptions): TouchControls {
     transform: 'translate(-50%,-50%)',
     boxShadow: '0 0 12px rgba(59,130,246,0.8)',
   });
+
+  const dodgeButton = document.createElement('button');
+  dodgeButton.type = 'button';
+  dodgeButton.textContent = 'DODGE';
+  dodgeButton.setAttribute('aria-label', 'Dodge');
+  Object.assign(dodgeButton.style, {
+    position: 'fixed',
+    right: '24px',
+    bottom: '24px',
+    width: '64px',
+    height: '64px',
+    borderRadius: '50%',
+    border: '2px solid rgba(255,255,255,0.42)',
+    background: 'rgba(59,130,246,0.82)',
+    color: '#fff',
+    font: '700 12px system-ui, sans-serif',
+    pointerEvents: 'auto',
+    touchAction: 'none',
+    userSelect: 'none',
+    zIndex: '32',
+  } satisfies Partial<CSSStyleDeclaration>);
+  document.body.appendChild(dodgeButton);
+  const onDodgeDown = (e: PointerEvent): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    for (const cb of dodgeHandlers) cb();
+  };
+  dodgeButton.addEventListener('pointerdown', onDodgeDown);
 
   const onDown = (e: PointerEvent): void => {
     // Restart taps come from the overlay button; ignore taps there.
@@ -130,13 +162,16 @@ export function createTouchControls(opts: TouchControlsOptions): TouchControls {
     enabled: true,
     currentCommand: () => ({ actorId, moveX: vx, moveY: vy }),
     onTap: (cb) => tapHandlers.push(cb),
+    onDodge: (cb) => dodgeHandlers.push(cb),
     destroy(): void {
       window.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      dodgeButton.removeEventListener('pointerdown', onDodgeDown);
       base.remove();
       knob.remove();
+      dodgeButton.remove();
     },
   };
 }

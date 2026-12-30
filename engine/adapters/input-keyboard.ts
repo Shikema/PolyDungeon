@@ -11,6 +11,8 @@ export interface KeyboardAdapterOptions {
   mapping?: KeyMapping;
   /** Optional ability hotkeys: key token → ability id. */
   actionKeys?: Record<string, string>;
+  /** One-shot active dodge key (the browser uses Space). */
+  dodgeKey?: string;
 }
 
 export class KeyboardInputAdapter {
@@ -18,16 +20,22 @@ export class KeyboardInputAdapter {
   private readonly actorId: string;
   private readonly mapping?: KeyMapping;
   private readonly actionKeys: Record<string, string>;
+  private readonly dodgeKey?: string;
+  private dodgeQueued = false;
 
   constructor(opts: KeyboardAdapterOptions) {
     this.actorId = opts.actorId;
     this.mapping = opts.mapping;
     this.actionKeys = opts.actionKeys ?? {};
+    this.dodgeKey = opts.dodgeKey;
   }
 
   /** Feed a raw keydown. Returns an action list for hotkeys (queued by the caller). */
   onKeyDown(key: string): string[] {
+    const firstPress = !this.keys.has(key);
     this.keys.add(key);
+    const isDodgeKey = key === this.dodgeKey || (this.dodgeKey === ' ' && key === 'Spacebar');
+    if (firstPress && isDodgeKey) this.dodgeQueued = true;
     const action = this.actionKeys[key];
     return action ? [action] : [];
   }
@@ -39,11 +47,17 @@ export class KeyboardInputAdapter {
   /** Current command snapshot (pure mapping from the held-key set). */
   currentCommand(): InputCommand {
     const cmd = commandFromKeys(this.actorId, this.keys, this.mapping);
-    return cmd;
+    return this.dodgeQueued ? { ...cmd, dodge: true } : cmd;
+  }
+
+  /** Consume the one-shot request after a fixed step actually consumed the command. */
+  consumeDodge(): void {
+    this.dodgeQueued = false;
   }
 
   clear(): void {
     this.keys.clear();
+    this.dodgeQueued = false;
   }
 
   /** Convenience for browser use: attach to window/document. Returns a detach fn. */

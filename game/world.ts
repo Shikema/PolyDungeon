@@ -23,6 +23,7 @@ import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simul
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
 import { resetBossFight } from '../engine/sim/boss.js';
+import { cancelDodge } from '../engine/sim/dodge.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
 import { autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
 import {
@@ -174,6 +175,7 @@ function activateBossScene(instance: WorldSceneInstance, player: Actor): void {
   // Do not carry an old scene's movement intent through a portal.
   field.sim.pendingMoves.delete(player.id);
   field.sim.pendingActions = field.sim.pendingActions.filter((action) => action.actorId !== player.id);
+  field.sim.pendingDodges = field.sim.pendingDodges.filter((request) => request.actorId !== player.id);
   field.flags.playerDead = !isAlive(player);
   field.flags.bossDead = !isAlive(field.boss);
   field.flags.won = field.flags.bossDead && !field.flags.playerDead;
@@ -411,6 +413,7 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   disengageBossScene(previous);
   if (previous.field) s.attackCooldownMs = previous.field.attackCooldownMs;
   removeActor(previous.world, s.player.id);
+  cancelDodge(s.player);
   // A forced movement owned by the old scene must not follow the player through a
   // portal. Other scene actors and their world state remain untouched.
   clearPulls(previous.world);

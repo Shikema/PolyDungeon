@@ -10,7 +10,7 @@ import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import type { PerceptionState } from '../engine/sim/perception.js';
 import type { SummonInstance } from '../engine/sim/summons.js';
 import type { Simulation } from '../engine/sim/simulation.js';
-import type { AbilityActionInput } from '../engine/sim/input.js';
+import type { AbilityActionInput, DodgeRequest } from '../engine/sim/input.js';
 import {
   deserializeActor,
   deserializeWorld,
@@ -168,6 +168,8 @@ export interface SavedSimulation {
   accumulatorMs: number;
   pendingMoves: Array<[string, { moveX: number; moveY: number }]>;
   pendingActions: Array<{ actorId: string; action: AbilityActionInput }>;
+  /** Optional for backwards-compatible reading of pre-dodge snapshots. */
+  pendingDodges?: DodgeRequest[];
 }
 
 export function serializeSimulationState(sim: Simulation): SavedSimulation {
@@ -176,6 +178,7 @@ export function serializeSimulationState(sim: Simulation): SavedSimulation {
     accumulatorMs: sim.accumulatorMs,
     pendingMoves: [...sim.pendingMoves].map(([id, move]) => [id, { ...move }]),
     pendingActions: cloneJson(sim.pendingActions),
+    pendingDodges: cloneJson(sim.pendingDodges),
   };
 }
 
@@ -184,6 +187,7 @@ export function restoreSimulationState(sim: Simulation, saved: SavedSimulation):
   sim.accumulatorMs = saved.accumulatorMs;
   sim.pendingMoves = new Map(saved.pendingMoves.map(([id, move]) => [id, { ...move }]));
   sim.pendingActions = cloneJson(saved.pendingActions);
+  sim.pendingDodges = cloneJson(saved.pendingDodges ?? []);
 }
 
 /** Controller configuration is supplied by the fresh field; mutable state is saved. */

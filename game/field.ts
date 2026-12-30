@@ -14,6 +14,7 @@ import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simul
 import { createBossController, tickBoss, bossStage, resetBossFight, type BossController } from '../engine/sim/boss.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
+import { isDodgeActive } from '../engine/sim/dodge.js';
 import { statusApplyEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
@@ -189,7 +190,8 @@ function tickZones(s: FieldSession, dtMs: number): void {
 
 /** Auto-attack: automatically casts the passive slash at the nearest valid target.
  * The boss is only a valid target while the fight is armed (a dormant boss is
- * scenery). Summoned minions are valid targets too. No active ability button exists. */
+ * scenery). Summoned minions are valid targets too. Slash has no active button;
+ * the separate movement dodge does not use this auto-attack path. */
 function autoAttack(s: FieldSession): boolean {
   const autoCast = {
     world: s.world,
@@ -334,10 +336,15 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
     tickZones(s, FIXED_STEP_MS);
     tickTrigger(s);
     autoAttack(s);
+    // A button dodge must be evaluated before the boss resolves the telegraph:
+    // otherwise an exit on the detonation step is misclassified. Preserve the
+    // legacy Q8 ordering for ordinary movement and newly-started telegraphs.
+    const dodgeInProgress = isDodgeActive(s.player, s.world.timeMs);
+    if (dodgeInProgress) tickPerfectDodge(s);
     if (s.fight.armed && isAlive(s.boss)) {
       tickBoss(s.world, s.ctl, FIXED_STEP_MS, s.pipe);
     }
-    tickPerfectDodge(s);
+    if (!dodgeInProgress) tickPerfectDodge(s);
     if (s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
       // Shrunken phase-3 arena (Q5): a lava ring burns the outer court floor;
       // the middle rectangle stays walkable. Removed on reset (leash).

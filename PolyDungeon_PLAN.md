@@ -162,8 +162,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **222/222 unit tests**, **24/24 browser smoke**, сборка — один самодостаточный HTML
-  (709 686 байт). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **244/244 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
+  (721 363 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
@@ -603,6 +603,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          previewDamage/симуляции; каталог модификаторов в `game/content/`.
      Q8. **Perfect dodge** (реализовано): выход из зоны за <150 мс до детонации —
          бафф скорости/кд («adrenaline»). Наказывает жадность, вознаграждает чтение.
+         Активный button dodge добавляет invulnerability на 0.2 с; perfect dodge даёт
+         invulnerability + `adrenaline`, обычный — только invulnerability. Cooldown 2000 мс.
          **Stagger по-прежнему не включён автоматически**: общий ability runtime уже есть,
          но правило стана босса за 3 хита в окне наказания не даёт нужного темпа боя
          на авто-атаке; движковые примитивы `isBossStaggered`/`recoveryCut` сохранены.
@@ -626,11 +628,13 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
   `animationId`/cast progress передаются в `ViewActor` как data-only cue; реальные
   skeleton/part meshes для этого ещё не нужны и не реализованы.
-- **Правило способности и UI (2026-12-30):** активных ability-кнопок нет. Автоматический
-  `slash` вызывается через `requestAutoCast`; будущие способности должны быть пассивными,
-  при необходимости с data-флагом `autoCast: true` и automatic/auto-cast. Мобильный shell,
-  настройки и codex можно готовить постепенно, но gameplay-dependent UX следует за
-  валидированным игровым циклом и не создаёт активные ability-контролы.
+- **Правило способности и UI (2026-12-30):** `dodge` — единственная активная
+  геймплейная кнопка (Space / тач-кнопка внизу справа); направление — текущий input
+  движения, не `facing`. Обычный dodge: invulnerability 0.2 с; perfect dodge по Q8:
+  invulnerability + `adrenaline`; cooldown 2000 мс. Автоматический `slash` вызывается
+  через `requestAutoCast`; остальные способности пассивные/автоматические, других
+  активных ability-контролов нет. Мобильный shell, настройки и codex можно готовить
+  постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
 - Для модульных врагов следующим слоем нужны: part registry/content validation,
   attachment points, rig/skeleton + animation clips и renderer integration. Ability
   runtime — необходимый фундамент, но сам по себе меш-сборку не создаёт.

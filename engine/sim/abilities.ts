@@ -367,7 +367,8 @@ export function requestAbility(
 /**
  * Automatic/passive activation entry point. Only definitions explicitly marked
  * `autoCast: true` may use it; ordinary `requestAbility` remains available to
- * internal adapters, but the game does not expose active ability buttons.
+ * internal adapters, but the game exposes no active ability buttons; the separate
+ * movement dodge is not an ability and does not use this entry point.
  */
 export function requestAutoCast(
   world: World,

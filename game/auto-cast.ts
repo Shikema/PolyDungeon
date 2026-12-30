@@ -1,7 +1,8 @@
 // game/auto-cast.ts
 // DOM-free compatibility adapter between the legacy automatic slash cooldown and
-// the general ability runtime. There are deliberately no active ability buttons:
-// this adapter is called by the game loop for passive/auto-cast gameplay.
+// the general ability runtime. Slash deliberately has no active ability button:
+// this adapter is called by the game loop for passive/auto-cast gameplay. The
+// separate movement dodge does not use this adapter.
 
 import type { Actor } from '../engine/sim/actor.js';
 import type { DefinitionSet } from '../engine/core/definitions.js';

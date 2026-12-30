@@ -3,6 +3,7 @@ export * from './actor.js';
 export * from './world.js';
 export * from './input.js';
 export * from './abilities.js';
+export * from './dodge.js';
 export * from './collision.js';
 export * from './simulation.js';
 export * from './boss.js';

@@ -52,6 +52,16 @@ export interface AbilityComponent {
   cast?: AbilityCastState;
 }
 
+/** Serializable active-dodge and cooldown state. Absolute times use world.timeMs. */
+export interface DodgeComponent {
+  cooldownUntilMs: number;
+  activeUntilMs?: number;
+  /** Normalized direction captured from the current movement input. */
+  direction?: Vec2;
+  /** Base dash speed captured at activation; status multipliers apply during movement. */
+  speed?: number;
+}
+
 /**
  * Optional components. A generic actor MAY carry any of these; none are required, and
  * minions/deployables/hazards are represented by attached components rather than being
@@ -60,6 +70,7 @@ export interface AbilityComponent {
 export interface ActorComponents {
   statuses?: StatusInstance[];
   abilities?: AbilityComponent;
+  dodge?: DodgeComponent;
   ai?: { controllerId: string };
   minion?: { ownerId: string; defId: string };
   deployable?: { ownerId: string; defId: string; expiresAtMs?: number };
