@@ -3,6 +3,7 @@
 // internals — they draw exactly what ViewState describes.
 
 import type { ZoneShape } from '../engine/core/definitions.js';
+import type { EnemyPartDef } from '../engine/core/assembly.js';
 
 export interface ViewZone {
   shape: ZoneShape;
@@ -28,6 +29,8 @@ export interface ViewActor {
   half: number;
   color: number; // hex
   alive: boolean;
+  /** Optional data-only primitive parts. Absent means the legacy colored cube/square. */
+  parts?: EnemyPartDef[];
   /** Attack animation nudge 0..1 (optional scale bump). */
   pulse?: number;
   /** Data-only ability cast cue for future skeleton/animation adapters. */

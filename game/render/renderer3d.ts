@@ -1,15 +1,16 @@
 // game/render/renderer3d.ts
 // three.js 3D render adapter (WebGL2). Consumes ONLY a ViewState (map-agnostic) and
-// draws PLACEHOLDER CUBES of different colors (models are deferred). Zero combat logic.
+// draws legacy colored cubes plus optional data-only primitive assemblies. Zero combat logic.
 //
 // Readability: attack zones are MMO-style shapes — circles (danger expands with
 // telegraph progress, safe circles fixed), cones, rings, capsules (line/corridor) and
 // rectangles, all optionally rotated. Circle zones use their own pooled meshes; any
 // other shape is built into a cached unit geometry and drawn by a freeform pool.
-// Performance: one InstancedMesh for all actors → one draw call.
+// Performance: legacy actors share one InstancedMesh; assemblies use one pool per shape.
 
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
+import type { EnemyPartShape } from '../../engine/core/assembly.js';
 import type { ViewLabel, ViewState, ViewZone } from '../view-state.js';
 
 const COLOR_DANGER = 0xef4444;
@@ -399,7 +400,9 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     floorSize = { w, h };
   }
 
-  // Actors: one InstancedMesh (single draw call)
+  // Legacy actors use one InstancedMesh (single draw call). Assembled actors use
+  // one InstancedMesh per primitive shape, keeping the same data-driven path without
+  // allocating meshes or geometries per part per frame.
   const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
   const cubeMat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
   let capacity = 16;
@@ -412,20 +415,64 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
   // every frame, so culling must stay off.
   cubeMesh.frustumCulled = false;
   scene.add(cubeMesh);
-  const tmpMatrix = new THREE.Matrix4();
-  const tmpColor = new THREE.Color();
+
+  const partGeometries: Record<EnemyPartShape, THREE.BufferGeometry> = {
+    box: new THREE.BoxGeometry(1, 1, 1),
+    sphere: new THREE.SphereGeometry(0.5, 16, 12),
+    cylinder: new THREE.CylinderGeometry(0.5, 0.5, 1, 16),
+    cone: new THREE.ConeGeometry(0.5, 1, 16),
+  };
+  interface PartPool { mesh: THREE.InstancedMesh; capacity: number }
+  const partPools = new Map<EnemyPartShape, PartPool>();
+  const partShapes: readonly EnemyPartShape[] = ['box', 'sphere', 'cylinder', 'cone'];
+
+  function configureInstancedMesh(mesh: THREE.InstancedMesh): void {
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Instance matrices change every frame and are not in matrixWorld; disabling
+    // culling prevents the whole pool from disappearing when the camera moves.
+    mesh.frustumCulled = false;
+  }
 
   function ensureCapacity(n: number): void {
     if (n <= capacity) return;
     while (capacity < n) capacity *= 2;
     const next = new THREE.InstancedMesh(cubeGeo, cubeMat, capacity);
-    next.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    next.frustumCulled = false;
+    configureInstancedMesh(next);
     scene.remove(cubeMesh);
     cubeMesh.dispose();
     cubeMesh = next;
     scene.add(cubeMesh);
   }
+
+  function ensurePartCapacity(shape: EnemyPartShape, n: number): void {
+    if (n <= 0) return;
+    let pool = partPools.get(shape);
+    if (!pool) {
+      let initialCapacity = 16;
+      while (initialCapacity < n) initialCapacity *= 2;
+      const mesh = new THREE.InstancedMesh(partGeometries[shape], cubeMat, initialCapacity);
+      configureInstancedMesh(mesh);
+      pool = { mesh, capacity: initialCapacity };
+      partPools.set(shape, pool);
+      scene.add(mesh);
+      return;
+    }
+    if (n <= pool.capacity) return;
+    while (pool.capacity < n) pool.capacity *= 2;
+    const next = new THREE.InstancedMesh(partGeometries[shape], cubeMat, pool.capacity);
+    configureInstancedMesh(next);
+    scene.remove(pool.mesh);
+    pool.mesh.dispose();
+    pool.mesh = next;
+    scene.add(next);
+  }
+
+  const tmpMatrix = new THREE.Matrix4();
+  const tmpColor = new THREE.Color();
+  const tmpPosition = new THREE.Vector3();
+  const tmpQuaternion = new THREE.Quaternion();
+  const tmpScale = new THREE.Vector3();
+  const upAxis = new THREE.Vector3(0, 1, 0);
 
   // Zone pools
   const circles = Array.from({ length: ZONE_POOL }, (_, i) => {
@@ -553,11 +600,37 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     }
 
     // ---- Actors ----
+    const partCounts: Record<EnemyPartShape, number> = { box: 0, sphere: 0, cylinder: 0, cone: 0 };
+    for (const actor of view.actors) {
+      for (const part of actor.parts ?? []) partCounts[part.shape]++;
+    }
+    for (const shape of partShapes) ensurePartCapacity(shape, partCounts[shape]);
     ensureCapacity(Math.max(1, view.actors.length));
+    const partIndices: Record<EnemyPartShape, number> = { box: 0, sphere: 0, cylinder: 0, cone: 0 };
     let i = 0;
     for (const a of view.actors) {
-      const isBoss = a.kind === 'boss';
       const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
+      const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
+      const verticalScale = a.alive ? 1 + pulse * 0.18 : 0.12;
+      if (a.parts && a.parts.length > 0) {
+        for (const part of a.parts) {
+          const shape = part.shape;
+          const index = partIndices[shape]++;
+          tmpPosition.set(
+            a.x + part.offset.x * planarScale,
+            part.offset.z * verticalScale,
+            a.y + part.offset.y * planarScale,
+          );
+          tmpQuaternion.setFromAxisAngle(upAxis, -((part.rotationYDeg ?? 0) * Math.PI) / 180);
+          tmpScale.set(part.size.x * planarScale, part.size.z * verticalScale, part.size.y * planarScale);
+          tmpMatrix.compose(tmpPosition, tmpQuaternion, tmpScale);
+          const mesh = partPools.get(shape)!.mesh;
+          mesh.setMatrixAt(index, tmpMatrix);
+          mesh.setColorAt(index, tmpColor.setHex(a.alive ? part.color : 0x475569));
+        }
+        continue;
+      }
+      const isBoss = a.kind === 'boss';
       const baseHeight = isBoss ? 1.6 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7;
       const height = a.alive ? baseHeight * (1 + pulse * 0.18) : 0.08;
       tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
@@ -569,6 +642,13 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     cubeMesh.count = i;
     cubeMesh.instanceMatrix.needsUpdate = true;
     if (cubeMesh.instanceColor) cubeMesh.instanceColor.needsUpdate = true;
+    for (const shape of partShapes) {
+      const pool = partPools.get(shape);
+      if (!pool) continue;
+      pool.mesh.count = partIndices[shape];
+      pool.mesh.instanceMatrix.needsUpdate = true;
+      if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
+    }
 
     // ---- Walls (blocking rects → tall dark blocks) ----
     ensureWallCapacity(Math.max(1, view.walls.length));
@@ -657,6 +737,9 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
       wallGeo.dispose();
       wallMat.dispose();
       cubeGeo.dispose();
+      for (const pool of partPools.values()) pool.mesh.dispose();
+      partPools.clear();
+      for (const geometry of Object.values(partGeometries)) geometry.dispose();
       cubeMat.dispose();
       renderer.dispose();
     },

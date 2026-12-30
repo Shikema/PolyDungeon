@@ -4,6 +4,7 @@
 // this file is content data only.
 
 import type { AbilityDef, ActorDef, StatusDef } from '../../engine/core/definitions.js';
+import { createEnemyAssembly } from '../../engine/core/assembly.js';
 import type { SceneCatalog, SceneDef } from '../../engine/core/scene.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT, FIELD_ARENA, bossCourtObstacles } from './field.js';
 
@@ -35,6 +36,36 @@ export const WORLD_GUARD: ActorDef = {
   maxHp: 80,
   radius: 0.7,
   speed: 0,
+  // Original primitive geometry and palette for PolyDungeon; no external model/assets.
+  assembly: createEnemyAssembly({
+    id: 'trial_guard_sentinel',
+    parts: [
+      {
+        id: 'core', shape: 'cylinder', offset: { x: 0, y: 0, z: 0.55 },
+        size: { x: 1.05, y: 0.9, z: 1.1 }, color: 0x475569,
+      },
+      {
+        id: 'head', shape: 'sphere', offset: { x: 0, y: 0, z: 1.25 },
+        size: { x: 0.62, y: 0.62, z: 0.58 }, color: 0x94a3b8,
+      },
+      {
+        id: 'visor', shape: 'box', offset: { x: 0, y: -0.31, z: 1.28 },
+        size: { x: 0.42, y: 0.12, z: 0.16 }, color: 0x22d3ee,
+      },
+      {
+        id: 'shoulder_left', shape: 'box', offset: { x: -0.68, y: 0, z: 0.82 },
+        size: { x: 0.38, y: 0.65, z: 0.5 }, color: 0x64748b,
+      },
+      {
+        id: 'shoulder_right', shape: 'box', offset: { x: 0.68, y: 0, z: 0.82 },
+        size: { x: 0.38, y: 0.65, z: 0.5 }, color: 0x64748b,
+      },
+      {
+        id: 'crest', shape: 'cone', offset: { x: 0, y: 0.08, z: 1.7 },
+        size: { x: 0.25, y: 0.45, z: 0.5 }, color: 0xf59e0b, rotationYDeg: 45,
+      },
+    ],
+  }),
 };
 
 export const WORLD_ACTOR_DEFS: ActorDef[] = [WORLD_PLAYER, WORLD_DUMMY, WORLD_GUARD];
