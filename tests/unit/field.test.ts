@@ -380,6 +380,9 @@ test('field: auto-attack — dead zone, cooldown, and radius-inclusive reach', (
   s.player.pos = { x: s.boss.pos.x - 2.2, y: s.boss.pos.y };
   stepField(s, idle);
   assert.equal(s.boss.hp, s.boss.maxHp - FIELD_SLASH_DAMAGE, 'auto-attack lands in melee');
+  assert.equal(s.defs.abilities.get('slash').autoCast, true, 'slash is passive/auto-cast data');
+  assert.ok(s.player.components.abilities?.cooldowns.slash, 'auto-attack uses the ability runtime cooldown');
+  assert.ok(s.attackCooldownMs > 0, 'legacy mirror stays synchronized');
   void FIELD_PLAYER_ATTACK_RANGE;
 });
 

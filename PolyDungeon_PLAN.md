@@ -626,6 +626,11 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   absolute-time cooldowns, cancellation и JSON-сохраняемое состояние actor component.
   `animationId`/cast progress передаются в `ViewActor` как data-only cue; реальные
   skeleton/part meshes для этого ещё не нужны и не реализованы.
+- **Правило способности и UI (2026-12-30):** активных ability-кнопок нет. Автоматический
+  `slash` вызывается через `requestAutoCast`; будущие способности должны быть пассивными,
+  при необходимости с data-флагом `autoCast: true` и automatic/auto-cast. Мобильный shell,
+  настройки и codex можно готовить постепенно, но gameplay-dependent UX следует за
+  валидированным игровым циклом и не создаёт активные ability-контролы.
 - Для модульных врагов следующим слоем нужны: part registry/content validation,
   attachment points, rig/skeleton + animation clips и renderer integration. Ability
   runtime — необходимый фундамент, но сам по себе меш-сборку не создаёт.

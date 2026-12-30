@@ -30,14 +30,19 @@
 - **Ability runtime:** `engine/sim/abilities.ts` реализует discrete activation,
   targeting/range/AoE, damage/status effects, timed casts, absolute-time cooldowns,
   cancellation и data-only cast cues. Cast/cooldown state lives in the optional actor
-  `abilities` component and is included in world/session JSON. Modular enemy part
-  registry, attachment points, rig/skeleton and animation clips are still NOT implemented.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **235/235** юнит-тестов
-  (222 предыдущих + 13 ability/persistence); браузерный smoke — **24/24**; сборка — один
-  самодостаточный HTML `release/polydungeon.html` (**717 086 байт**).
+  `abilities` component and is included in world/session JSON. Automatic slash goes
+  through `requestAutoCast`; `AbilityDef.autoCast` is an explicit passive/auto-cast flag.
+  **There must be no active ability buttons.** Future abilities should be passive,
+  possibly with automatic casting. Mobile shell, settings and codex may be prepared
+  gradually, while gameplay-dependent UX follows a validated gameplay loop.
+  Modular enemy part registry, attachment points, rig/skeleton and animation clips are
+  still NOT implemented.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **236/236** юнит-тестов
+  (222 предыдущих + 14 ability/persistence/integration); браузерный smoke — **24/24**; сборка — один
+  самодостаточный HTML `release/polydungeon.html` (**718 255 байт**).
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
-- Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая, кнопки
-  атаки нет**; отладочное меню ⚙ (телепорты по сценам, пауза, скорости 1/2/4/8×, тестовые
+- Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая, активных
+  ability-кнопок нет** (и кнопки атаки тоже нет); отладочное меню ⚙ (телепорты по сценам, пауза, скорости 1/2/4/8×, тестовые
   статусы/урон/убийства, **Save session / Load session** через `localStorage`).
 
 ---

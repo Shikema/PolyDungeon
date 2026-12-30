@@ -179,6 +179,10 @@ test('world: auto-attack damages a nearby training dummy', () => {
   session.player.pos = { x: 0, y: 9 };
   run(session);
   assert.equal(dummy.hp, before - 25);
+  assert.ok(session.player.components.abilities?.cooldowns.slash, 'world auto-attack uses ability runtime');
+  const afterHit = dummy.hp;
+  run(session);
+  assert.equal(dummy.hp, afterHit, 'cooldown prevents a duplicate automatic hit');
 });
 
 test('world: fixed-step scene simulation is deterministic', () => {

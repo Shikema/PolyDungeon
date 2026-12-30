@@ -73,10 +73,31 @@ function abilityComponent(actor: Actor, create = false): AbilityComponent | unde
   return actor.components.abilities;
 }
 
+/** Absolute timestamp at which an ability becomes ready, if one has been recorded. */
+export function abilityCooldownReadyAt(actor: Actor, abilityId: string): number | undefined {
+  return actor.components.abilities?.cooldowns?.[abilityId];
+}
+
 /** Remaining cooldown in ms; zero means ready. */
 export function abilityCooldownRemaining(actor: Actor, abilityId: string, nowMs: number): number {
-  const readyAt = actor.components.abilities?.cooldowns?.[abilityId];
+  const readyAt = abilityCooldownReadyAt(actor, abilityId);
   return readyAt === undefined ? 0 : Math.max(0, readyAt - nowMs);
+}
+
+/** Set an absolute ready-at timestamp. Primarily for save migration and explicit refunds. */
+export function setAbilityCooldown(actor: Actor, abilityId: string, readyAtMs: number): void {
+  if (!Number.isFinite(readyAtMs)) throw new Error(`setAbilityCooldown: invalid readyAtMs for '${abilityId}'`);
+  const component = abilityComponent(actor, true)!;
+  if (!component.cooldowns) component.cooldowns = {};
+  component.cooldowns[abilityId] = readyAtMs;
+}
+
+/** Remove a cooldown record without touching any active cast. */
+export function clearAbilityCooldown(actor: Actor, abilityId: string): boolean {
+  const component = abilityComponent(actor);
+  if (!component?.cooldowns || component.cooldowns[abilityId] === undefined) return false;
+  delete component.cooldowns[abilityId];
+  return true;
 }
 
 /** True while an actor has a live, timed cast. */
@@ -341,6 +362,27 @@ export function requestAbility(
   }
   component.cast = cast;
   return { actorId, abilityId, accepted: true, cast: cloneCast(cast), results: [] };
+}
+
+/**
+ * Automatic/passive activation entry point. Only definitions explicitly marked
+ * `autoCast: true` may use it; ordinary `requestAbility` remains available to
+ * internal adapters, but the game does not expose active ability buttons.
+ */
+export function requestAutoCast(
+  world: World,
+  defs: DefinitionSet,
+  pipeline: CombatPipeline,
+  actorId: string,
+  input: AbilityActionInput,
+): AbilityActivationResult {
+  const abilityId = typeof input === 'string' ? input : input.abilityId;
+  const def = defs.abilities.tryGet(abilityId);
+  if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
+  if (def.autoCast !== true) {
+    return rejected(actorId, abilityId, `ability '${abilityId}' is not configured for automatic casting`);
+  }
+  return requestAbility(world, defs, pipeline, actorId, input);
 }
 
 /** Convenience API for simulation/adapters that already own a Simulation. */

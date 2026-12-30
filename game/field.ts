@@ -14,9 +14,10 @@ import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simul
 import { createBossController, tickBoss, bossStage, resetBossFight, type BossController } from '../engine/sim/boss.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
-import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
+import { statusApplyEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
+import { autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
 import {
   FIELD_ARENA,
   FIELD_PLAYER,
@@ -34,7 +35,6 @@ import {
   FIELD_RECOVERY_SCALE,
   FIELD_ZONES,
   FIELD_PLAYER_ATTACK_RANGE,
-  FIELD_SLASH_COOLDOWN_MS,
   FIELD_LAVA_SPEC,
   BOSS_COURT,
   BOSS_ARENA_SPAWN,
@@ -187,12 +187,20 @@ function tickZones(s: FieldSession, dtMs: number): void {
   }
 }
 
-/** Auto-attack: slashes the nearest living target within reach. The boss is only a
- *  valid target while the fight is armed (a dormant boss is scenery). Summoned
- *  minions (enemy-team actors spawned during the fight) are valid targets too. */
+/** Auto-attack: automatically casts the passive slash at the nearest valid target.
+ * The boss is only a valid target while the fight is armed (a dormant boss is
+ * scenery). Summoned minions are valid targets too. No active ability button exists. */
 function autoAttack(s: FieldSession): boolean {
+  const autoCast = {
+    world: s.world,
+    defs: s.defs,
+    pipe: s.pipe,
+    player: s.player,
+    attackCooldownMs: s.attackCooldownMs,
+  };
+  s.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
   if (s.attackCooldownMs > 0) return false;
-  const ability = s.defs.abilities.get('slash');
+
   let best: Actor | null = null;
   let bestD = Infinity;
   const pool: Actor[] = [...s.targets];
@@ -212,19 +220,9 @@ function autoAttack(s: FieldSession): boolean {
     }
   }
   if (!best) return false;
-  s.pipe.resolveEvent(
-    s.world,
-    damageEvent({
-      sourceId: 'player',
-      targetId: best.id,
-      damageType: ability.damageType,
-      element: ability.element,
-      amount: ability.baseAmount,
-      abilityId: ability.id,
-    }),
-  );
-  s.attackCooldownMs = FIELD_SLASH_COOLDOWN_MS;
-  return true;
+  const accepted = autoCastSlash(autoCast, best.id);
+  s.attackCooldownMs = autoCast.attackCooldownMs;
+  return accepted;
 }
 
 /** Trigger: entering the court arms the fight; leaving it resets the boss (leash). */
@@ -318,6 +316,7 @@ function tickPerfectDodge(s: FieldSession): void {
   }
   if (liveRemaining <= FIELD_PERFECT_DODGE_WINDOW_MS) {
     s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'player', targetId: 'player', statusId: 'adrenaline', abilityId: 'slash' }));
+    refundSlashAutoCast(s.player);
     s.attackCooldownMs = 0;
   }
   s.dodge.wasInDanger = false;
@@ -330,7 +329,7 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
   // player's own input loses to the drag and walls still stop it (resolveMove inside).
   tickPulls(s.world, FIXED_STEP_MS);
   tickKnockbacks(s.world, FIXED_STEP_MS);
-  if (s.attackCooldownMs > 0) s.attackCooldownMs -= FIXED_STEP_MS;
+  if (s.attackCooldownMs > 0) s.attackCooldownMs = Math.max(0, s.attackCooldownMs - FIXED_STEP_MS);
   if (isAlive(s.player)) {
     tickZones(s, FIXED_STEP_MS);
     tickTrigger(s);

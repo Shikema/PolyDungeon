@@ -1,0 +1,84 @@
+// game/auto-cast.ts
+// DOM-free compatibility adapter between the legacy automatic slash cooldown and
+// the general ability runtime. There are deliberately no active ability buttons:
+// this adapter is called by the game loop for passive/auto-cast gameplay.
+
+import type { Actor } from '../engine/sim/actor.js';
+import type { DefinitionSet } from '../engine/core/definitions.js';
+import type { CombatPipeline } from '../engine/core/combat-contracts.js';
+import type { World } from '../engine/sim/world.js';
+import {
+  abilityCooldownReadyAt,
+  abilityCooldownRemaining,
+  clearAbilityCooldown,
+  requestAutoCast,
+  setAbilityCooldown,
+} from '../engine/sim/abilities.js';
+
+export interface AutoCastContext {
+  world: World;
+  defs: DefinitionSet;
+  pipe: CombatPipeline;
+  player: Actor;
+  /** Legacy mirror retained for save compatibility and perfect-dodge refunds. */
+  attackCooldownMs: number;
+}
+
+const SLASH_ID = 'slash';
+// Only absorbs floating-point drift; real legacy cooldowns of any size are honored.
+const CLOCK_EPSILON_MS = 1e-9;
+
+/**
+ * Synchronize the legacy remaining-time mirror with the runtime's absolute clock.
+ * A substantially larger legacy value is an explicit override (old save, debug or
+ * test); ordinary mirror drift is at most one fixed step. The returned value is the
+ * cooldown the game loop should observe before requesting an automatic cast.
+ */
+export function syncSlashAutoCastCooldown(ctx: AutoCastContext): number {
+  const now = ctx.world.timeMs;
+  const legacy = Math.max(0, ctx.attackCooldownMs);
+  const readyAt = abilityCooldownReadyAt(ctx.player, SLASH_ID);
+  const runtime = readyAt === undefined ? 0 : Math.max(0, readyAt - now);
+
+  if (runtime > 0) {
+    if (legacy > runtime + CLOCK_EPSILON_MS) {
+      setAbilityCooldown(ctx.player, SLASH_ID, now + legacy);
+      ctx.attackCooldownMs = legacy;
+      return legacy;
+    }
+    ctx.attackCooldownMs = runtime;
+    return runtime;
+  }
+
+  // Migrate a legacy-only timer once. Once migrated, the absolute runtime clock is
+  // authoritative and the normal per-step mirror update keeps the two in sync.
+  if (legacy > CLOCK_EPSILON_MS) {
+    setAbilityCooldown(ctx.player, SLASH_ID, now + legacy);
+    ctx.attackCooldownMs = legacy;
+    return legacy;
+  }
+  ctx.attackCooldownMs = 0;
+  return 0;
+}
+
+/**
+ * Automatically cast slash at an already validated target. The caller owns target
+ * pool rules (dormant boss, summons, scene targets); this function owns cooldown
+ * and the common ability/combat pipeline.
+ */
+export function autoCastSlash(ctx: AutoCastContext, targetId: string): boolean {
+  const remaining = syncSlashAutoCastCooldown(ctx);
+  if (remaining > 0) return false;
+
+  const result = requestAutoCast(ctx.world, ctx.defs, ctx.pipe, ctx.player.id, {
+    abilityId: SLASH_ID,
+    targetId,
+  });
+  ctx.attackCooldownMs = abilityCooldownRemaining(ctx.player, SLASH_ID, ctx.world.timeMs);
+  return result.accepted;
+}
+
+/** Perfect dodge refunds the runtime cooldown; the caller clears its legacy mirror. */
+export function refundSlashAutoCast(player: Actor): void {
+  clearAbilityCooldown(player, SLASH_ID);
+}
