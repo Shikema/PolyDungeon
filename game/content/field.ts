@@ -464,6 +464,29 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     ],
   },
   {
+    id: 'lane_ring',
+    phases: ['phase_2', 'phase_3'],
+    ai: { weight: 0.9, range: { min: 5, max: 15 }, cooldownMs: 8000, intents: { zone: 0.65 } },
+    telegraphMs: 1500,
+    activeMs: 160,
+    recoveryMs: 1400,
+    // Q3: the danger footprint is the UNION of an aimed lane and a ring. The two
+    // green requirements must BOTH contain the player (their intersection is the
+    // only safe pocket inside the attack); legacy beats keep union-safe behavior.
+    dangerAreas: [
+      { shape: 'line', length: 18, width: 3.2 },
+      { shape: 'ring', innerRadius: 5.5, outerRadius: 9.5 },
+    ],
+    safeSegments: [
+      { shape: 'aabb', w: 12, h: 4, offset: { x: 7, y: 0 } },
+      { shape: 'aabb', w: 6, h: 8, offset: { x: 9, y: 0 } },
+    ],
+    safeMode: 'intersection',
+    aimAtPlayer: true,
+    abilityId: 'cross_hit',
+    hint: 'LANE + RING — only the overlapping green pocket is safe!',
+  },
+  {
     id: 'spin_bar_cw',
     phases: ['phase_2', 'phase_3'],
     ai: { weight: 1.0, cooldownMs: 7000, intents: { zone: 0.45 } },

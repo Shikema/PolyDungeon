@@ -14,7 +14,7 @@ import type { World } from './world.js';
 import { getActor } from './world.js';
 import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
-import type { AbilityDef, DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec } from '../core/definitions.js';
+import type { AbilityDef, DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec, SafeZoneMode } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import { statusRemoveEvent } from '../core/events.js';
 import type { PhaseId } from '../core/types.js';
@@ -60,8 +60,13 @@ export interface BossAttackState {
 export interface PatternBeat {
   telegraphMs: number;
   activeMs: number;
+  /** First danger shape, retained for legacy consumers and content introspection. */
   dangerArea: ZoneShape;
+  /** Complete danger footprint. A hit is resolved once if ANY area contains the target. */
+  dangerAreas: ZoneShape[];
   safeSegments?: ZoneShape[];
+  /** How the static safe segments combine for this beat. */
+  safeMode: SafeZoneMode;
   execution?: boolean;
   abilityId?: string;
   hint?: string;
@@ -87,54 +92,74 @@ export interface PatternBeat {
   tempWalls?: TempWallSpec[];
 }
 
+interface BeatSource {
+  telegraphMs?: number;
+  activeMs?: number;
+  dangerArea?: ZoneShape;
+  dangerAreas?: ZoneShape[];
+  safeSegments?: ZoneShape[];
+  safeMode?: SafeZoneMode;
+  execution?: boolean;
+  abilityId?: string;
+  hint?: string;
+  damageTickMs?: number;
+  spinDuring?: 'telegraph' | 'active';
+  safeSpawn?: SafeSpawnRule;
+  summon?: SummonSpec[];
+  invulnerableWhileCasting?: boolean;
+  randomActiveMs?: { min: number; max: number };
+  pull?: PullSpec;
+  aimTrackLockMs?: number;
+  tempWalls?: TempWallSpec[];
+}
+
+function normalizeBeat(source: BeatSource): PatternBeat | null {
+  // `dangerAreas` is the complete composite footprint. The singular field is a
+  // legacy fallback, not an additional area to prepend (which would duplicate it).
+  const dangerAreas = source.dangerAreas !== undefined
+    ? [...source.dangerAreas]
+    : source.dangerArea !== undefined
+      ? [source.dangerArea]
+      : [];
+  const dangerArea = dangerAreas[0];
+  if (dangerArea === undefined || source.telegraphMs === undefined || source.activeMs === undefined) return null;
+  const composite = source.dangerAreas !== undefined || dangerAreas.length > 1;
+  return {
+    telegraphMs: source.telegraphMs,
+    activeMs: source.activeMs,
+    dangerArea,
+    dangerAreas,
+    safeSegments: source.safeSegments,
+    safeMode: source.safeMode ?? (composite ? 'intersection' : 'union'),
+    execution: source.execution,
+    abilityId: source.abilityId,
+    hint: source.hint,
+    damageTickMs: source.damageTickMs,
+    spinDuring: source.spinDuring,
+    safeSpawn: source.safeSpawn,
+    summon: source.summon,
+    invulnerableWhileCasting: source.invulnerableWhileCasting,
+    randomActiveMs: source.randomActiveMs,
+    pull: source.pull,
+    aimTrackLockMs: source.aimTrackLockMs,
+    tempWalls: source.tempWalls,
+  };
+}
+
 /**
  * Resolve a pattern into its ordered beats. Single-shot patterns (no `stages`) are a
- * one-beat list built from the top-level fields.
+ * one-beat list built from the top-level fields. Composite beats expose every danger
+ * area while retaining `dangerArea` as the first area for backwards compatibility.
  */
 export function patternBeats(pattern: BossPatternDef): PatternBeat[] {
   if (pattern.stages && pattern.stages.length > 0) {
-    return pattern.stages.map((st: BossPatternStage) => ({
-      telegraphMs: st.telegraphMs,
-      activeMs: st.activeMs,
-      dangerArea: st.dangerArea,
-      safeSegments: st.safeSegments,
-      execution: st.execution,
-      abilityId: st.abilityId,
-      hint: st.hint,
-      damageTickMs: st.damageTickMs,
-      spinDuring: st.spinDuring,
-      safeSpawn: st.safeSpawn,
-      summon: st.summon,
-      invulnerableWhileCasting: st.invulnerableWhileCasting,
-      randomActiveMs: st.randomActiveMs,
-      pull: st.pull,
-      aimTrackLockMs: st.aimTrackLockMs,
-      tempWalls: st.tempWalls,
-    }));
+    return pattern.stages.flatMap((stage: BossPatternStage) => {
+      const beat = normalizeBeat(stage);
+      return beat ? [beat] : [];
+    });
   }
-  if (pattern.dangerArea === undefined || pattern.telegraphMs === undefined || pattern.activeMs === undefined) {
-    return [];
-  }
-  return [
-    {
-      telegraphMs: pattern.telegraphMs,
-      activeMs: pattern.activeMs,
-      dangerArea: pattern.dangerArea,
-      safeSegments: pattern.safeSegments,
-      execution: pattern.execution,
-      abilityId: pattern.abilityId,
-      hint: pattern.hint,
-      damageTickMs: pattern.damageTickMs,
-      spinDuring: pattern.spinDuring,
-      safeSpawn: pattern.safeSpawn,
-      summon: pattern.summon,
-      invulnerableWhileCasting: pattern.invulnerableWhileCasting,
-      randomActiveMs: pattern.randomActiveMs,
-      pull: pattern.pull,
-      aimTrackLockMs: pattern.aimTrackLockMs,
-      tempWalls: pattern.tempWalls,
-    },
-  ];
+  const beat = normalizeBeat(pattern);
+  return beat ? [beat] : [];
 }
 
 /** Content-provided phase trigger: when hp <= hpBelow * maxHp, request transition. */
@@ -263,7 +288,7 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
 // Geometry: is a point inside a zone shape (relative to the attack origin)?
 // ---------------------------------------------------------------------------
 
-export function pointInZone(p: Vec2, origin: Vec2, zone: ZoneShape): boolean {
+export function pointInZone(p: Vec2, origin: Vec2, zone: ZoneShape, bodyRadius = 0): boolean {
   const rot = zone.rotationDeg ?? 0;
   const a = (rot * Math.PI) / 180;
   const cs = Math.cos(a);
@@ -282,36 +307,40 @@ export function pointInZone(p: Vec2, origin: Vec2, zone: ZoneShape): boolean {
   const dy = -wx * sn + wy * cs;
   switch (zone.shape) {
     case 'circle':
-      return Math.hypot(dx, dy) <= zone.radius;
+      return Math.hypot(dx, dy) <= zone.radius + bodyRadius;
     case 'aabb':
-      return Math.abs(dx) <= zone.w / 2 && Math.abs(dy) <= zone.h / 2;
+      return Math.abs(dx) <= zone.w / 2 + bodyRadius && Math.abs(dy) <= zone.h / 2 + bodyRadius;
     case 'cone': {
       const d = Math.hypot(dx, dy);
-      if (d > zone.radius) return false;
+      if (d > zone.radius + bodyRadius) return false;
       if (d === 0) return true;
       let ang = (Math.atan2(dy, dx) * 180) / Math.PI;
       while (ang > 180) ang -= 360;
       while (ang < -180) ang += 360;
-      return Math.abs(ang) <= zone.angleDeg / 2;
+      return Math.abs(ang) <= zone.angleDeg / 2 + (bodyRadius / Math.max(1, d)) * (180 / Math.PI);
     }
     case 'ring': {
       const d = Math.hypot(dx, dy);
-      return d >= zone.innerRadius && d <= zone.outerRadius;
+      return d >= zone.innerRadius - bodyRadius && d <= zone.outerRadius + bodyRadius;
     }
     case 'line': {
-      // Capsule: origin → (length, 0), half-width width/2
+      // Capsule: origin → (length, 0), half-width width/2. A non-zero body radius
+      // preserves the legacy Perfect Dodge lane test (including its end caps).
+      if (bodyRadius > 0) {
+        return dx >= -bodyRadius && dx <= zone.length + bodyRadius && Math.abs(dy) <= zone.width / 2 + bodyRadius;
+      }
       const x = Math.max(0, Math.min(zone.length, dx));
       return Math.hypot(dx - x, dy) <= zone.width / 2;
     }
     case 'cross': {
       // Plus sign centered on the zone center: bar along x OR bar along y.
-      const hl = zone.length / 2;
-      const hw = zone.width / 2;
+      const hl = zone.length / 2 + bodyRadius;
+      const hw = zone.width / 2 + bodyRadius;
       return (Math.abs(dy) <= hw && Math.abs(dx) <= hl) || (Math.abs(dx) <= hw && Math.abs(dy) <= hl);
     }
     case 'bar': {
       // One strip through the zone center along the local +x axis.
-      return Math.abs(dx) <= zone.length / 2 && Math.abs(dy) <= zone.width / 2;
+      return Math.abs(dx) <= zone.length / 2 + bodyRadius && Math.abs(dy) <= zone.width / 2 + bodyRadius;
     }
     default:
       return false;
@@ -336,10 +365,11 @@ export function zoneRotationAt(zone: ZoneShape, elapsedMs: number, aimDeg = 0): 
 }
 
 /**
- * "In danger" = inside the pattern's danger area AND not inside any of its safe
- * segments. Safety is pattern-specific: a safe segment is safe relative to THIS
- * attack, never a permanent invulnerability zone. `aimDeg` rotates the whole attack
- * (see BossPatternDef.aimAtPlayer).
+ * "In danger" = inside ANY danger area AND not protected by the beat's safe geometry.
+ * Legacy beats use the union of safe segments (entering any one is enough). Composite
+ * beats default to intersection: every static safe segment must contain the player.
+ * Spawned safe circles remain independent refuges. Safety is pattern-specific, never a
+ * permanent invulnerability zone. `aimDeg` rotates the whole attack.
  */
 export function isInDanger(
   pos: Vec2,
@@ -349,17 +379,29 @@ export function isInDanger(
   beatIndex = 0,
   beatElapsedMs = 0,
   extraSafe: ZoneShape[] = [],
+  bodyRadius = 0,
 ): boolean {
   const beats = patternBeats(pattern);
   const beat = beats[Math.max(0, Math.min(beats.length - 1, beatIndex))];
   if (!beat) return false;
-  const danger = { ...beat.dangerArea, rotationDeg: zoneRotationAt(beat.dangerArea, beatElapsedMs, aimDeg) };
-  if (!pointInZone(pos, origin, danger)) return false;
-  for (const safe of beat.safeSegments ?? []) {
-    const safeZone = { ...safe, rotationDeg: zoneRotationAt(safe, beatElapsedMs, aimDeg) };
-    if (pointInZone(pos, origin, safeZone)) return false;
+  const inDanger = beat.dangerAreas.some((area) => {
+    const danger = { ...area, rotationDeg: zoneRotationAt(area, beatElapsedMs, aimDeg) };
+    return pointInZone(pos, origin, danger, bodyRadius);
+  });
+  if (!inDanger) return false;
+
+  const safeSegments = beat.safeSegments ?? [];
+  if (safeSegments.length > 0) {
+    const safeHits = safeSegments.map((safe) => {
+      const safeZone = { ...safe, rotationDeg: zoneRotationAt(safe, beatElapsedMs, aimDeg) };
+      return pointInZone(pos, origin, safeZone);
+    });
+    const protectedByStaticSafe =
+      beat.safeMode === 'intersection' ? safeHits.every(Boolean) : safeHits.some(Boolean);
+    if (protectedByStaticSafe) return false;
   }
-  // Spawned safe zones (safeSpawn rule) live in the origin frame WITHOUT aim rotation.
+  // Spawned safe zones (safeSpawn rule) live in the origin frame WITHOUT aim rotation
+  // and are independent refuges, including on composite beats.
   for (const safe of extraSafe) {
     if (pointInZone(pos, origin, safe)) return false;
   }
@@ -407,6 +449,53 @@ export function resolveSafeSpawn(world: World, origin: Vec2, beat: PatternBeat):
     break;
   }
   if (!foundPlayer) return null;
+
+  // Composite and non-circular footprints need a union-aware placement check. Keep
+  // the original single-circle path below byte-for-byte compatible in behavior.
+  if (beat.dangerAreas.length > 1 || beat.dangerArea.shape !== 'circle') {
+    const hw = rule.bounds ? rule.bounds.w / 2 : Number.POSITIVE_INFINITY;
+    const hh = rule.bounds ? rule.bounds.h / 2 : Number.POSITIVE_INFINITY;
+    const fits = (cx: number, cy: number): boolean => {
+      const rx = cx - origin.x;
+      const ry = cy - origin.y;
+      if (Math.abs(rx) + rule.radius > hw + 1e-9) return false;
+      if (Math.abs(ry) + rule.radius > hh + 1e-9) return false;
+      const dp = Math.hypot(cx - px, cy - py);
+      if (dp < rule.minDist - 1e-9 || dp > rule.maxDist + 1e-9) return false;
+      return beat.dangerAreas.some((area) => pointInZone({ x: cx, y: cy }, origin, area));
+    };
+    let cx = px;
+    let cy = py;
+    let ok = false;
+    for (let i = 0; i < 96 && !ok; i++) {
+      const ang = world.rng.range(0, Math.PI * 2);
+      const d = world.rng.range(rule.minDist, rule.maxDist);
+      const tx = px + Math.cos(ang) * d;
+      const ty = py + Math.sin(ang) * d;
+      if (fits(tx, ty)) {
+        cx = tx;
+        cy = ty;
+        ok = true;
+      }
+    }
+    // A deterministic fallback makes placement replayable even when random sampling
+    // misses a narrow composite pocket.
+    for (let ring = 0; ring < 4 && !ok; ring++) {
+      const d = rule.minDist + ((rule.maxDist - rule.minDist) * ring) / 3;
+      for (let i = 0; i < 32 && !ok; i++) {
+        const ang = (i / 32) * Math.PI * 2;
+        const tx = px + Math.cos(ang) * d;
+        const ty = py + Math.sin(ang) * d;
+        if (fits(tx, ty)) {
+          cx = tx;
+          cy = ty;
+          ok = true;
+        }
+      }
+    }
+    if (!ok) return null;
+    return [{ shape: 'circle', radius: rule.radius, offset: { x: cx - origin.x, y: cy - origin.y } }];
+  }
 
   const dangerR = beat.dangerArea.shape === 'circle' ? beat.dangerArea.radius : undefined;
   const hw = rule.bounds ? rule.bounds.w / 2 : Number.POSITIVE_INFINITY;

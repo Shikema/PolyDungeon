@@ -162,8 +162,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **280/280 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (747 779 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **289/289 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
+  (749 364 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
@@ -616,9 +616,11 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 
 - **Очередь идей боёв (rogue-like × souls-like) — статус по текущему коду (2026-12-30):**
 
-     Q3. **Композитные паттерны — не реализовано:** биты с несколькими зонами/пересечением безопасных зон
-         (полоса + кольцо; сейф = пересечение). Scene-zone safe suppression уже есть в новой карте;
-         для boss pattern бит по-прежнему описывает одну dangerArea — композитный Q3 не завершён.
+     Q3. **Композитные паттерны — реализовано:** `dangerAreas` описывает union нескольких danger zones
+         (например, полоса + кольцо); overlapping areas дают один hit. `safeMode:'intersection'`
+         требует нахождения игрока во всех safe segments, а legacy `dangerArea` сохраняет union-safe
+         поведение. `lane_ring` в phase_2/3 — игровой пример; detonation, persistent ticks, pull,
+         perfect dodge, safeSpawn и view-model поддерживают композит.
      Q4. **Статусные правила-поля — не реализовано:** «проклятие» (получаешь ×1.3, наносишь ×1.2),
          «кровотечение» (движение в красной зоне добавляет стак) — через существующий
          statusApply + damageTaken/DealtMultiplier.
@@ -656,10 +658,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          `followUp.next`; следующий шаг армируется только после consumption текущего `viaChain`-шага.
          Это не group coordination/adaptive behavior и не big-bang Deep AI core. Текущий AI v2
          (`AiSituation`/`AiMemory`, профили `basic`/`full`, скоринг и `followUp`) остаётся фундаментом
-         для последовательных апгрейдов; Q3/Q4 и последующий Q10 могут служить интеграционными
+         для последовательных апгрейдов; Q4 и последующий Q10 могут служить интеграционными
          проверками этих апгрейдов.
 
-     Актуальная очередь: Q3, Q4, Q10, Q11; отдельный milestone — Deep AI core;
+     Актуальная очередь: Q4, Q10, Q11; отдельный milestone — Deep AI core;
      bounded multi-step `followUp.next` increment реализован;
      stagger по Q8 остаётся отдельной отложенной задачей.
 

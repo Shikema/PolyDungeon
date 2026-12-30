@@ -204,12 +204,17 @@ export function fieldView(s: FieldSession): ViewState {
       // 'active'`) charge still and rotate LIVE through the active window.
       const elapsed = beatSpinElapsed(beat, a.stage, a.stageElapsedMs);
       // 1) Footprint: full-size outline + faint fill — visible from the first frame.
-      zones.push(toViewZone(beat.dangerArea, o, a.aimDeg, 1, 'danger', a.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+      // Composite beats draw every danger area; the simulation still hits only once.
+      for (const danger of beat.dangerAreas) {
+        zones.push(toViewZone(danger, o, a.aimDeg, 1, 'danger', a.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+      }
       // 2) Filling core: bright fill that GROWS with the cast (no extra outline).
       const fillGrowth = a.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
       const fillOpacity =
         a.stage === 'telegraph' ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(t / 90)) : 0.62;
-      zones.push(toViewZone(beat.dangerArea, o, a.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
+      for (const danger of beat.dangerAreas) {
+        zones.push(toViewZone(danger, o, a.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
+      }
       for (const safe of beat.safeSegments ?? []) {
         zones.push(toViewZone(safe, o, a.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(t / 140), true, elapsed));
       }

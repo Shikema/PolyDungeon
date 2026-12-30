@@ -11,7 +11,7 @@ import type { CombatPipeline } from '../engine/core/combat-contracts.js';
 import { createWorld, addActor, type Bounds, type World } from '../engine/sim/world.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
-import { createBossController, tickBoss, bossStage, resetBossFight, type BossController } from '../engine/sim/boss.js';
+import { createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
@@ -245,40 +245,6 @@ function tickTrigger(s: FieldSession): void {
 }
 
 
-/** Point-in-danger test for a telegraphing attack (mirrors the detonation shapes). */
-function pointInDangerZone(
-  s: FieldSession,
-  shape: { shape: string; radius?: number; length?: number; width?: number; angleDeg?: number } | undefined,
-  atk: { origin: { x: number; y: number }; aimDeg: number },
-): boolean {
-  const p = s.player.pos;
-  if (!shape) return false;
-  const r = s.player.radius;
-  if (shape.shape === 'circle') {
-    return dist(p, atk.origin) <= (shape.radius ?? 0) + r;
-  }
-  if (shape.shape === 'cone') {
-    const d = dist(p, atk.origin);
-    if (d > (shape.radius ?? 0) + r) return false;
-    if (d < 1e-9) return true;
-    const a = (atk.aimDeg * Math.PI) / 180;
-    const ang = Math.atan2(p.y - atk.origin.y, p.x - atk.origin.x);
-    const half = ((shape.angleDeg ?? 90) * Math.PI) / 360;
-    let diff = Math.abs(ang - a) % (Math.PI * 2);
-    if (diff > Math.PI) diff = Math.PI * 2 - diff;
-    return diff <= half + r / Math.max(1, d);
-  }
-  if (shape.shape === 'line') {
-    const a = (atk.aimDeg * Math.PI) / 180;
-    const dx = p.x - atk.origin.x;
-    const dy = p.y - atk.origin.y;
-    const along = dx * Math.cos(a) + dy * Math.sin(a);
-    const side = -dx * Math.sin(a) + dy * Math.cos(a);
-    return along >= -r && along <= (shape.length ?? 0) + r && Math.abs(side) <= (shape.width ?? 0) / 2 + r;
-  }
-  return false;
-}
-
 /**
  * Perfect dodge (Q8), called every step: leaving the active telegraph shape
  * within FIELD_PERFECT_DODGE_WINDOW_MS before detonation awards `adrenaline`
@@ -293,9 +259,11 @@ function tickPerfectDodge(s: FieldSession): void {
     if (atk.stage !== 'telegraph') continue;
     const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
     if (!pattern) continue;
-    const beat = pattern.stages?.[atk.stageIndex];
-    const shape = beat?.dangerArea ?? pattern.dangerArea;
-    if (pointInDangerZone(s, shape as never, atk)) {
+    const beats = patternBeats(pattern);
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
+    if (!beat) continue;
+    const elapsed = beatSpinElapsed(beat, atk.stage, atk.stageElapsedMs);
+    if (isInDanger(s.player.pos, atk.origin, pattern, atk.aimDeg, atk.stageIndex, elapsed, atk.spawnedSafe ?? [], s.player.radius)) {
       inDangerNow = true;
       break;
     }
@@ -312,8 +280,9 @@ function tickPerfectDodge(s: FieldSession): void {
     if (atk.stage !== 'telegraph') continue;
     const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
     if (!pattern) continue;
-    const beat = pattern.stages?.[atk.stageIndex];
-    const teleMs = beat?.telegraphMs ?? pattern.telegraphMs ?? 0;
+    const beats = patternBeats(pattern);
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
+    const teleMs = beat?.telegraphMs ?? 0;
     liveRemaining = Math.min(liveRemaining, teleMs - atk.stageElapsedMs);
   }
   if (liveRemaining <= FIELD_PERFECT_DODGE_WINDOW_MS) {
