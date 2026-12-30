@@ -40,7 +40,7 @@ export const WORLD_DUMMY: ActorDef = {
   team: 'enemy',
   maxHp: 60,
   radius: 0.6,
-  speed: 0,
+  speed: 1.8,
 };
 
 export const WORLD_GUARD: ActorDef = {
@@ -49,7 +49,7 @@ export const WORLD_GUARD: ActorDef = {
   team: 'enemy',
   maxHp: 80,
   radius: 0.7,
-  speed: 0,
+  speed: 2.4,
   // Original primitive geometry and palette for PolyDungeon; no external model/assets.
   assembly: createEnemyAssembly({
     id: 'trial_guard_sentinel',
@@ -333,14 +333,14 @@ const manual: SceneDef = {
     { id: 'manual_practice_safe', label: 'Safe practice island', area: { shape: 'circle', x: -23, y: 10, radius: 3 }, kind: 'safe' },
     { id: 'manual_dummies', label: 'Existing enemy roster', area: { shape: 'rect', x: 0, y: 2, w: 16, h: 12 }, kind: 'info' },
     { id: 'manual_summons', label: 'Debug summon pad · existing summons', area: { shape: 'rect', x: -18, y: -10, w: 16, h: 10 }, kind: 'info' },
-    { id: 'manual_boss_entity', label: 'Boss entity · AI in boss arena', area: { shape: 'circle', x: 22, y: -10, radius: 5 }, kind: 'info' },
+    { id: 'manual_boss_entity', label: 'Boss entity · simple pursuit', area: { shape: 'circle', x: 22, y: -10, radius: 5 }, kind: 'info' },
   ],
   labels: [
     { id: 'manual_title', text: 'MANUAL TEST RANGE', pos: { x: 0, y: -22 }, color: '#fbbf24', size: 1.2 },
     { id: 'manual_status_sign', text: 'CHILL · BURN · FROZEN', pos: { x: 0, y: 21 }, color: '#93c5fd', size: 0.8 },
     { id: 'manual_roster_sign', text: 'EXISTING ENEMIES · AUTO-ATTACK', pos: { x: 0, y: -5 }, color: '#94a3b8', size: 0.7 },
     { id: 'manual_summon_sign', text: 'DEBUG SUMMONS', pos: { x: -18, y: -17 }, color: '#fbbf24', size: 0.8 },
-    { id: 'manual_boss_sign', text: 'STATIC BOSS ENTITY · AI IN BOSS ARENA', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
+    { id: 'manual_boss_sign', text: 'BOSS ENTITY · SIMPLE PURSUIT', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
     { id: 'manual_cover_sign', text: 'COVER', pos: { x: -12, y: 5 }, color: '#94a3b8', size: 0.7 },
   ],
   portals: [
@@ -364,8 +364,8 @@ const manual: SceneDef = {
     { id: 'manual_quadruped_0', defId: 'trial_quadruped', pos: { x: -5, y: 5 } },
     { id: 'manual_flyer_0', defId: 'trial_flyer', pos: { x: 0, y: 5 } },
     { id: 'manual_crawler_0', defId: 'trial_crawler', pos: { x: 5, y: 5 } },
-    // This is an entity-placement test only. It has no boss controller in a regular
-    // scene; the real deterministic boss AI remains in the legacy boss scene.
+    // This entity has no pattern controller in a regular scene; it uses the same
+    // simple pursuit as other enemies. The real boss AI remains in the boss scene.
     { id: 'manual_boss_0', defId: 'warden', pos: { x: 22, y: -10 } },
   ],
 };

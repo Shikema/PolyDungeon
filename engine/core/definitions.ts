@@ -322,7 +322,7 @@ export interface ActorDef {
   summonBehavior?: SummonBehavior;
   /** Optional reusable data-only primitive assembly for this actor's view. */
   assembly?: EnemyAssemblyDef;
-  /** Optional autonomous patrol. Absent preserves ordinary input/stationary behavior. */
+  /** Optional autonomous patrol. Absent leaves movement to input and simple enemy pursuit. */
   locomotion?: LocomotionDef;
 }
 

@@ -163,7 +163,7 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   telegraphs и leash. Отдельный `elite` портал использует phase-less elite controller.
   Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **311/311 unit tests**, **52/52 browser smoke**, сборка — один самодостаточный HTML
+  **317/317 unit tests**, **52/52 browser smoke**, сборка — один самодостаточный HTML
   `release/polydungeon.html`. **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
@@ -697,8 +697,15 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   а оба renderer используют полученные primitive transforms. View-адаптеры также применяют
   presentation-only procedural idle/walk poses; generic flyer/crawler joint motion подготовлен
   для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped.
-  Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet,
-  но намеренно не добавлены в scene placements: они имеют speed 0 и не активируют locomotion.
+  Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet
+  и размещены в manual range вместе с biped/quadruped. Все четыре ordinary enemy используют
+  общий simple pursuit; отдельные skeleton AI models по-прежнему не реализованы.
+- **Simple enemy pursuit (2026-12-30):** `engine/sim/enemy-movement.ts` добавляет
+  deterministic movement к nearest living player для `enemy`/`boss`/`elite` с положительным
+  speed. Используются существующие status speed, cast/dodge ownership, collision и navigation;
+  `speed: 0`, minions и attached locomotion остаются под своими правилами. Boss/elite pursue
+  только в активном сражении и не двигаются во время telegraph/active. Это не Deep AI,
+  групповая координация или skeleton AI.
 - **Opt-in locomotion (2026-12-30):** `ActorDef.locomotion` описывает serializable waypoints,
   а `Actor.components.locomotion` хранит live patrol state. `ground` использует обычную
   wall/actor collision; `fly` игнорирует static walls в существующей 2D flat, сохраняя bounds и actor

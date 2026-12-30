@@ -13,6 +13,7 @@ import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
+import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
@@ -345,6 +346,19 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
     // legacy Q8 ordering for ordinary movement and newly-started telegraphs.
     const dodgeInProgress = isDodgeActive(s.player, s.world.timeMs);
     if (dodgeInProgress) tickPerfectDodge(s);
+    // Simple pursuit runs before the boss controller so a newly started telegraph
+    // captures its origin after this step's movement. Bosses/elites pursue only while
+    // armed and between dangerous cast stages; ordinary enemies pursue in test sites.
+    tickEnemyMovement(s.world, FIXED_STEP_MS, {
+      canMove: (actor) => {
+        if (actor !== s.boss) return true;
+        if (!s.fight.armed || s.ctl.pendingPhase !== null || s.ctl.transition !== null) return false;
+        const main = s.ctl.attack;
+        const background = s.ctl.backgroundAttack;
+        return (main === null || main.stage === 'recovery')
+          && (background === null || background.stage === 'recovery');
+      },
+    });
     if (s.fight.armed && isAlive(s.boss)) {
       tickBoss(s.world, s.ctl, FIXED_STEP_MS, s.pipe);
     }

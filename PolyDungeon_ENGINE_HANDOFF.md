@@ -43,13 +43,13 @@
   prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
   Data-only primitive assemblies, skeleton joints/sockets, static pose resolution,
   view/renderer integration and presentation-only procedural view animation are implemented.
-  Serializable biped/quadruped/flyer/crawler examples are registered; flyer/crawler are
-  content definitions only (not scene placements, speed 0). Opt-in `ActorDef.locomotion` and
-  `Actor.components.locomotion` ground/fly patrol are implemented; current scene content does
-  not activate them. Fly ignores static walls in the existing 2D plane while retaining bounds
-  and actor separation; vertical/full 3D flight is still NOT implemented. Animated rigs and
-  external models are also still NOT implemented. **Skeleton AI models are NOT implemented**:
-  skeleton data/static attachments/locomotion must not be presented as skeleton enemy AI.
+  Serializable biped/quadruped/flyer/crawler examples are registered and placed in the
+  trial/manual content; all four ordinary enemies use the generic simple pursuit increment.
+  Opt-in `ActorDef.locomotion` and `Actor.components.locomotion` ground/fly patrol are implemented;
+  current scene content does not activate them. Fly ignores static walls in the existing 2D plane
+  while retaining bounds and actor separation; vertical/full 3D flight is still NOT implemented.
+  Animated rigs and external models are also still NOT implemented. **Skeleton AI models are NOT
+  implemented**: generic pursuit is not a skeleton-specific AI model.
   Q10 elite content is implemented separately on the existing controller without boss phases.
   Locomotion state is included in actor/world/session JSON. Primitive assembly remains
   definition/view-only; its Actor/world assembly serialization is still unreconciled.
@@ -62,8 +62,10 @@
   `followUp.next` are implemented; each continuation is armed only after the current
   `viaChain` step is consumed. This does not implement group coordination or adaptive
   behavior, and the open-ended Deep AI core remains a separate future milestone (see §13).
+  `engine/sim/enemy-movement.ts` separately provides simple deterministic pursuit for ordinary
+  enemies, bosses, elites, dummies and skeleton-backed actors; it is not Deep AI or skeleton AI.
   Skeleton AI models are still absent; bounded boss/elite pattern chains are not skeleton AI.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **311/311** юнит-тестов
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **317/317** юнит-тестов
   (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content,
   а также Q10 elite controller/execution/reset/save coverage); браузерный smoke — **52/52**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
@@ -135,6 +137,7 @@ engine/
     input.ts        82      — InputCommand (+dodge), DodgeRequest, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
     dodge.ts        87      — discrete movement dodge, 0.2 s invulnerability, 2000 ms cooldown, serializable state
     locomotion.ts   88      — deterministic ground/fly waypoint movement, collision and status/cast/dodge ownership
+    enemy-movement.ts ~109  — simple deterministic enemy/boss/elite pursuit, contact and collision/navigation
     collision.ts   ~541     — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked, firstBlockingObstacle, navigationPoint
     pulls.ts       229     — PullState, applyPull, isPulled, clearPulls, tickPulls   (НЕ реэкспортируется из sim/index!)
     simulation.ts  ~257     — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
@@ -142,7 +145,7 @@ engine/
     boss.ts        1177    — контроллер босса: state machine, геометрия зон, safeSpawn, tickBoss, detonate, tickDamage, applyBeatPull
     ai.ts          497     — движок решений: память, ситуация, интенты, скоринг, цепочки, профили   (НЕ реэкспортируется из sim/index!)
     summons.ts     386     — SummonInstance/Registry, spawnSummons, tickSummons, clearSummons       (НЕ реэкспортируется из sim/index!)
-    index.ts        14      — exports actor/world/input/abilities/dodge/locomotion/collision/simulation/boss/scene/chunks + core/status
+    index.ts        15      — exports actor/world/input/abilities/dodge/locomotion/enemy-movement/collision/simulation/boss/scene/chunks + core/status
   adapters/                 — DOM-адаптеры (вне чистого ядра)
     input-keyboard.ts  74   — KeyboardInputAdapter
     input-touch.ts    177   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
@@ -1450,6 +1453,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 | `status.test.ts` | 13 | apply/remove; slow ×0.5, stun 0; перемножение модификаторов; vulnerability/weakness; модификаторы в dotTick/counterattack; pure игнорит модификаторы; DoT × стаки; истечение; сериализация; collect/commit разделение; perStack slow 0.85/0.70/0.55; stunAtStacks→freeze; валидация freeze-ссылок |
 | `simulation.test.ts` | 21 | fixed step детерминизм (побайтно); invalid dt; deserialize-продолжение; pause/advance-пауза; restart тем же сидом; cadence 1 шаг/кадр; 16 мс кадры; clamp спайков; движение/диагональ/скорость; no intent → vel 0; bounds clamp; расталкивание; resolveMove чистота; spatial hash; commandFromKeys; normalizeCommand; keyboard adapter; ввод через симуляцию; stepWithInputs; DoT через пайплайн в шагах |
 | `locomotion.test.ts` | 7 | validation/deep cloning; ground arrival/retarget; fly over static walls; input ownership and status speed; cast rooting; world and full-session JSON restore |
+| `enemy-movement.test.ts` | 6 | nearest-player pursuit/contact; status/cast/root/zero-speed/minion ownership; wall navigation; field dormant/telegraph/leash; skeleton/manual pursuit; JSON continuation |
 | `boss.test.ts` | 28 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей); §6.6 окно смены фазы (неуязвимость/статусы/отложенный переход/leash); §6.7 параллельные угрозы (оба слота, урон, макс. 2, переход отложен любым слотом, leash чистит оба, неуязвимость фона); §6.8 aim-трекинг с локом (слежение/лок/поимка/валидация aimTrackLockMs); §6.9 explicit followUp.next A→B→C; Q9 detonation/tickDamage LOS, open-line and opt-out regressions |
 | `ai.test.ts` | 17 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); followUp.next consumption/fresh TTL; pull-feasibility |
 | `dodge.test.ts` | 8 | dodge direction, invulnerability, cooldown and perfect-dodge state |
@@ -1625,7 +1629,7 @@ Charge spikes/temp walls и phase-3 lava уже существуют как ко
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 311/311; smoke 52/52; hub имеет пять видимых порталов;
+Критерии готовности активной карты: tsc чисто; 317/317; smoke 52/52; hub имеет пять видимых порталов;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
 порталом и сохраняет phases/summons/telegraphs/leash; Q10 elite arena открывается отдельным порталом

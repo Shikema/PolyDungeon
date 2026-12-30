@@ -70,7 +70,7 @@ export function inRect(x: number, y: number, r: { x: number; y: number; w: numbe
 // Vision dummies (dummy firing range at y = -30)
 // ---------------------------------------------------------------------------
 
-export const FIELD_DUMMY: ActorDef = { id: 'dummy', kind: 'enemy', team: 'enemy', maxHp: 60, radius: 0.6, speed: 0 };
+export const FIELD_DUMMY: ActorDef = { id: 'dummy', kind: 'enemy', team: 'enemy', maxHp: 60, radius: 0.6, speed: 1.8 };
 
 // ---------------------------------------------------------------------------
 // Summons (step 6.2): minions / hazards / deployables
@@ -253,7 +253,7 @@ export const FIELD_BOSS: ActorDef = {
   // summons) and phase_3 (enrage) to actually play out (400 hp died in ~5 s).
   maxHp: 1600,
   radius: 1.3,
-  speed: 0,
+  speed: 2.2,
   phase: 'phase_1',
 };
 
@@ -269,7 +269,7 @@ export const FIELD_ELITE: ActorDef = {
   team: 'enemy',
   maxHp: 800,
   radius: 1.1,
-  speed: 0,
+  speed: 2.4,
 };
 
 export const FIELD_SLASH_DAMAGE = 25;

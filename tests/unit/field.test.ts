@@ -827,6 +827,8 @@ test('field: spin bar — still while charging, then sweeps: the damage zone fol
 
 test('field: spin patterns — charging does not hurt; the spinning active window ticks damage while you stand inside', () => {
   const s = createField();
+  // This fixture measures stationary pattern geometry; pursuit has its own tests.
+  s.boss.speed = 0;
   s.ctl.parallelThreats = false; // isolate spin tick damage: no background bolt hits
   const ids = ['spin_bar_cw', 'spin_bar_ccw', 'spin_cross_cw', 'spin_cross_ccw'];
   for (const id of ids) {
@@ -1212,6 +1214,8 @@ test('field: random active duration — the spin window is rolled within [min, m
 
 test('field: enrage cast makes the caster invulnerable — damage blocked, punish window reopens after', () => {
   const s = createField();
+  // Keep the scripted safe-corner fixture independent from pursuit movement.
+  s.boss.speed = 0;
   s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
   stepField(s, idle);
   dropToPhase3(s);
@@ -1559,6 +1563,8 @@ test('field: hook — a pillar blocks the catch (line of sight); open space does
 
 test('field: hook — a dodging player is not caught; the AI does not repeat the hook on cooldown', () => {
   const s = createField();
+  // Isolate hook aim/cooldown behavior from boss pursuit.
+  s.boss.speed = 0;
   const c = BOSS_COURT.center;
   s.player.pos = { x: c.x + 10, y: c.y };
   stepField(s, idle);
@@ -1590,6 +1596,8 @@ test('field: hook — a dodging player is not caught; the AI does not repeat the
 
 test('field: decisions — a successful hook plans cleave (chain), a missed hook does not', () => {
   const s = createField();
+  // Isolate hook/chain decisions from boss pursuit.
+  s.boss.speed = 0;
   const c = BOSS_COURT.center;
   s.player.pos = { x: c.x + 10, y: c.y };
   stepField(s, idle);
@@ -1620,6 +1628,7 @@ test('field: AI decisions — the boss picks a ranged answer for a far player an
   const c = BOSS_COURT.center;
   // Far, stationary player (in the open, no pillars between): hook/zone intents dominate.
   const far = createField();
+  far.boss.speed = 0;
   far.player.pos = { x: c.x + 12, y: c.y };
   const farPicks: string[] = [];
   const farChains: boolean[] = [];
@@ -1654,6 +1663,7 @@ test('field: AI decisions — the boss picks a ranged answer for a far player an
 
   // Close player: engage intents dominate (cleave/slam/frost_totem answers).
   const near = createField();
+  near.boss.speed = 0;
   near.player.pos = { x: c.x + 2.2, y: c.y };
   stepField(near, idle);
   const nearPicks: string[] = [];

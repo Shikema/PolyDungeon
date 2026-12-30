@@ -1,7 +1,7 @@
 // game/content/skeletons.ts
-// Original PolyDungeon skeleton/assembly content. These are stationary ordinary enemies;
-// presentation animation lives in the view adapter; no gameplay locomotion, elite AI,
-// or external assets are introduced here.
+// Original PolyDungeon skeleton/assembly content. These ordinary enemies use the same
+// simple pursuit movement as other enemies; presentation animation lives in the view
+// adapter. No skeleton-specific AI model or external assets are introduced here.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
 import type { EnemyPartDef, EnemyPartShape, EnemyPartVec3 } from '../../engine/core/assembly.js';
@@ -151,7 +151,7 @@ export const WORLD_BIPED: ActorDef = {
   team: 'enemy',
   maxHp: 80,
   radius: 0.7,
-  speed: 0,
+  speed: 2.4,
   assembly: createEnemyAssembly({
     id: 'trial_biped_assembly',
     skeletonId: BIPED_SKELETON_ID,
@@ -174,7 +174,7 @@ export const WORLD_QUADRUPED: ActorDef = {
   team: 'enemy',
   maxHp: 80,
   radius: 0.7,
-  speed: 0,
+  speed: 2.4,
   assembly: createEnemyAssembly({
     id: 'trial_quadruped_assembly',
     skeletonId: QUADRUPED_SKELETON_ID,
@@ -199,7 +199,7 @@ export const WORLD_FLYER: ActorDef = {
   team: 'enemy',
   maxHp: 80,
   radius: 0.7,
-  speed: 0,
+  speed: 2.4,
   assembly: createEnemyAssembly({
     id: 'trial_flyer_assembly',
     skeletonId: FLYER_SKELETON_ID,
@@ -223,7 +223,7 @@ export const WORLD_CRAWLER: ActorDef = {
   team: 'enemy',
   maxHp: 80,
   radius: 0.7,
-  speed: 0,
+  speed: 2.4,
   assembly: createEnemyAssembly({
     id: 'trial_crawler_assembly',
     skeletonId: CRAWLER_SKELETON_ID,

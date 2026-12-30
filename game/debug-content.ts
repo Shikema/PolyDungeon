@@ -75,8 +75,8 @@ export function summonDebugActor(session: WorldSession, defId: string): DebugSum
     return { ok: true, id };
   }
 
-  // A summoned actor needs a living owner in the active world. Prefer the static
-  // boss entity, then an ordinary enemy; the player is only a debug-owner fallback
+  // A summoned actor needs a living owner in the active world. Prefer the boss
+  // entity, then an ordinary enemy; the player is only a debug-owner fallback
   // when every enemy is suspended or dead. This does not change the summon's team.
   const boss = instance.world.actors.get('manual_boss_0');
   const enemy = [...instance.world.actors.values()].find((actor) => actor.team === 'enemy' && actor.kind === 'enemy' && isAlive(actor));

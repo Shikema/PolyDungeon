@@ -172,6 +172,8 @@ export interface BossController {
   bossId: string;
   /** The phase the boss starts in (used by resetBossFight). */
   initialPhase: PhaseId;
+  /** Arena spawn position restored by resetBossFight, including for mobile elites. */
+  initialPos: Vec2;
   /** Explicit current phase (kept in sync with the boss actor's `phase`). */
   current: PhaseId;
   /** Phase-less elites use a fixed event key but never transition between boss phases. */
@@ -266,6 +268,7 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
   return {
     bossId: opts.bossId,
     initialPhase,
+    initialPos: { ...boss.pos },
     current: initialPhase,
     phaseLess,
     attack: null,
@@ -586,6 +589,9 @@ export function resetBossFight(world: World, controller: BossController): void {
   controller.lastParallelDecision = null;
   if (boss) {
     boss.hp = boss.maxHp;
+    boss.pos = { ...controller.initialPos };
+    boss.vel.x = 0;
+    boss.vel.y = 0;
     boss.phase = controller.phaseLess ? undefined : controller.initialPhase;
     boss.invulnerable = false;
   }

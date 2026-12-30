@@ -6,7 +6,7 @@ Date: 2026-12-30
 
 The live game has a **bounded, deterministic Boss AI v2** in the legacy `boss` scene. It chooses from authored boss patterns using distance, line of sight, player disabled state, phase, adds, cooldowns and a bounded decision memory. It is **not Deep AI**, does not coordinate a group, and does not learn/adapt over time.
 
-The ordinary scenes do not secretly run that AI. Training dummies and the other ordinary enemies are stationary test actors; the boss entity placed in the new manual range is also static because a regular scene has no boss controller.
+Ordinary scenes now use a separate deterministic **simple pursuit** increment: enemies, bosses, elites, dummies and skeleton-backed ordinary enemies walk toward the nearest living player using the existing collision/navigation primitives. It does **not** run the boss pattern AI in a regular scene; the manual-range boss entity has no pattern controller. Boss/elite arenas pursue only while their fight is armed and root during dangerous cast stages.
 
 ## What genuinely runs in the live session
 
@@ -17,6 +17,7 @@ The ordinary scenes do not secretly run that AI. Training dummies and the other 
 | Intents and authored chains | The full profile evaluates `engage`, `zone`, `summon`, `exploit`, `hook` and `ultimate`. Current field content includes single-step plans such as `hook → cleave` and `frost_totem → nova`; the controller consumes them through `viaChain`. | The field integration test `a successful hook plans cleave` observes the chain in the real field loop. Not every chain is claimed as manually observed in the browser. |
 | Phases and parallel threats | Authored phase eligibility, phase transitions, main/background attack slots and the optional arena echo modifier are wired into the legacy controller. | Covered by boss/field unit tests; browser smoke is a smoke check, not a full phase balance audit. |
 | Summons | `tickSummons()` runs minion movement/melee and hazard/deployable pulses through the combat pipeline. Adjutants use perception/navigation; this is separate from `engine/sim/ai.ts`. | Unit tests cover summon behavior; the manual range exposes the existing summon definitions through debug buttons. |
+| Ordinary pursuit | `tickEnemyMovement()` moves `enemy`/`boss`/`elite` actors with positive speed toward the nearest living player. Statuses, casts, dodges, locomotion ownership and `speed: 0` remain authoritative; minions keep `tickSummons()`. | `tests/unit/enemy-movement.test.ts` covers pursuit, contact, statuses, casting/rooting, wall navigation, field leash behavior, skeleton placements and JSON continuation. |
 
 ## What exists in the engine/tests but is not live content
 
@@ -41,7 +42,8 @@ The ordinary scenes do not secretly run that AI. Training dummies and the other 
 
 ## Verification
 
-- `npm test`: **305/305 unit tests passed**.
+- `npm test`: **317/317 unit tests passed**.
 - `npm run typecheck` and `npm run build`: passed.
-- Browser smoke: **44/44 checks passed** with the sandbox Chromium library path (`LD_LIBRARY_PATH=/tmp/al2023/lib`).
+- Browser smoke: **52/52 checks passed** with the sandbox Chromium library path (`LD_LIBRARY_PATH=/tmp/al2023/lib`).
+- Live Chromium probes also observed manual ordinary/skeleton/manual-boss pursuit and boss pursuit → telegraph root → leash spawn restoration.
 - Manual in-game checklist: see `MANUAL_TEST_RANGE.md`.

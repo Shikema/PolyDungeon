@@ -22,6 +22,7 @@ import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
+import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { resetBossFight } from '../engine/sim/boss.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
@@ -512,6 +513,9 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
 
   enqueueCommands(s.sim, commands);
   stepFixed(s.sim, FIXED_STEP_MS);
+  // Regular scenes use the same simple pursuit as field test sites. Boss/elite
+  // arenas delegate to stepField so their fight/leash ownership stays authoritative.
+  tickEnemyMovement(s.world, FIXED_STEP_MS);
   tickPulls(s.world, FIXED_STEP_MS);
   tickKnockbacks(s.world, FIXED_STEP_MS);
   if (s.attackCooldownMs > 0) s.attackCooldownMs = Math.max(0, s.attackCooldownMs - FIXED_STEP_MS);

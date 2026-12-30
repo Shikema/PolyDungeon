@@ -188,6 +188,8 @@ test('ai: field boss reacts to distance — melee cone up close, ranged casts fr
 
   function picksFor(px: number, py: number): { ctx: Map<string, number>; close: number; far: number } {
     const s = createField();
+    // Measure distance-based pattern scoring without locomotion changing the range.
+    s.boss.speed = 0;
     s.player.pos = { x: px, y: py };
     stepField(s, IDLE);
     s.pipe.resolveEvent(s.world, damageEvent({ sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 290 }));

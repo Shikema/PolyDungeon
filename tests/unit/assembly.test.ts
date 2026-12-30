@@ -89,7 +89,7 @@ test('assembly: crossfire guard is constructed with original parts and exposed t
   goToWorldScene(session, 'trial');
   const guard = session.world.actors.get('trial_guard_0')!;
   assert.equal(guard.hp, 80);
-  assert.equal(guard.speed, 0);
+  assert.ok(guard.speed > 0, 'ordinary enemies can pursue the player');
   const guardDef = session.defs.actors.get(guard.defId);
   assert.equal(guardDef.assembly?.parts.length, 6);
 

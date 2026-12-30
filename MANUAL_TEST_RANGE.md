@@ -26,8 +26,8 @@
 | **Frozen · stun** | `frozen` останавливает движение; повторное применение не создаёт новый AI или дополнительный эффект. |
 | **Damage polygon / Safe core** | Вне safe core красная зона наносит physical урон; внутри safe core тот же damage zone подавляется. |
 | **Cover** | Два существующих obstacle прямоугольника проверяются движением и там, где ability уже использует LoS. |
-| **Existing enemy roster** | Dummy, legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler — все существующие обычные entity definitions placement. Автоатака использует их как targets. |
-| **Boss entity** | `warden` присутствует как статичная entity для проверки placements/HUD. Это не boss AI: настоящий controller находится в Boss arena. |
+| **Existing enemy roster** | Dummy, legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler — все существующие обычные entity definitions placement. Они используют simple pursuit; автоатака использует их как targets. |
+| **Boss entity** | `warden` присутствует для проверки placements/HUD и использует simple pursuit. У него нет pattern controller: настоящий boss AI находится в Boss arena. |
 | **Debug summon pad** | Кнопки призывают существующие definitions рядом с игроком и регистрируют их в targets/HUD. |
 
 Debug summon buttons: **Summon Dummy, Legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler, Boss entity, Adjutant, Acid pool, Frost totem, Spike trap, Lava pool**.
@@ -35,7 +35,7 @@ Debug summon buttons: **Summon Dummy, Legacy dummy, Sentinel, Biped, Quadruped, 
 - **Adjutant** — существующий minion: movement/melee через `tickSummons`.
 - **Acid pool**, **Spike trap**, **Lava pool** — существующие hazards с их existing pulse/arm/knockback behavior.
 - **Frost totem** — существующий deployable, применяющий `chilled`.
-- Boss entity button создаёт ещё одну статичную placement; для AI используй Boss arena, а не manual placement.
+- Boss entity button создаёт ещё одну placement с simple pursuit; для boss pattern AI используй Boss arena, а не manual placement.
 
 ## Cursed / blessed manual checks
 
@@ -68,7 +68,7 @@ The manual range does not fake these mechanics with static polygons. They alread
 - perfect dodge / `adrenaline`, dodge invulnerability and leash/reset;
 - arena modifiers and optional echo/parallel threats.
 
-Use **Boss court** debug teleport for these checks. The manual range's static `warden` is only an entity placement.
+Use **Boss court** debug teleport for these checks. The manual range's `warden` has no pattern controller; it only demonstrates entity placement and simple pursuit.
 
 ## Persistence and regression
 
@@ -78,6 +78,6 @@ Use **Boss court** debug teleport for these checks. The manual range's static `w
 
 ## Automated evidence
 
-- Unit: **305/305**.
-- Browser: **44/44** real DOM/button checks, including manual portal, summon, cursed/blessed, pure damage, slow motion, textual/mobile HUD and AI debug controls.
+- Unit: **317/317**.
+- Browser: **52/52** real DOM/button checks, including manual portal, summon, cursed/blessed, pure damage, slow motion, textual/mobile HUD and AI debug controls.
 - Typecheck and production build: passed.
