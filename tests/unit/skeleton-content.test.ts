@@ -52,6 +52,9 @@ test('skeleton content: world view resolves attachments and preserves legacy act
 
   assert.equal(session.targets.length, 3, 'placements do not change target count');
   assert.equal(legacy.parts?.length, 6, 'legacy guard keeps its original assembly');
+  assert.equal(legacy.name, 'SENTINEL 1');
+  assert.equal(quadruped.name, 'QUADRUPED');
+  assert.equal(biped.name, 'BIPED');
   assert.equal(biped.parts?.length, 8);
   assert.equal(quadruped.parts?.length, 8);
   assert.ok(biped.parts?.every((part) => part.socketId === undefined));

@@ -3,6 +3,9 @@
 // 3D renderer. Used when WebGL2 is unavailable (old devices, restrictive iframes).
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
+import { layoutScreenPlates } from '../actor-label.js';
+import type { ScreenRect } from '../actor-label.js';
+import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 
 const COLORS: Record<string, string> = {
@@ -36,6 +39,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
   let focus = { x: 0, y: 0 };
   let isBig = false;
   let rectFit: { x: number; y: number; w: number; h: number } | null = null;
+  let labelObstacles: ScreenRect[] = [];
 
   const FIT_LIMIT_W = 24;
   const FIT_LIMIT_H = 16;
@@ -223,6 +227,24 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.font = `${labelFontSize}px system-ui, sans-serif`;
       ctx!.textAlign = 'center';
       ctx!.fillText(z.label, 0, labelY);
+
+      // Keep an approximate screen-space bound so actor plates can avoid this label.
+      // The estimate is intentionally conservative; no canvas measurement is required
+      // by the Node renderer tests.
+      const textWidth = z.label.length * labelFontSize * 0.62 * growth;
+      const textHeight = labelFontSize * growth;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const centerX = ox - labelY * growth * sin;
+      const centerY = oy + labelY * growth * cos;
+      const boundsW = Math.abs(cos) * textWidth + Math.abs(sin) * textHeight;
+      const boundsH = Math.abs(sin) * textWidth + Math.abs(cos) * textHeight;
+      labelObstacles.push({
+        x: centerX - boundsW / 2 - 3,
+        y: centerY - boundsH / 2 - 3,
+        w: boundsW + 6,
+        h: boundsH + 6,
+      });
     }
     ctx!.restore();
     void t;
@@ -263,7 +285,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.save();
     ctx!.lineWidth = Math.max(1, Math.min(1.8, scale * 0.06));
     for (const actor of view.actors) {
-      if (!actor.alive || actor.kind === 'player' || actor.kind === 'hazard' || actor.kind === 'deployable') continue;
+      if (!isTargetViewActor(actor)) continue;
       const radius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
       ctx!.strokeStyle = actor.kind === 'boss' ? 'rgba(240, 171, 252, 0.85)' : 'rgba(226, 232, 240, 0.72)';
       ctx!.beginPath();
@@ -271,6 +293,80 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.stroke();
     }
     ctx!.restore();
+  }
+
+  function drawActorStatus(view: ViewState): void {
+    const actors = view.actors.filter((actor) =>
+      isStatusPlateViewActor(actor)
+      && actor.name !== undefined
+      && actor.hp !== undefined
+      && actor.maxHp !== undefined
+      && actor.maxHp > 0,
+    );
+    if (actors.length === 0) return;
+
+    const fontSize = Math.max(8, Math.min(12, scale * 0.5));
+    const anchors = actors.map((actor) => {
+      const ringRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
+      const width = Math.max(42, Math.min(112, (actor.name?.length ?? 0) * fontSize * 0.62 + 14));
+      return {
+        id: actor.id,
+        x: wx(actor.x),
+        y: wy(actor.y),
+        radius: ringRadius,
+        width,
+        height: 24,
+      };
+    });
+    const actorObstacles: ScreenRect[] = view.actors.map((actor) => {
+      const radius = Math.max(4, (actor.half * 1.8 + 0.25) * scale);
+      return {
+        x: wx(actor.x) - radius - 2,
+        y: wy(actor.y) - radius - 2,
+        w: radius * 2 + 4,
+        h: radius * 2 + 4,
+        weight: 2,
+      };
+    });
+    const frame = view.focusRect ?? { x: 0, y: 0, w: arenaW, h: arenaH };
+    const bounds = {
+      x: wx(frame.x - frame.w / 2),
+      y: wy(frame.y - frame.h / 2),
+      w: frame.w * scale,
+      h: frame.h * scale,
+    };
+    const placements = layoutScreenPlates(
+      anchors,
+      [...labelObstacles, ...actorObstacles],
+      { width: cssW, height: cssH },
+      bounds,
+    );
+
+    for (const actor of actors) {
+      const rect = placements.get(actor.id);
+      if (!rect || actor.name === undefined || actor.hp === undefined || actor.maxHp === undefined) continue;
+      const ratio = Math.max(0, Math.min(1, actor.hp / actor.maxHp));
+      const centerX = rect.x + rect.w / 2;
+      ctx!.save();
+      ctx!.fillStyle = 'rgba(2, 6, 23, 0.88)';
+      ctx!.fillRect(rect.x, rect.y, rect.w, rect.h);
+      ctx!.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx!.lineWidth = 1;
+      ctx!.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
+      ctx!.font = `700 ${fontSize}px system-ui, sans-serif`;
+      ctx!.textAlign = 'center';
+      ctx!.textBaseline = 'middle';
+      ctx!.fillStyle = actor.kind === 'boss' ? '#f0abfc' : '#e2e8f0';
+      ctx!.fillText(actor.name, centerX, rect.y + 8, rect.w - 10);
+      const barX = rect.x + 6;
+      const barY = rect.y + 15;
+      const barWidth = rect.w - 12;
+      ctx!.fillStyle = 'rgba(15, 23, 42, 0.96)';
+      ctx!.fillRect(barX, barY, barWidth, 5);
+      ctx!.fillStyle = ratio <= 0.3 ? '#ef4444' : ratio <= 0.6 ? '#f59e0b' : '#22c55e';
+      ctx!.fillRect(barX + 1, barY + 1, (barWidth - 2) * ratio, 3);
+      ctx!.restore();
+    }
   }
 
   function render(view: ViewState): void {
@@ -292,6 +388,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
         offY = cssH / 2 - focus.y * scale;
       }
     }
+    labelObstacles = [];
     ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx!.fillStyle = '#0b0f1a';
     ctx!.fillRect(0, 0, cssW, cssH);
@@ -333,6 +430,8 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.strokeText(label.text, x, y);
       ctx!.fillStyle = label.color ?? '#e2e8f0';
       ctx!.fillText(label.text, x, y);
+      const textWidth = label.text.length * fontSize * 0.62;
+      labelObstacles.push({ x: x - textWidth / 2 - 3, y: y - fontSize / 2 - 3, w: textWidth + 6, h: fontSize + 6, weight: 4 });
       ctx!.restore();
     }
 
@@ -359,6 +458,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       }
       ctx!.globalAlpha = 1;
     }
+    drawActorStatus(view);
   }
 
   return { resize, render, dispose(): void {} };

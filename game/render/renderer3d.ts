@@ -11,7 +11,10 @@
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
-import type { ViewLabel, ViewState, ViewZone } from '../view-state.js';
+import { layoutScreenPlates } from '../actor-label.js';
+import type { ScreenRect } from '../actor-label.js';
+import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
+import type { ViewActor, ViewLabel, ViewState, ViewZone } from '../view-state.js';
 
 const COLOR_DANGER = 0xef4444;
 const COLOR_SAFE = 0x22c55e;
@@ -330,6 +333,67 @@ function makeLabelSprite(label: LabelDescriptor): THREE.Sprite {
   return sprite;
 }
 
+interface ActorStatusSprite {
+  sprite: THREE.Sprite;
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+  signature: string;
+}
+
+function createActorStatusSprite(): ActorStatusSprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Canvas2D context unavailable for actor status plates');
+  const texture = new THREE.CanvasTexture(canvas);
+  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
+  const sprite = new THREE.Sprite(material);
+  sprite.renderOrder = 1001;
+  sprite.frustumCulled = false;
+  return { sprite, canvas, context, texture, signature: '' };
+}
+
+function actorStatusTop(actor: ViewActor): number {
+  if (actor.parts && actor.parts.length > 0) {
+    return Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2));
+  }
+  return actor.kind === 'boss' ? 1.6 : actor.kind === 'player' ? 0.8 : 0.7;
+}
+
+function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): void {
+  const { context, canvas } = status;
+  const name = actor.name ?? actor.id;
+  const hp = Math.max(0, actor.hp ?? 0);
+  const maxHp = actor.maxHp ?? 1;
+  const ratio = Math.max(0, Math.min(1, hp / maxHp));
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = 'rgba(2, 6, 23, 0.88)';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+  context.lineWidth = 2;
+  context.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
+  context.font = '700 32px system-ui, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.lineWidth = 5;
+  context.strokeStyle = 'rgba(2, 6, 23, 0.95)';
+  context.strokeText(name, canvas.width / 2, 23, canvas.width - 32);
+  context.fillStyle = actor.kind === 'boss' ? '#f0abfc' : '#e2e8f0';
+  context.fillText(name, canvas.width / 2, 23, canvas.width - 32);
+  context.fillStyle = 'rgba(15, 23, 42, 0.94)';
+  context.fillRect(20, 45, 216, 20);
+  context.fillStyle = ratio <= 0.3 ? '#ef4444' : ratio <= 0.6 ? '#f59e0b' : '#22c55e';
+  context.fillRect(22, 47, 212 * ratio, 16);
+  context.strokeStyle = 'rgba(226, 232, 240, 0.55)';
+  context.lineWidth = 2;
+  context.strokeRect(20, 45, 216, 20);
+  context.font = '600 18px system-ui, sans-serif';
+  context.fillStyle = '#cbd5e1';
+  context.fillText(`${Math.ceil(hp)} / ${maxHp}`, canvas.width / 2, 82);
+}
+
 export interface Renderer3D {
   resize(): void;
   render(view: ViewState): void;
@@ -525,6 +589,143 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     }
   }
 
+  // Cache one canvas sprite per visible enemy; redraw only when its displayed HP changes.
+  const actorStatuses = new Map<string, ActorStatusSprite>();
+  function syncActorStatuses(view: ViewState): void {
+    type StatusActor = ViewActor & { name: string; hp: number; maxHp: number };
+    const actors = view.actors.filter((actor): actor is StatusActor =>
+      isStatusPlateViewActor(actor)
+      && actor.name !== undefined
+      && actor.hp !== undefined
+      && actor.maxHp !== undefined
+      && actor.maxHp > 0,
+    );
+    const seen = new Set(actors.map((actor) => actor.id));
+
+    if (actors.length > 0) {
+      camera.updateMatrixWorld();
+      const viewport = { width: window.innerWidth, height: window.innerHeight };
+      const project = (world: THREE.Vector3): { x: number; y: number; z: number } => {
+        const projected = world.clone().project(camera);
+        return {
+          x: (projected.x + 1) * viewport.width / 2,
+          y: (1 - projected.y) * viewport.height / 2,
+          z: projected.z,
+        };
+      };
+      const pixelsPerWorld = (world: THREE.Vector3): number => {
+        const depth = Math.max(0.1, -world.clone().applyMatrix4(camera.matrixWorldInverse).z);
+        return (viewport.height / 2) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth);
+      };
+
+      // Existing map labels are obstacles too. Project their billboard bounds so
+      // status plates do not cover scene instructions in either viewport shape.
+      const labelObstacles: ScreenRect[] = [];
+      for (const child of labelGroup.children) {
+        const sprite = child as THREE.Sprite;
+        const point = project(sprite.position);
+        const ppu = pixelsPerWorld(sprite.position);
+        const width = sprite.scale.x * ppu;
+        const height = sprite.scale.y * ppu;
+        labelObstacles.push({
+          x: point.x - width / 2 - 3,
+          y: point.y - height / 2 - 3,
+          w: width + 6,
+          h: height + 6,
+        });
+      }
+
+      const actorObstacles: ScreenRect[] = [];
+      const compact = viewport.width < 600;
+      const plateHeight = compact ? 36 : 44;
+      const anchors = actors.map((actor) => {
+        const ground = new THREE.Vector3(actor.x, 0, actor.y);
+        const top = new THREE.Vector3(actor.x, actorStatusTop(actor), actor.y);
+        const groundScreen = project(ground);
+        const topScreen = project(top);
+        const ppu = pixelsPerWorld(ground);
+        const actorWidth = Math.max(12, actor.half * 2 * ppu);
+        const actorTop = Math.min(groundScreen.y, topScreen.y) - actorWidth / 2;
+        const actorBottom = Math.max(groundScreen.y, topScreen.y) + actorWidth / 2;
+        actorObstacles.push({
+          x: groundScreen.x - actorWidth / 2 - 2,
+          y: actorTop - 2,
+          w: actorWidth + 4,
+          h: actorBottom - actorTop + 4,
+          weight: 2,
+        });
+        return {
+          id: actor.id,
+          x: groundScreen.x,
+          y: groundScreen.y,
+          radius: Math.max(12, Math.abs(groundScreen.y - topScreen.y) + actorWidth / 2 + 4),
+          width: plateHeight * (256 / 96),
+          height: plateHeight,
+        };
+      });
+      const frame = view.focusRect ?? { x: 0, y: 0, w: view.arena.w, h: view.arena.h };
+      const corners = [
+        project(new THREE.Vector3(frame.x - frame.w / 2, 0, frame.y - frame.h / 2)),
+        project(new THREE.Vector3(frame.x + frame.w / 2, 0, frame.y - frame.h / 2)),
+        project(new THREE.Vector3(frame.x - frame.w / 2, 0, frame.y + frame.h / 2)),
+        project(new THREE.Vector3(frame.x + frame.w / 2, 0, frame.y + frame.h / 2)),
+      ];
+      const bounds = {
+        x: Math.min(...corners.map((corner) => corner.x)),
+        y: Math.min(...corners.map((corner) => corner.y)),
+        w: Math.max(...corners.map((corner) => corner.x)) - Math.min(...corners.map((corner) => corner.x)),
+        h: Math.max(...corners.map((corner) => corner.y)) - Math.min(...corners.map((corner) => corner.y)),
+      };
+      const placements = layoutScreenPlates(
+        anchors,
+        [...labelObstacles, ...actorObstacles],
+        viewport,
+        bounds,
+      );
+
+      for (const actor of actors) {
+        let status = actorStatuses.get(actor.id);
+        if (!status) {
+          status = createActorStatusSprite();
+          actorStatuses.set(actor.id, status);
+          scene.add(status.sprite);
+        }
+        const signature = `${actor.id}|${actor.kind}|${actor.name}|${Math.max(0, actor.hp)}|${actor.maxHp}`;
+        if (status.signature !== signature) {
+          drawActorStatusSprite(status, actor);
+          status.texture.needsUpdate = true;
+          status.signature = signature;
+        }
+        const rect = placements.get(actor.id);
+        if (!rect) continue;
+
+        // Unproject the desired screen center at the actor's depth. Sprite scale is
+        // then converted back to world units, keeping text readable at any zoom.
+        const reference = new THREE.Vector3(actor.x, actorStatusTop(actor), actor.y);
+        const referenceNdc = reference.clone().project(camera);
+        const centerX = rect.x + rect.w / 2;
+        const centerY = rect.y + rect.h / 2;
+        const world = new THREE.Vector3(
+          centerX / viewport.width * 2 - 1,
+          1 - centerY / viewport.height * 2,
+          referenceNdc.z,
+        ).unproject(camera);
+        status.sprite.position.copy(world);
+        const ppu = pixelsPerWorld(world);
+        status.sprite.scale.set(rect.w / ppu, rect.h / ppu, 1);
+        status.sprite.visible = true;
+      }
+    }
+
+    for (const [id, status] of actorStatuses) {
+      if (seen.has(id)) continue;
+      scene.remove(status.sprite);
+      status.texture.dispose();
+      (status.sprite.material as THREE.SpriteMaterial).dispose();
+      actorStatuses.delete(id);
+    }
+  }
+
   // Zone pools
   const circles = Array.from({ length: ZONE_POOL }, (_, i) => {
     const z = makeCircleZone();
@@ -705,7 +906,7 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     ensureTargetRingCapacity(Math.max(1, view.actors.length));
     let ringIndex = 0;
     for (const actor of view.actors) {
-      if (!actor.alive || actor.kind === 'player' || actor.kind === 'hazard' || actor.kind === 'deployable') continue;
+      if (!isTargetViewActor(actor)) continue;
       const ring = targetRings[ringIndex++];
       const radius = Math.max(0.65, actor.half * 1.8 + 0.25);
       ring.visible = true;
@@ -780,6 +981,7 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
 
     refreshLabels(view);
+    syncActorStatuses(view);
     renderer.render(scene, camera);
   }
 
@@ -799,6 +1001,12 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         g.edge.dispose();
       }
       shapeGeos.clear();
+      for (const status of actorStatuses.values()) {
+        scene.remove(status.sprite);
+        status.texture.dispose();
+        (status.sprite.material as THREE.SpriteMaterial).dispose();
+      }
+      actorStatuses.clear();
       if (grid) grid.geometry.dispose();
       gridMat.dispose();
       targetRingGeometry.dispose();

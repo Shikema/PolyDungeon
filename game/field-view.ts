@@ -6,6 +6,7 @@
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { actorStatusMetadata } from './actor-label.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -93,11 +94,21 @@ export function fieldView(s: FieldSession): ViewState {
     half: 0.5,
     color: 0x3b82f6,
     alive: s.player.alive,
+    ...(actorStatusMetadata(s.player) ?? {}),
   });
 
   for (const d of s.targets) {
     if (d === s.boss) continue;
-    actors.push({ id: d.id, kind: 'dummy', x: d.pos.x, y: d.pos.y, half: d.radius, color: 0x94a3b8, alive: d.alive });
+    actors.push({
+      id: d.id,
+      kind: 'dummy',
+      x: d.pos.x,
+      y: d.pos.y,
+      half: d.radius,
+      color: 0x94a3b8,
+      alive: d.alive,
+      ...(actorStatusMetadata(d) ?? {}),
+    });
   }
 
   // Summons (minions / hazards / deployables) — visible parts of the fight.
@@ -115,7 +126,16 @@ export function fieldView(s: FieldSession): ViewState {
               : inst.kind === 'hazard'
                 ? 0x84cc16
                 : 0x38bdf8;
-      actors.push({ id: a.id, kind: inst.kind, x: a.pos.x, y: a.pos.y, half: a.radius, color, alive: a.alive });
+      actors.push({
+        id: a.id,
+        kind: inst.kind,
+        x: a.pos.x,
+        y: a.pos.y,
+        half: a.radius,
+        color,
+        alive: a.alive,
+        ...(actorStatusMetadata(a) ?? {}),
+      });
     }
   }
 
@@ -135,6 +155,7 @@ export function fieldView(s: FieldSession): ViewState {
     half: s.boss.radius,
     color: bossColor,
     alive: s.boss.alive,
+    ...(actorStatusMetadata(s.boss) ?? {}),
   });
 
   // Ability casts are presentation data, not a renderer dependency. The optional

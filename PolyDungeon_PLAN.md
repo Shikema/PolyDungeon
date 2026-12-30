@@ -162,8 +162,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **273/273 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (745 941 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **274/274 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
+  (754 564 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
@@ -177,6 +177,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 - [x] **Playground accents (2026-12-30):** both renderers now have a subtle 4-unit floor grid
   and restrained neutral target rings for live targets. Player, hazards and deployables are excluded;
   the accents are presentation-only and do not change combat or scene rules.
+- [x] **Enemy status plates (2026-12-30):** living dummies, guards and the boss have presentation-only
+  nameplates and HP bars in both renderers. `ViewActor` carries optional display name/HP metadata;
+  players and summons keep their existing presentation. No combat rules, simulation/AI or future-scene
+  content changed.
 - [x] **Шаг 1 — каркас проекта** — `package.json`, `tsconfig.json`, зависимости.
 - [x] **Шаг 2 — Engine definitions + model interfaces + validation-тесты** — ВЫПОЛНЕНО:
   - `engine/core/`: `types.ts`, `math.ts`, `rng.ts`, `schema.ts`, `registry.ts`, `config.ts`

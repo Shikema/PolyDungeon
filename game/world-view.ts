@@ -11,6 +11,7 @@ import { fieldView } from './field-view.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { actorStatusMetadata } from './actor-label.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
 
 function areaView(area: SceneArea, color: ViewZone['color'], label: string, opacity: number): ViewZone {
@@ -160,6 +161,7 @@ export function worldSessionView(s: WorldSession): ViewState {
       half: s.player.radius,
       color: 0x3b82f6,
       alive: s.player.alive,
+      ...(actorStatusMetadata(s.player) ?? {}),
     },
   ];
   // Chunk loading keeps distant actors in `suspendedActors` so their state and
@@ -177,6 +179,7 @@ export function worldSessionView(s: WorldSession): ViewState {
       half: actor.radius,
       color: actorColor(actor),
       alive: actor.alive,
+      ...(actorStatusMetadata(actor) ?? {}),
     });
   }
   for (const viewActor of actors) {
