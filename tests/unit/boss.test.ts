@@ -220,6 +220,45 @@ test('§6.2b stay (ordinary pattern): remaining in the zone takes the ordinary h
 });
 
 // ---------------------------------------------------------------------------
+// Q9 — ability-driven line of sight for boss damage
+// ---------------------------------------------------------------------------
+
+test('Q9: detonation respects cover only when the ability opts into LOS', () => {
+  const run = (withCover: boolean, requireLineOfSight: boolean): number => {
+    const s = makeSetup({ playerPos: { x: 40, y: 0 }, firstPattern: 'slam' });
+    s.defs.abilities.get('slam_hit').requireLineOfSight = requireLineOfSight;
+    if (withCover) {
+      s.world.obstacles = [{ id: 'cover', minX: 15, maxX: 25, minY: -5, maxY: 5 }];
+    }
+    tickBossFor(s, T.slamTelegraph + 10);
+    return s.player.hp;
+  };
+
+  assert.equal(run(true, true), 100, 'cover blocks an LOS ability');
+  assert.equal(run(false, true), 88, 'the same ability hits with a clear line');
+  assert.equal(run(true, false), 88, 'existing abilities keep their original behavior');
+});
+
+test('Q9: persistent boss damage ticks also respect cover', () => {
+  const run = (withCover: boolean): number => {
+    const s = makeSetup({ playerPos: { x: 40, y: 0 }, firstPattern: 'slam' });
+    const pattern = s.defs.bossPatterns.get('slam');
+    pattern.telegraphMs = 100;
+    pattern.activeMs = 200;
+    pattern.damageTickMs = 50;
+    s.defs.abilities.get('slam_hit').requireLineOfSight = true;
+    if (withCover) {
+      s.world.obstacles = [{ id: 'cover', minX: 15, maxX: 25, minY: -5, maxY: 5 }];
+    }
+    tickBossFor(s, 350);
+    return s.player.hp;
+  };
+
+  assert.equal(run(true), 100, 'cover protects against every persistent tick');
+  assert.ok(run(false) < 100, 'the open-line persistent zone still damages');
+});
+
+// ---------------------------------------------------------------------------
 // §6.3 — recovery creates a usable counterattack window
 // ---------------------------------------------------------------------------
 

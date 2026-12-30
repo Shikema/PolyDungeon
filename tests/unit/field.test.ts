@@ -84,6 +84,14 @@ test('field: definitions validate; dummies, boss and walls exist', () => {
   assert.ok((s.world.obstacles ?? []).length >= 5, 'court walls exist');
 }); 
 
+test('q9: field ranged boss abilities opt into LOS without changing melee abilities', () => {
+  const s = createField();
+  assert.equal(s.defs.abilities.get('bolt_hit').requireLineOfSight, true);
+  assert.equal(s.defs.abilities.get('hook_hit').requireLineOfSight, true);
+  assert.equal(s.defs.abilities.get('slam_hit').requireLineOfSight, undefined);
+  assert.equal(s.defs.abilities.get('charge_hit').requireLineOfSight, undefined);
+});
+
 test('field: the boss is dormant until the player enters the court (trigger)', () => {
   const s = createField();
   // Far away on the main square: the boss must not act at all.

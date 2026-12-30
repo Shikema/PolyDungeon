@@ -288,10 +288,10 @@ export const FIELD_ABILITIES: AbilityDef[] = [
   { id: 'cleave_hit', damageType: 'physical', baseAmount: 15 },
   { id: 'charge_hit', damageType: 'physical', baseAmount: 18 },
   { id: 'ring_hit', damageType: 'physical', baseAmount: 14 },
-  { id: 'bolt_hit', damageType: 'magical', baseAmount: 10, element: 'lightning' },
+  { id: 'bolt_hit', damageType: 'magical', baseAmount: 10, element: 'lightning', requireLineOfSight: true },
   { id: 'cross_hit', damageType: 'physical', baseAmount: 14 },
   // Hook: light hit on the catch line; the point of the cast is the drag.
-  { id: 'hook_hit', damageType: 'physical', baseAmount: 6 },
+  { id: 'hook_hit', damageType: 'physical', baseAmount: 6, requireLineOfSight: true },
   // Summons (step 6.2)
   { id: 'adjutant_hit', damageType: 'physical', baseAmount: 6 },
   { id: 'acid_hit', damageType: 'magical', baseAmount: 5, element: 'fire' },
