@@ -4,7 +4,8 @@
 
 import { KeyboardInputAdapter } from '../engine/adapters/input-keyboard.js';
 import { createTouchControls } from '../engine/adapters/input-touch.js';
-import { createWorldSession, goToWorldScene, stepWorldSession, type WorldSession } from './world.js';
+import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks, type WorldSession } from './world.js';
+import { worldSessionFromJSON, worldSessionToJSON } from './persistence.js';
 import { worldSessionView } from './world-view.js';
 import { createRenderer3D } from './render/renderer3d.js';
 import { createRenderer2D } from './render/renderer2d.js';
@@ -14,6 +15,8 @@ import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
+
+const SAVE_KEY = 'polydungeon.session.v1';
 
 // ---------------------------------------------------------------------------
 // Visible diagnostics — never fail silently.
@@ -52,6 +55,8 @@ function main(): void {
   let session: WorldSession = createWorldSession();
   let paused = false;
   let simSpeed = 1;
+  let last = performance.now();
+  let acc = 0;
 
   interface RendererLike {
     resize(): void;
@@ -86,14 +91,48 @@ function main(): void {
   const hint = document.getElementById('hint');
   if (hint) {
     hint.textContent = touch.enabled
-      ? 'Drag on the left — move (WASD works too). Attack is automatic. Portals change scenes. ⚙ debug menu.'
-      : 'WASD / arrows — move. Attack is automatic. Portals change scenes. R — restart. F3/` — debug menu.';
+      ? 'Drag on the left — move (WASD works too). Attack is automatic. Portals change scenes. ⚙ debug / save / load.'
+      : 'WASD / arrows — move. Attack is automatic. Portals change scenes. R — restart. F3/` — debug / save / load.';
   }
 
   const hudRoot = document.querySelector('.hud');
   const hudMsg = document.getElementById('msg');
   const overlay = document.getElementById('overlay');
   let lastHud = '';
+
+  function saveGame(): void {
+    try {
+      const json = worldSessionToJSON(session);
+      localStorage.setItem(SAVE_KEY, json);
+      showNotice(`Сессия сохранена (${Math.round(json.length / 1024)} KB).`, 'info');
+    } catch (err) {
+      showNotice(`Не удалось сохранить сессию: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function loadGame(): void {
+    try {
+      const json = localStorage.getItem(SAVE_KEY);
+      if (!json) throw new Error('сохранённая сессия не найдена');
+      session = worldSessionFromJSON(json);
+      lastHud = '';
+      paused = false;
+      acc = 0;
+      last = performance.now();
+      showNotice('Сессия загружена: сцена, чанки и состояние актёров восстановлены.', 'info');
+    } catch (err) {
+      showNotice(`Не удалось загрузить сессию: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function saveStatus(): string {
+    try {
+      const json = localStorage.getItem(SAVE_KEY);
+      return json ? `${Math.round(json.length / 1024)} KB` : 'empty';
+    } catch {
+      return 'unavailable';
+    }
+  }
 
   function applyView(view: ViewState): void {
     if (hudRoot) {
@@ -119,6 +158,8 @@ function main(): void {
     session = createWorldSession();
     lastHud = '';
     paused = false;
+    acc = 0;
+    last = performance.now();
   }
 
   function currentView(): ViewState {
@@ -151,6 +192,9 @@ function main(): void {
 
   const debug = createDebugMenu({
     restart,
+    save: saveGame,
+    load: loadGame,
+    getSaveStatus: saveStatus,
     isPaused: () => paused,
     setPaused: (p) => {
       paused = p;
@@ -163,6 +207,7 @@ function main(): void {
       if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
       session.player.pos = { x, y };
       session.player.vel = { x: 0, y: 0 };
+      updateWorldChunks(session);
       // A debug teleport onto a portal is an explicit request to use it. Normal
       // portal transitions still use the runtime's no-bounce guard.
       session.runtime.state.portalConsumed = false;
@@ -179,7 +224,7 @@ function main(): void {
     },
     killTargets: () => {
       for (const target of session.targets) {
-        if (target.alive) {
+        if (target.alive && session.world.actors.get(target.id) === target) {
           session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: target.id, damageType: 'physical', amount: 99999 }));
         }
       }
@@ -190,9 +235,6 @@ function main(): void {
   function toggleDebug(): void {
     debug.toggle();
   }
-
-  let last = performance.now();
-  let acc = 0;
 
   function frame(now: number): void {
     acc += Math.min(100, now - last) * simSpeed;
@@ -250,7 +292,14 @@ function main(): void {
   // Console and browser-test handle. `session` exposes the active scene and world;
   // `goToScene` is useful for deterministic visual probes.
   (window as unknown as {
-    __pd?: { get session(): WorldSession; restart(): void; goToScene(sceneId: string): void; getView(): ViewState };
+    __pd?: {
+      get session(): WorldSession;
+      restart(): void;
+      goToScene(sceneId: string): void;
+      getView(): ViewState;
+      save(): void;
+      load(): void;
+    };
   }).__pd = {
     get session(): WorldSession {
       return session;
@@ -258,6 +307,8 @@ function main(): void {
     restart,
     goToScene: (sceneId: string) => goToWorldScene(session, sceneId),
     getView: () => currentView(),
+    save: saveGame,
+    load: loadGame,
   };
 
   renderer.resize();

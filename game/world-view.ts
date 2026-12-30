@@ -92,6 +92,8 @@ function actorColor(actor: Actor): number {
 
 export function worldSessionView(s: WorldSession): ViewState {
   const scene = currentWorldScene(s);
+  const loadedChunks = [...scene.chunks.chunks.values()].filter((chunk) => chunk.loaded).length;
+  const chunkLine: [string, string] = ['Chunks', `${loadedChunks} / ${scene.chunks.chunks.size}`];
 
   if (scene.field) {
     const legacy = fieldView(scene.field);
@@ -102,7 +104,7 @@ export function worldSessionView(s: WorldSession): ViewState {
       hud: {
         ...legacy.hud,
         title: 'POLYDUNGEON',
-        lines: [['Scene', scene.def.label], ...legacy.hud.lines],
+        lines: [['Scene', scene.def.label], ...legacy.hud.lines, chunkLine],
       },
     };
   }
@@ -156,6 +158,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     ['Player HP', `${Math.max(0, Math.round(s.player.hp))}`],
     ['Statuses', statuses.length ? statuses.join(' ') : '—'],
     ['Zone', zoneNote],
+    chunkLine,
   ];
 
   return {

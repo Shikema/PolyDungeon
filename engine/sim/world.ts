@@ -2,7 +2,7 @@
 // World: the container for live gameplay state. Serializable (for replay/tests) and
 // DOM-free. Definitions are NOT stored here — only state that changes during play.
 
-import type { Actor } from './actor.js';
+import type { Actor, ActorComponents } from './actor.js';
 import type { RNG } from '../core/rng.js';
 import { createRNG } from '../core/rng.js';
 
@@ -97,7 +97,20 @@ export function allocateSpawnId(world: World, prefix: string): string {
 // ---------------------------------------------------------------------------
 
 export interface SerializedActor extends Omit<Actor, 'components'> {
-  components: Record<string, unknown>;
+  components: ActorComponents;
+}
+
+/** Actor state is plain data; JSON cloning also detaches nested status components. */
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function serializeActor(actor: Actor): SerializedActor {
+  return cloneJson(actor);
+}
+
+export function deserializeActor(snapshot: SerializedActor): Actor {
+  return cloneJson(snapshot);
 }
 
 export interface SerializedWorld {
@@ -113,9 +126,7 @@ export interface SerializedWorld {
 
 export function serializeWorld(world: World): SerializedWorld {
   const actors: SerializedActor[] = [];
-  for (const a of world.actors.values()) {
-    actors.push({ ...a, components: { ...a.components } });
-  }
+  for (const a of world.actors.values()) actors.push(serializeActor(a));
   return {
     tick: world.tick,
     timeMs: world.timeMs,
@@ -141,16 +152,7 @@ export function deserializeWorld(sw: SerializedWorld): World {
   };
   world.rng.setState(sw.rngState);
   for (const a of sw.actors) {
-    // Deep-ish copy of positional/vector fields to avoid aliasing the serialized data.
-    const actor: Actor = {
-      ...a,
-      pos: { ...a.pos },
-      vel: { ...a.vel },
-      facing: { ...a.facing },
-      stats: { ...a.stats },
-      immuneTo: [...a.immuneTo],
-      components: { ...a.components },
-    };
+    const actor = deserializeActor(a);
     world.actors.set(actor.id, actor);
   }
   return world;

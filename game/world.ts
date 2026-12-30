@@ -12,6 +12,14 @@ import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { addActor, createWorld, removeActor, type World } from '../engine/sim/world.js';
+import {
+  chunkAt,
+  createChunkManager,
+  updateChunkLoading,
+  type ChunkManager,
+} from '../engine/sim/chunks.js';
+import type { SummonInstance } from '../engine/sim/summons.js';
+import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
@@ -49,6 +57,24 @@ export interface WorldSceneInstance {
   pipe: CombatPipeline;
   /** Optional legacy boss-arena delegate. */
   field?: FieldSession;
+  /** Stable iteration order for deterministic simulation across load/unload/restore. */
+  actorOrder: string[];
+  /** Spatial lifecycle grid for this scene. */
+  chunks: ChunkManager;
+  /** Actors and their registries are retained here while their chunks are unloaded. */
+  suspendedActors: Map<string, Actor>;
+  suspendedSummons: Map<string, SummonInstance>;
+  suspendedPulls: PullState[];
+  suspendedKnockbacks: KnockbackState[];
+}
+
+export interface WorldSessionOptions {
+  /** Enable spatial loading. The browser enables it by default; tests may disable it. */
+  chunks?: boolean;
+  /** Default chunk edge length in world units. */
+  chunkSize?: number;
+  /** Square neighbourhood radius around the player, in chunks. */
+  chunkRadius?: number;
 }
 
 export interface WorldSession {
@@ -66,6 +92,9 @@ export interface WorldSession {
   attackCooldownMs: number;
   lastTransition: string;
   flags: { playerDead: boolean; won: boolean };
+  /** Whether spatial chunk loading is active for this session. */
+  chunkLoading: boolean;
+  chunkRadius: number;
 }
 
 export function currentWorldScene(s: WorldSession): WorldSceneInstance {
@@ -74,7 +103,12 @@ export function currentWorldScene(s: WorldSession): WorldSceneInstance {
   return scene;
 }
 
-function makeSceneInstances(catalog: SceneCatalog, defs: DefinitionSet, pipe: CombatPipeline): Map<string, WorldSceneInstance> {
+function makeSceneInstances(
+  catalog: SceneCatalog,
+  defs: DefinitionSet,
+  pipe: CombatPipeline,
+  options: WorldSessionOptions,
+): Map<string, WorldSceneInstance> {
   const scenes = new Map<string, WorldSceneInstance>();
   catalog.scenes.forEach((def, sceneIndex) => {
     const world = createWorld({
@@ -84,15 +118,35 @@ function makeSceneInstances(catalog: SceneCatalog, defs: DefinitionSet, pipe: Co
     });
     ensureSummonRegistry(world);
     const targets: Actor[] = [];
+    const actorOrder: string[] = [];
     (def.actors ?? []).forEach((placement, actorIndex) => {
       const actorDef = defs.actors.tryGet(placement.defId);
       if (!actorDef) throw new Error(`scene actor definition missing '${placement.defId}'`);
       const id = placement.id ?? `${def.id}_${placement.defId}_${actorIndex}`;
       const actor = createActor({ id, def: actorDef, pos: placement.pos });
       addActor(world, actor);
+      actorOrder.push(actor.id);
       if (actor.team === 'enemy') targets.push(actor);
     });
-    scenes.set(def.id, { def, world, targets, zoneTimers: (def.zones ?? []).map(() => 0), defs, pipe });
+    // The legacy boss controller is arena-scoped: one persistent chunk keeps its
+    // attack, summons and leash state together. Regular scenes use smaller chunks.
+    const width = def.bounds.maxX - def.bounds.minX;
+    const height = def.bounds.maxY - def.bounds.minY;
+    const chunkSize = def.id === BOSS_SCENE_ID ? Math.max(width, height) : options.chunkSize ?? 12;
+    scenes.set(def.id, {
+      def,
+      world,
+      targets,
+      zoneTimers: (def.zones ?? []).map(() => 0),
+      defs,
+      pipe,
+      actorOrder,
+      chunks: createChunkManager(def.bounds, chunkSize),
+      suspendedActors: new Map(),
+      suspendedSummons: new Map(),
+      suspendedPulls: [],
+      suspendedKnockbacks: [],
+    });
   });
   return scenes;
 }
@@ -103,6 +157,7 @@ function prepareBossScene(instance: WorldSceneInstance): void {
   instance.field = field;
   instance.world = field.world;
   instance.targets = field.targets;
+  instance.actorOrder = [...field.world.actors.keys()];
   instance.zoneTimers = field.zoneTimers;
   instance.defs = field.defs;
   instance.pipe = field.pipe;
@@ -116,13 +171,25 @@ function activateBossScene(instance: WorldSceneInstance, player: Actor): void {
   if (placeholder && placeholder !== player) removeActor(field.world, placeholder.id);
   field.player = player;
   if (!field.world.actors.has(player.id)) addActor(field.world, player);
-  field.sim = createSimulation(field.world, field.pipe);
+  if (!field.sim || field.sim.world !== field.world) field.sim = createSimulation(field.world, field.pipe);
+  // Do not carry an old scene's movement intent through a portal.
+  field.sim.pendingMoves.delete(player.id);
+  field.sim.pendingActions = field.sim.pendingActions.filter((action) => action.actorId !== player.id);
   field.flags.playerDead = !isAlive(player);
   field.flags.bossDead = !isAlive(field.boss);
   field.flags.won = field.flags.bossDead && !field.flags.playerDead;
 }
 
-export function createWorldSession(catalog: SceneCatalog = WORLD_SCENE_CATALOG): WorldSession {
+export function createWorldSession(
+  catalog: SceneCatalog = WORLD_SCENE_CATALOG,
+  options: WorldSessionOptions = {},
+): WorldSession {
+  if (options.chunkSize !== undefined && (!Number.isFinite(options.chunkSize) || options.chunkSize <= 0)) {
+    throw new Error(`createWorldSession: chunkSize must be > 0, got ${options.chunkSize}`);
+  }
+  if (options.chunkRadius !== undefined && (!Number.isInteger(options.chunkRadius) || options.chunkRadius < 0)) {
+    throw new Error(`createWorldSession: chunkRadius must be a non-negative integer, got ${options.chunkRadius}`);
+  }
   const catalogErrors = validateSceneCatalog(catalog);
   if (catalogErrors.length) throw new Error(`world content invalid: ${catalogErrors.join('; ')}`);
 
@@ -144,7 +211,7 @@ export function createWorldSession(catalog: SceneCatalog = WORLD_SCENE_CATALOG):
   if (referenceErrors.length) throw new Error(`world references invalid: ${referenceErrors.join('; ')}`);
 
   const pipe = createCombatPipeline({ definitions: defs });
-  const scenes = makeSceneInstances(catalog, defs, pipe);
+  const scenes = makeSceneInstances(catalog, defs, pipe, options);
   for (const scene of catalog.scenes) {
     if (scene.id === BOSS_SCENE_ID) prepareBossScene(scenes.get(scene.id)!);
   }
@@ -158,8 +225,8 @@ export function createWorldSession(catalog: SceneCatalog = WORLD_SCENE_CATALOG):
   else addActor(initial.world, player);
 
   const runtime = createSceneRuntime(catalog);
-  const sim = createSimulation(initial.world, initial.pipe);
-  return {
+  const sim = initial.field ? initial.field.sim : createSimulation(initial.world, initial.pipe);
+  const session: WorldSession = {
     defs: initial.defs,
     catalog,
     runtime,
@@ -173,7 +240,149 @@ export function createWorldSession(catalog: SceneCatalog = WORLD_SCENE_CATALOG):
     attackCooldownMs: 0,
     lastTransition: '',
     flags: { playerDead: false, won: initial.field?.flags.won ?? false },
+    chunkLoading: options.chunks ?? true,
+    chunkRadius: options.chunkRadius ?? 1,
   };
+  for (const instance of scenes.values()) syncActorOrder(instance);
+  initializeChunkLoading(session);
+  return session;
+}
+
+function syncActorOrder(instance: WorldSceneInstance): void {
+  const known = new Set(instance.actorOrder);
+  for (const id of instance.world.actors.keys()) {
+    if (!known.has(id)) {
+      instance.actorOrder.push(id);
+      known.add(id);
+    }
+  }
+}
+
+function reorderWorldActors(instance: WorldSceneInstance): void {
+  const order = new Map(instance.actorOrder.map((id, index) => [id, index]));
+  const entries = [...instance.world.actors.entries()];
+  entries.sort((a, b) => (order.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (order.get(b[0]) ?? Number.MAX_SAFE_INTEGER));
+  instance.world.actors = new Map(entries);
+}
+
+/**
+ * Move one actor out of the live world without losing its identity. The object stays
+ * in `suspendedActors`, so scene targets and the legacy boss controller can keep their
+ * references while the actor is not rendered or simulated.
+ */
+function suspendActor(instance: WorldSceneInstance, actor: Actor): void {
+  if (actor.id === 'player' || instance.suspendedActors.has(actor.id)) return;
+
+  // A summon belongs to its owner's lifecycle. If an owner is unloaded, suspend its
+  // summons too instead of letting tickSummons interpret them as missing actors.
+  const registry = instance.world.summons;
+  if (registry) {
+    for (const inst of [...registry.byId.values()]) {
+      if (inst.ownerId !== actor.id) continue;
+      const summoned = instance.world.actors.get(inst.id);
+      if (summoned && summoned.id !== actor.id) suspendActor(instance, summoned);
+    }
+  }
+
+  const savedSummon = registry?.byId.get(actor.id);
+  if (registry && savedSummon) {
+    instance.suspendedSummons.set(actor.id, savedSummon);
+    registry.byId.delete(actor.id);
+  }
+
+  if (instance.world.pulls?.length) {
+    const moving = instance.world.pulls.filter((pull) => pull.sourceId === actor.id || pull.targetId === actor.id);
+    instance.suspendedPulls.push(...moving);
+    instance.world.pulls = instance.world.pulls.filter((pull) => !moving.includes(pull));
+  }
+  if (instance.world.knockbacks?.length) {
+    const moving = instance.world.knockbacks.filter((knockback) => knockback.sourceId === actor.id || knockback.targetId === actor.id);
+    instance.suspendedKnockbacks.push(...moving);
+    instance.world.knockbacks = instance.world.knockbacks.filter((knockback) => !moving.includes(knockback));
+  }
+
+  removeActor(instance.world, actor.id);
+  instance.suspendedActors.set(actor.id, actor);
+}
+
+function restoreSuspendedRegistries(instance: WorldSceneInstance): void {
+  if (instance.suspendedSummons.size > 0 && !instance.world.summons) {
+    instance.world.summons = { byId: new Map() };
+  }
+  const registry = instance.world.summons;
+  if (registry) {
+    for (const [id, inst] of [...instance.suspendedSummons]) {
+      // Keep the record suspended until both ends of the relationship are live.
+      if (!instance.world.actors.has(id) || !instance.world.actors.has(inst.ownerId)) continue;
+      registry.byId.set(id, inst);
+      instance.suspendedSummons.delete(id);
+    }
+  }
+
+  const restoreEffects = <T extends PullState | KnockbackState>(
+    suspended: T[],
+    live: T[] | undefined,
+    assign: (value: T[]) => void,
+  ): void => {
+    const remaining: T[] = [];
+    const restored = [...(live ?? [])];
+    for (const effect of suspended) {
+      if (!instance.world.actors.has(effect.sourceId) || !instance.world.actors.has(effect.targetId)) {
+        remaining.push(effect);
+      } else {
+        restored.push(effect);
+      }
+    }
+    assign(restored);
+    suspended.splice(0, suspended.length, ...remaining);
+  };
+  restoreEffects(instance.suspendedPulls, instance.world.pulls, (value) => { instance.world.pulls = value; });
+  restoreEffects(instance.suspendedKnockbacks, instance.world.knockbacks, (value) => { instance.world.knockbacks = value; });
+}
+
+/** Recompute loaded chunks for the active scene and move actors across the boundary. */
+export function updateWorldChunks(s: WorldSession): void {
+  const instance = currentWorldScene(s);
+  syncActorOrder(instance);
+  if (!s.chunkLoading) {
+    reorderWorldActors(instance);
+    return;
+  }
+  updateChunkLoading(instance.chunks, s.player.pos, s.chunkRadius);
+
+  // Reconcile by the current flag, not only by transition lists: a debug teleport,
+  // an actor moved by content, or a restored snapshot can put an actor in a chunk
+  // whose loaded flag did not change during this call.
+  for (const actor of [...instance.world.actors.values()]) {
+    if (actor.id === s.player.id || !instance.world.actors.has(actor.id)) continue;
+    if (!chunkAt(instance.chunks, actor.pos).loaded) suspendActor(instance, actor);
+  }
+  for (const actor of [...instance.suspendedActors.values()]) {
+    if (!chunkAt(instance.chunks, actor.pos).loaded) continue;
+    const existing = instance.world.actors.get(actor.id);
+    if (existing && existing !== actor) throw new Error(`updateWorldChunks: duplicate actor '${actor.id}'`);
+    if (!existing) addActor(instance.world, actor);
+    instance.suspendedActors.delete(actor.id);
+  }
+  restoreSuspendedRegistries(instance);
+  reorderWorldActors(instance);
+}
+
+/** Initialize an all-unloaded map, then load only the initial player's neighbourhood. */
+function initializeChunkLoading(s: WorldSession): void {
+  if (!s.chunkLoading) return;
+  const active = currentWorldScene(s);
+  for (const instance of s.scenes.values()) {
+    for (const chunk of instance.chunks.chunks.values()) chunk.loaded = false;
+    for (const actor of [...instance.world.actors.values()]) {
+      if (actor.id === s.player.id) {
+        if (instance !== active) removeActor(instance.world, actor.id);
+        continue;
+      }
+      suspendActor(instance, actor);
+    }
+  }
+  updateWorldChunks(s);
 }
 
 function syncSceneClocks(s: WorldSession): void {
@@ -207,6 +416,8 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   // portal. Other scene actors and their world state remain untouched.
   clearPulls(previous.world);
   clearKnockbacks(previous.world);
+  previous.suspendedPulls.length = 0;
+  previous.suspendedKnockbacks.length = 0;
 
   const next = s.scenes.get(transition.toSceneId);
   if (!next) throw new Error(`applyTransition: missing '${transition.toSceneId}'`);
@@ -229,6 +440,7 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   s.flags.playerDead = !isAlive(s.player);
   s.flags.won = next.field?.flags.won ?? false;
   s.lastTransition = `${previous.def.label} → ${next.def.label}`;
+  updateWorldChunks(s);
 }
 
 /** Debug/save-adapter entry point for an explicit scene change. */
@@ -244,7 +456,7 @@ function autoAttack(s: WorldSession): boolean {
   let best: Actor | null = null;
   let bestDistance = Infinity;
   for (const target of s.targets) {
-    if (!isAlive(target)) continue;
+    if (!isAlive(target) || s.world.actors.get(target.id) !== target) continue;
     const distance = dist(s.player.pos, target.pos);
     if (distance <= WORLD_PLAYER_ATTACK_RANGE + s.player.radius + target.radius && distance < bestDistance) {
       best = target;
@@ -269,6 +481,7 @@ function autoAttack(s: WorldSession): boolean {
 
 /** Advance exactly one fixed simulation step, including scene and zone rules. */
 export function stepWorldSession(s: WorldSession, commands: readonly InputCommand[]): void {
+  updateWorldChunks(s);
   const active = currentWorldScene(s);
   if (active.field) {
     const field = active.field;
@@ -278,6 +491,7 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
     s.attackCooldownMs = field.attackCooldownMs;
     s.flags.playerDead = field.flags.playerDead;
     s.flags.won = field.flags.won;
+    updateWorldChunks(s);
     if (!isAlive(s.player) || s.flags.won) return;
 
     const sceneResult = tickScene(s.runtime, s.player.pos);
@@ -293,6 +507,7 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
 
   if (!isAlive(s.player)) {
     s.flags.playerDead = true;
+    updateWorldChunks(s);
     return;
   }
 
@@ -318,4 +533,5 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
   // arena delegates this to stepField so its original summon rules stay authoritative.
   tickSummons(s.world, s.defs, s.pipe, FIXED_STEP_MS);
   s.flags.playerDead = !isAlive(s.player);
+  updateWorldChunks(s);
 }

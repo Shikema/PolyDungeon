@@ -162,8 +162,13 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **216/216 unit tests**, **22/22 browser smoke**, сборка — один самодостаточный HTML.
-  Chunk loading, сохранение между save-сессиями и экономика/лут остаются будущей работой.
+  **222/222 unit tests**, **24/24 browser smoke**, сборка — один самодостаточный HTML
+  (709 686 байт). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
+  `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
+  boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
+  Числа в старых записях шагов ниже — исторические замеры на момент тех шагов; актуальная
+  проверка относится к этому increment.
 - [x] **Шаг 1 — каркас проекта** — `package.json`, `tsconfig.json`, зависимости.
 - [x] **Шаг 2 — Engine definitions + model interfaces + validation-тесты** — ВЫПОЛНЕНО:
   - `engine/core/`: `types.ts`, `math.ts`, `rng.ts`, `schema.ts`, `registry.ts`, `config.ts`
@@ -642,8 +647,9 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 ## Направление продукта (2026-12-30)
 
 - Целевая форма — браузерная RPG: хаб/локации → бой с мелкими мобами (ресурсы) → вход на арены с боссами.
-- Карта не ограничена размером мира: ограничивают видимые/активные сущности и память. Первый
-  multi-scene increment реализован (отдельные World-сцены + порталы); chunk loading/выгрузка,
-  culling через spatial hash, инстансинг и сохранение состояния между save-сессиями — следующие шаги.
+- Карта не ограничена размером мира: ограничивают видимые/активные сущности и память. Multi-scene
+  increment реализован (отдельные World-сцены + порталы), а chunk loading/выгрузка и JSON-сохранение
+  состояния между save-сессиями уже работают через `chunks.ts` и `persistence.ts`. Дальнейшие шаги —
+  culling через spatial hash и инстансинг для больших сцен.
 - Модификаторы карт (бафы/дебафы к типам урона) — данные ArenaDef + чистая стадия в previewDamage.
 - Экономика/лут/XP не реализованы.

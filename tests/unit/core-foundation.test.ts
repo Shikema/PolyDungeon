@@ -62,6 +62,7 @@ test('rng: getState/setState round-trips the exact sequence (replay support)', (
 
   const restored = createRNG(0); // arbitrary seed, state is what matters
   restored.setState(state);
+  assert.equal(restored.getState(), state, 'state representation is stable across restore');
   const got = Array.from({ length: 20 }, () => restored.next());
 
   assert.deepEqual(got, expected);

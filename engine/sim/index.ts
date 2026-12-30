@@ -7,4 +7,5 @@ export * from './simulation.js';
 export * from './boss.js';
 export * from './scene.js';
 export * from './scene-effects.js';
+export * from './chunks.js';
 export * from '../core/status.js';

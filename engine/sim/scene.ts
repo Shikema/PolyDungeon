@@ -60,7 +60,7 @@ export function createSceneRuntime(catalog: SceneCatalog, initialSceneId = catal
   };
 }
 
-/** Explicit scene change for debug tools and future save/load adapters. */
+/** Explicit scene change for debug tools and the game/session save-load adapters. */
 export function enterScene(runtime: SceneRuntime, sceneId: string): SceneTransition {
   const from = currentScene(runtime);
   const target = runtime.scenes.get(sceneId);
