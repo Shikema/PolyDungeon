@@ -45,6 +45,17 @@ export interface StatusDef {
   tick?: StatusTickDef;
   /** undefined = uncapped. LIVE CAPS ARE UNDECIDED; see config.INACTIVE_PROPOSAL only. */
   maxStacks?: number;
+  /**
+   * Optional stack policy. `refresh` keeps one stack and renews the duration;
+   * `stack` (the default) preserves the existing stacking behavior.
+   */
+  stacking?: 'refresh' | 'stack';
+  /**
+   * Optional faction restriction for explicit status application. The source must
+   * be an actor present in the world (including a summon); opposing targets the
+   * other team, allied targets the source's own team. Other statuses are source-agnostic.
+   */
+  factionTarget?: 'opposing' | 'allied';
   /** Optional stat modifiers active while the status lasts. */
   modifiers?: StatusModifiers;
   /**
@@ -76,6 +87,12 @@ export function validateStatusDef(def: unknown): string[] {
     if (typeof d.maxStacks !== 'number' || !Number.isInteger(d.maxStacks) || d.maxStacks < 1) {
       errs.push('maxStacks must be a positive integer when present');
     }
+  }
+  if (d.stacking !== undefined && d.stacking !== 'refresh' && d.stacking !== 'stack') {
+    errs.push("stacking must be 'refresh' or 'stack' when present");
+  }
+  if (d.factionTarget !== undefined && d.factionTarget !== 'opposing' && d.factionTarget !== 'allied') {
+    errs.push("factionTarget must be 'opposing' or 'allied' when present");
   }
   if (d.perStack !== undefined && typeof d.perStack !== 'boolean') {
     errs.push('perStack must be boolean when present');
@@ -299,17 +316,17 @@ export interface ActorDef {
   abilityIds?: string[];
   /** Damage types this actor is immune to. Ordinary immunity remains effective. */
   immuneTo?: DamageType[];
-  /** Explicit initial phase id. REQUIRED for kind 'boss'. */
+  /** Explicit initial phase id. REQUIRED for kind 'boss'; omitted for phase-less elites. */
   phase?: PhaseId;
   /** Lifecycle data for minions / deployables / hazards (see SummonBehavior). */
   summonBehavior?: SummonBehavior;
   /** Optional reusable data-only primitive assembly for this actor's view. */
   assembly?: EnemyAssemblyDef;
-  /** Optional autonomous patrol. Absent preserves ordinary input/stationary behavior. */
+  /** Optional autonomous patrol. Absent leaves movement to input and simple enemy pursuit. */
   locomotion?: LocomotionDef;
 }
 
-const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'minion', 'deployable', 'hazard'];
+const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'elite', 'minion', 'deployable', 'hazard'];
 const TEAMS: readonly Team[] = ['player', 'enemy', 'neutral'];
 
 export function validateActorDef(def: unknown): string[] {
@@ -516,6 +533,13 @@ export type ZoneShape = (
 };
 
 /**
+ * How multiple safe segments combine for a composite boss beat.
+ * - `union`: entering any safe segment is enough (legacy behavior).
+ * - `intersection`: every safe segment must contain the player.
+ */
+export type SafeZoneMode = 'union' | 'intersection';
+
+/**
  * Random safe-zone spawn rule: the safe circle appears somewhere NEAR the player,
  * inside the intersection of the attack's danger circle around the origin and the
  * playfield bounds around the origin. Resolved once per beat entry with the world's
@@ -552,8 +576,13 @@ export interface TempWallSpec {
 export interface BossPatternStage {
   telegraphMs: number; // > 0
   activeMs: number; // > 0
-  dangerArea: ZoneShape;
+  /** Legacy single danger shape. Mutually exclusive with `dangerAreas`. */
+  dangerArea?: ZoneShape;
+  /** Complete composite footprint; mutually exclusive with `dangerArea`. */
+  dangerAreas?: ZoneShape[];
   safeSegments?: ZoneShape[];
+  /** Safe-segment combination; composite beats default to `intersection`. */
+  safeMode?: SafeZoneMode;
   execution?: boolean;
   abilityId?: string;
   /** Optional per-stage cue shown while THIS beat telegraphs. */
@@ -616,10 +645,14 @@ export interface BossPatternDef {
   activeMs?: number;
   /** Recovery / opening after the hit — the punish window. > 0 */
   recoveryMs: number;
-  /** Pattern-specific danger geometry (required for single-shot patterns). */
+  /** Legacy single danger geometry; mutually exclusive with `dangerAreas`. */
   dangerArea?: ZoneShape;
+  /** Complete composite geometry; areas form a union and hits are resolved once. */
+  dangerAreas?: ZoneShape[];
   /** Safe areas relative to this attack; safety is pattern-specific, never permanent. */
   safeSegments?: ZoneShape[];
+  /** Safe-segment combination; composite beats default to `intersection`. */
+  safeMode?: SafeZoneMode;
   /** Continuous damage (single-shot patterns): see BossPatternStage.damageTickMs. */
   damageTickMs?: number;
   /** Spin timing (single-shot patterns): see BossPatternStage.spinDuring. */
@@ -746,6 +779,35 @@ export function validateBossPatternDef(def: unknown): string[] {
     }
   };
 
+  /** Validate one or more danger shapes while keeping the legacy field optional. */
+  const danger = (obj: Record<string, unknown>, path: string): void => {
+    let count = 0;
+    if (obj.dangerArea !== undefined && obj.dangerAreas !== undefined) {
+      errs.push(`${path} must define exactly one of dangerArea or dangerAreas`);
+    }
+    if (obj.dangerArea !== undefined) {
+      zone(obj.dangerArea, `${path}.dangerArea`);
+      count += 1;
+    }
+    if (obj.dangerAreas !== undefined) {
+      if (!Array.isArray(obj.dangerAreas) || obj.dangerAreas.length === 0) {
+        errs.push(`${path}.dangerAreas must be a non-empty array when present`);
+      } else {
+        obj.dangerAreas.forEach((area, i) => {
+          zone(area, `${path}.dangerAreas[${i}]`);
+          count += 1;
+        });
+      }
+    }
+    if (count === 0) errs.push(`${path} must define dangerArea or a non-empty dangerAreas`);
+  };
+
+  const safeMode = (obj: Record<string, unknown>, path: string): void => {
+    if (obj.safeMode !== undefined && obj.safeMode !== 'union' && obj.safeMode !== 'intersection') {
+      errs.push(`${path}.safeMode must be 'union' | 'intersection' when present`);
+    }
+  };
+
   /** Validate continuous-damage and spin-timing fields (stage or single-shot). */
   const tickFields = (obj: Record<string, unknown>, path: string): void => {
     if (obj.damageTickMs !== undefined) {
@@ -864,6 +926,7 @@ export function validateBossPatternDef(def: unknown): string[] {
       }
     }
   };
+  safeMode(d, 'pattern');
   if (hasStages) {
     if (!Array.isArray(d.stages) || d.stages.length === 0) {
       errs.push('stages must be a non-empty array when present');
@@ -877,7 +940,8 @@ export function validateBossPatternDef(def: unknown): string[] {
         for (const k of ['telegraphMs', 'activeMs'] as const) {
           if (typeof sst[k] !== 'number' || !(sst[k] as number > 0)) errs.push(`stages[${i}].${k} must be > 0`);
         }
-        zone(sst.dangerArea, `stages[${i}].dangerArea`);
+        danger(sst, `stages[${i}]`);
+        safeMode(sst, `stages[${i}]`);
         if (sst.safeSegments !== undefined) {
           if (!Array.isArray(sst.safeSegments)) errs.push(`stages[${i}].safeSegments must be an array when present`);
           else sst.safeSegments.forEach((sg, j) => zone(sg, `stages[${i}].safeSegments[${j}]`));
@@ -897,7 +961,7 @@ export function validateBossPatternDef(def: unknown): string[] {
     // A stage pattern's recovery is still required (the punish window); single-shot
     // timing fields are ignored but not validated when stages are present.
   } else {
-    zone(d.dangerArea, 'dangerArea');
+    danger(d, 'pattern');
     tickFields(d, 'pattern');
     if (d.safeSegments !== undefined) {
       if (!Array.isArray(d.safeSegments)) errs.push('safeSegments must be an array when present');

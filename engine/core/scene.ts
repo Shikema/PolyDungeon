@@ -35,6 +35,8 @@ export interface SceneZoneDef {
   area: SceneArea;
   kind: 'status' | 'damage' | 'safe' | 'info';
   statusId?: string;
+  /** For status zones: explicitly remove these statuses before applying `statusId`. */
+  removesStatusIds?: string[];
   damage?: SceneZoneDamage;
   applyEveryMs?: number;
 }
@@ -199,6 +201,12 @@ export function validateSceneCatalog(catalog: unknown): string[] {
         }
         if (z.statusId !== undefined && (typeof z.statusId !== 'string' || z.statusId.length === 0)) {
           errs.push(`${zp}.statusId must be a non-empty string`);
+        }
+        if (z.removesStatusIds !== undefined) {
+          if (z.kind !== 'status') errs.push(`${zp}.removesStatusIds requires a status zone`);
+          if (!Array.isArray(z.removesStatusIds) || z.removesStatusIds.some((id) => typeof id !== 'string' || id.length === 0)) {
+            errs.push(`${zp}.removesStatusIds must be an array of non-empty strings`);
+          }
         }
         if (z.applyEveryMs !== undefined && (!finite(z.applyEveryMs) || z.applyEveryMs <= 0)) {
           errs.push(`${zp}.applyEveryMs must be > 0`);

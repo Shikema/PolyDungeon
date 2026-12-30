@@ -211,8 +211,8 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
   }
 
   // Push out of other actors (a few relaxation iterations; deterministic order).
-  // Players are only clamped by other movers (non-player actors are static scenery
-  // until AI layers land), so walking into a stationary enemy does not shove it.
+  // This resolver moves only the requesting actor; other actors are not displaced.
+  // Stationary actors remain scenery, while pursuit/locomotion actors move in their own ticks.
   // Small scenes scan every actor (exact legacy behaviour); large scenes query
   // the cached spatial hash instead — with 1000 enemies the scan is O(n²) per
   // tick (the dominant cost by far), the hash is O(neighbours). Candidates are

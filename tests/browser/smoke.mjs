@@ -68,12 +68,17 @@ try {
     canvasW: document.getElementById('game')?.width ?? 0,
     canvasH: document.getElementById('game')?.height ?? 0,
     errBanner: document.getElementById('err')?.textContent ?? '',
+    playerHp: document.querySelector('[data-hud-key="Player HP"]')?.textContent ?? '',
+    chunksDisplay: getComputedStyle(document.querySelector('[data-hud-key="Chunks"]')).display,
+    zoneDisplay: getComputedStyle(document.querySelector('[data-hud-key="Zone"]')).display,
   }));
   ok(errors.length === 0, `no page/console errors${errors.length ? ` (${errors.join(' | ')})` : ''}`);
   ok(boot.hud.includes('POLYDUNGEON') && boot.hud.includes('Hub'), 'HUD shows the new hub map');
   ok(boot.hud.includes('Chunks:'), 'HUD exposes loaded chunk state');
   ok(boot.canvasW > 0 && boot.canvasH > 0, 'canvas has non-zero size');
   ok(!boot.errBanner.includes('Ошибка запуска'), 'no startup error banner');
+  ok(boot.playerHp.includes('100 / 100'), 'HUD shows textual current/max player HP');
+  ok(boot.chunksDisplay === 'none' && boot.zoneDisplay === 'none', 'phone HUD hides technical chunk/zone rows');
 
   const ui = await page.evaluate(() => {
     const dodge = [...document.querySelectorAll('button')].find((item) => item.textContent === 'DODGE');
@@ -162,6 +167,15 @@ try {
   ok(timeOf(timeA) === timeOf(timeB) && timeOf(timeA) > 0, 'debug: pause stops simulation time');
   await debugClick(page, 'Pause');
 
+  // Slow motion is a real fixed-step time scale, not just a different label.
+  await debugClick(page, 'Speed 0.25×');
+  const slowStart = await page.evaluate(() => window.__pd?.session.world.timeMs ?? -1);
+  await page.waitForTimeout(900);
+  const slowEnd = await page.evaluate(() => window.__pd?.session.world.timeMs ?? -1);
+  ok(slowEnd > slowStart && slowEnd - slowStart < 500,
+    `debug: 0.25× advances simulation slower than wall time (${Math.round(slowEnd - slowStart)} ms)`);
+  await debugClick(page, 'Speed 1×');
+
   // Safe core protects against the overlapping danger circle; danger hurts outside it.
   await debugClick(page, 'Trial safe');
   await page.waitForTimeout(250);
@@ -241,16 +255,177 @@ try {
   await page.waitForTimeout(500);
   const bossFight = await page.evaluate(() => {
     const field = window.__pd.session.scenes.get('boss')?.field;
-    return { armed: field?.fight.armed ?? false, attack: field?.ctl.attack?.patternId ?? null };
+    return {
+      armed: field?.fight.armed ?? false,
+      attack: field?.ctl.attack?.patternId ?? null,
+      ai: document.querySelector('[data-hud-key="AI"]')?.textContent ?? '',
+      hudHeight: document.querySelector('.hud')?.getBoundingClientRect().height ?? 0,
+    };
   });
   ok(bossFight.armed === true, 'entering the old court arms the boss fight');
   ok(bossFight.attack !== null, 'legacy boss AI starts a telegraph');
+  ok(/AI:/.test(bossFight.ai) && /(telegraph|active|recovery)/.test(bossFight.ai),
+    'HUD shows the live AI pattern and stage');
+  ok(bossFight.hudHeight > 0 && bossFight.hudHeight < 260,
+    `boss HUD remains compact on a phone (${Math.round(bossFight.hudHeight)} px)`);
 
   await openDebug(page);
+  const aiControls = await page.evaluate(() => {
+    const select = document.querySelector('#debug-menu select[data-debug-ai-select]');
+    const options = select ? Array.from(select.options) : [];
+    const option = options.find((item) => item.value === 'slam')
+      ?? options.find((item) => !item.textContent?.includes('(background)'))
+      ?? options[0];
+    if (select && option) select.value = option.value;
+    const force = [...document.querySelectorAll('#debug-menu button')]
+      .find((item) => item.textContent === 'Force next main');
+    force?.click();
+    const field = window.__pd?.session.scenes.get('boss')?.field;
+    const forced = field?.ctl.forceNextPattern ?? null;
+    const clear = [...document.querySelectorAll('#debug-menu button')]
+      .find((item) => item.textContent === 'Clear forced patterns');
+    clear?.click();
+    return { selected: option?.value ?? null, forced, cleared: field?.ctl.forceNextPattern ?? null };
+  });
+  ok(aiControls.selected !== null && aiControls.forced === aiControls.selected,
+    'debug AI button queues the selected existing main pattern');
+  ok(aiControls.cleared === null, 'debug AI clear button removes forced pattern hooks');
   await debugClick(page, 'Boss arena spawn');
   await closeDebug(page);
   await page.waitForTimeout(400);
   ok((await currentScene(page)) === 'hub', 'boss return portal brings the player back to the hub');
+
+  // Q10 elite arena: the same controller/patterns without boss phases.
+  await openDebug(page);
+  await debugClick(page, 'Hub elite portal');
+  await closeDebug(page);
+  await page.waitForTimeout(350);
+  ok((await currentScene(page)) === 'elite', 'hub opens the Q10 elite arena');
+  const eliteBoot = await page.evaluate(() => {
+    const field = window.__pd.session.scenes.get('elite')?.field;
+    return {
+      hud: document.querySelector('.hud')?.textContent ?? '',
+      labels: window.__pd.getView().labels?.map((label) => label.text) ?? [],
+      kind: field?.boss.kind ?? 'missing',
+      phase: field?.boss.phase ?? null,
+      phaseLess: field?.ctl.phaseLess ?? false,
+      triggers: field?.ctl.phaseTriggers.length ?? -1,
+      armed: field?.fight.armed ?? true,
+    };
+  });
+  ok(eliteBoot.hud.includes('Elite arena') && eliteBoot.labels.some((text) => text.includes('NO BOSS PHASES')),
+    'elite HUD and map labels identify the phase-less arena');
+  ok(eliteBoot.kind === 'elite' && eliteBoot.phase === null && eliteBoot.phaseLess && eliteBoot.triggers === 0 && eliteBoot.armed === false,
+    'elite starts dormant with no actor phase or boss phase triggers');
+
+  await openDebug(page);
+  await debugClick(page, 'Elite court');
+  await closeDebug(page);
+  await page.waitForTimeout(500);
+  const eliteFight = await page.evaluate(() => {
+    const field = window.__pd.session.scenes.get('elite')?.field;
+    return {
+      armed: field?.fight.armed ?? false,
+      attack: field?.ctl.attack?.patternId ?? null,
+      phase: field?.boss.phase ?? null,
+      ai: document.querySelector('[data-hud-key="AI"]')?.textContent ?? '',
+      eliteHud: document.querySelector('[data-hud-key="Elite"]')?.textContent ?? '',
+      hudHeight: document.querySelector('.hud')?.getBoundingClientRect().height ?? 0,
+    };
+  });
+  ok(eliteFight.armed && eliteFight.attack !== null && eliteFight.phase === null,
+    'elite arms and starts a telegraph without a boss phase');
+  ok(/telegraph|active|recovery/.test(eliteFight.ai) && eliteFight.eliteHud.includes('no boss phases')
+    && eliteFight.hudHeight > 0 && eliteFight.hudHeight < 260,
+  'elite AI/HUD remains live and compact on a phone');
+
+  await openDebug(page);
+  const eliteAiControls = await page.evaluate(() => {
+    const select = document.querySelector('#debug-menu select[data-debug-ai-select]');
+    const option = select ? Array.from(select.options).find((item) => item.value === 'nova') : null;
+    if (select && option) select.value = option.value;
+    const force = [...document.querySelectorAll('#debug-menu button')]
+      .find((item) => item.textContent === 'Force next main');
+    force?.click();
+    const field = window.__pd?.session.scenes.get('elite')?.field;
+    const forced = field?.ctl.forceNextPattern ?? null;
+    const clear = [...document.querySelectorAll('#debug-menu button')]
+      .find((item) => item.textContent === 'Clear forced patterns');
+    clear?.click();
+    const note = document.querySelector('#debug-menu details[data-debug-section="Boss AI"] div')?.textContent ?? '';
+    return { selected: option?.value ?? null, forced, cleared: field?.ctl.forceNextPattern ?? null, note };
+  });
+  ok(eliteAiControls.selected === 'nova' && eliteAiControls.forced === 'nova' && eliteAiControls.cleared === null,
+    'debug AI exposes and forces a former phase-3 pattern for the elite');
+  ok(eliteAiControls.note.includes('no boss phases'), 'elite debug readout explicitly reports no boss phases');
+  await debugClick(page, 'Elite arena spawn');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'hub', 'elite return portal brings the player back to the hub');
+
+  // The separate manual range is reachable through its real hub portal. Pause
+  // before using debug combat buttons so the pure-damage assertion is exact.
+  await openDebug(page);
+  await debugClick(page, 'Hub manual portal');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'manual', 'hub opens the separate manual test range');
+  const manualBoot = await page.evaluate(() => ({
+    hud: document.querySelector('.hud')?.textContent ?? '',
+    targetDefs: window.__pd.session.targets.map((target) => target.defId),
+    zones: window.__pd.session.scenes.get('manual')?.def.zones?.map((zone) => zone.kind) ?? [],
+  }));
+  ok(manualBoot.hud.includes('Manual test range'), 'manual range HUD identifies the new location');
+  const expectedManualEnemies = ['training_dummy', 'dummy', 'trial_guard', 'trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler', 'warden'];
+  ok(expectedManualEnemies.every((defId) => manualBoot.targetDefs.includes(defId)), 'manual range places every existing ordinary enemy entity');
+  ok(manualBoot.zones.includes('status') && manualBoot.zones.includes('damage') && manualBoot.zones.includes('safe'), 'manual range includes status, damage and safe polygons');
+
+  await openDebug(page);
+  await debugClick(page, 'Pause');
+  await debugClick(page, 'Manual summon pad');
+  await debugClick(page, 'Summon Adjutant');
+  const summoned = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const instance = [...(session.world.summons?.byId.values() ?? [])].at(-1);
+    return instance ? { id: instance.id, kind: instance.kind, target: session.targets.some((target) => target.id === instance.id) } : null;
+  });
+  ok(summoned?.kind === 'minion' && summoned.target, 'debug button summons an existing adjutant and registers it as a target');
+  const enemyBeforeDebugDamage = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const target = session.targets.find((item) =>
+      item.alive && item.team === 'enemy' && session.world.actors.get(item.id) === item,
+    );
+    return target ? { id: target.id, hp: target.hp } : null;
+  });
+  await debugClick(page, 'Damage enemy pure 25');
+  const enemyAfterDebugDamage = await page.evaluate((id) => {
+    const target = window.__pd.session.targets.find((item) => item.id === id);
+    return target?.hp ?? -1;
+  }, enemyBeforeDebugDamage?.id);
+  ok(enemyBeforeDebugDamage !== null && enemyBeforeDebugDamage.hp - enemyAfterDebugDamage === 25,
+    `debug enemy damage uses the existing combat pipeline (${JSON.stringify({ before: enemyBeforeDebugDamage, after: enemyAfterDebugDamage })})`);
+  await debugClick(page, 'Apply cursed to target');
+  await debugClick(page, 'Apply blessed to self');
+  await debugClick(page, 'Enemy curses player');
+  const manualStatuses = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const playerStatuses = session.player.components.statuses?.map((status) => status.statusId) ?? [];
+    const cursedTargets = session.targets.filter((target) => target.components.statuses?.some((status) => status.statusId === 'cursed')).length;
+    return { playerStatuses, cursedTargets };
+  });
+  ok(manualStatuses.playerStatuses.includes('blessed') && manualStatuses.playerStatuses.includes('cursed'), 'debug buttons apply blessed and enemy-sourced cursed through explicit events');
+  ok(manualStatuses.cursedTargets > 0, 'player-sourced cursed applies to an opposing-faction target');
+  const hpBeforePure = await playerHp(page);
+  await debugClick(page, 'Damage self pure 25');
+  const hpAfterPure = await playerHp(page);
+  ok(hpBeforePure - hpAfterPure === 25, 'pure damage keeps its exemption while cursed/blessed are active');
+  await debugClick(page, 'Clear player statuses');
+  const clearedStatuses = await page.evaluate(() =>
+    (window.__pd.session.player.components.statuses ?? []).filter((status) => status.remainingMs > 0),
+  );
+  ok(clearedStatuses.length === 0, `debug status clear uses explicit status removal (${JSON.stringify(clearedStatuses)})`);
+  await debugClick(page, 'Pause');
+  await closeDebug(page);
 
   // Browser persistence uses the same JSON snapshot as the unit tests, including
   // actors that are currently suspended in an unloaded chunk.

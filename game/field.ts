@@ -11,11 +11,12 @@ import type { CombatPipeline } from '../engine/core/combat-contracts.js';
 import { createWorld, addActor, type Bounds, type World } from '../engine/sim/world.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
-import { createBossController, tickBoss, bossStage, resetBossFight, type BossController } from '../engine/sim/boss.js';
+import { createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
+import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
-import { statusApplyEvent } from '../engine/core/events.js';
+import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
@@ -26,6 +27,7 @@ import {
   FIELD_DUMMY,
   FIELD_DUMMY_POSITIONS,
   FIELD_BOSS,
+  FIELD_ELITE,
   FIELD_BOSS_POS,
   FIELD_ABILITIES,
   FIELD_STATUSES,
@@ -82,21 +84,32 @@ export interface FieldOptions {
   player?: Actor;
   /** The legacy field includes its test sites by default; boss-arena scenes disable them. */
   includeTestSites?: boolean;
+  /** Q10: use the elite actor and a fixed pattern pool without boss phase transitions. */
+  elite?: boolean;
   bounds?: Bounds;
   spawn?: { x: number; y: number };
   obstacles?: World['obstacles'];
 }
 
 export function createField(options: FieldOptions = {}): FieldSession {
+  const elite = options.elite === true;
+  const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
   for (const s of FIELD_STATUSES) defs.statuses.register(s);
   for (const a of FIELD_ABILITIES) defs.abilities.register(a);
   defs.actors.register(FIELD_PLAYER);
   defs.actors.register(FIELD_DUMMY);
-  defs.actors.register(FIELD_BOSS);
+  defs.actors.register(elite ? FIELD_ELITE : FIELD_BOSS);
   for (const sd of FIELD_SUMMONS) defs.actors.register(sd);
+  // The elite controller ignores phase eligibility and reuses this complete catalog.
   for (const p of FIELD_PATTERNS) defs.bossPatterns.register(p);
   const errs = defs.validateReferences();
+  for (const zone of FIELD_ZONES) {
+    const statusIds = [zone.statusId, ...(zone.removesStatusIds ?? [])].filter((id): id is string => id !== undefined);
+    for (const statusId of statusIds) {
+      if (!defs.statuses.has(statusId)) errs.push(`field zone '${zone.id}' references missing status '${statusId}'`);
+    }
+  }
   if (errs.length) throw new Error(`field definitions invalid: ${errs.join('; ')}`);
 
   const world = createWorld({
@@ -119,11 +132,16 @@ export function createField(options: FieldOptions = {}): FieldSession {
       targets.push(d);
     });
   }
-  const boss = createActor({ id: 'boss', def: FIELD_BOSS, pos: { ...FIELD_BOSS_POS } });
+  const boss = createActor({
+    id: controlledId,
+    def: elite ? FIELD_ELITE : FIELD_BOSS,
+    pos: { ...FIELD_BOSS_POS },
+  });
   addActor(world, boss);
   targets.push(boss);
 
-  const modifier = rollArenaModifier(createRNG(20261230 ^ 0x5eed));
+  // Arena modifiers and phase-3 floor rules belong to the legacy boss fight, not Q10.
+  const modifier = elite ? null : rollArenaModifier(createRNG(20261230 ^ 0x5eed));
   const pipe = createCombatPipeline({
     definitions: defs,
     damageMultiplier: (c) => modifier?.elementMultipliers?.[c.element ?? 'none'] ?? 1,
@@ -131,13 +149,14 @@ export function createField(options: FieldOptions = {}): FieldSession {
   ensureSummonRegistry(world);
   const sim = createSimulation(world, pipe);
   const ctl = createBossController(world, {
-    bossId: 'boss',
+    bossId: controlledId,
     defs,
-    phaseTriggers: FIELD_PHASE_TRIGGERS,
-    phaseTransitionMs: FIELD_PHASE_TRANSITION_MS,
+    fixedPhase: elite ? 'phase_1' : undefined,
+    phaseTriggers: elite ? [] : FIELD_PHASE_TRIGGERS,
+    phaseTransitionMs: elite ? 0 : FIELD_PHASE_TRANSITION_MS,
     parallelThreats: true,
-    echoEverySecondCast: modifier?.echo === true,
-    recoveryScaleByPhase: FIELD_RECOVERY_SCALE,
+    echoEverySecondCast: elite ? false : modifier?.echo === true,
+    recoveryScaleByPhase: elite ? {} : FIELD_RECOVERY_SCALE,
   });
 
   if (modifier?.slippery) world.slippery = true;
@@ -173,6 +192,14 @@ export function createBossArena(player?: Actor): FieldSession {
   return createField({ player, includeTestSites: false, spawn: BOSS_ARENA_SPAWN });
 }
 
+/**
+ * Q10 arena: the same court, controller, telegraphs, summons and pattern catalog,
+ * but the elite actor has no phase and no boss phase transitions or arena modifiers.
+ */
+export function createEliteArena(player?: Actor): FieldSession {
+  return createField({ player, includeTestSites: false, elite: true, spawn: BOSS_ARENA_SPAWN });
+}
+
 /** Zone triggers: standing in a hazard field applies its status through the SAME
  *  statusApply event path. Purely data-driven. */
 function tickZones(s: FieldSession, dtMs: number): void {
@@ -181,7 +208,16 @@ function tickZones(s: FieldSession, dtMs: number): void {
     if (z.kind !== 'status' || !z.statusId) continue;
     const inside = inRect(s.player.pos.x, s.player.pos.y, z.rect);
     s.zoneTimers[i] = Math.max(0, s.zoneTimers[i] - dtMs);
-    if (inside && s.zoneTimers[i] <= 0) {
+    if (!inside) {
+      // Match scene zones: re-entering always gets an immediate effect, even when
+      // the player crosses between opposing fields faster than applyEveryMs.
+      s.zoneTimers[i] = 0;
+      continue;
+    }
+    if (s.zoneTimers[i] <= 0) {
+      for (const statusId of z.removesStatusIds ?? []) {
+        s.pipe.resolveEvent(s.world, statusRemoveEvent({ sourceId: z.id, targetId: 'player', statusId }));
+      }
       s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: z.id, targetId: 'player', statusId: z.statusId, abilityId: z.id }));
       s.zoneTimers[i] = z.applyEveryMs ?? 700;
     }
@@ -245,40 +281,6 @@ function tickTrigger(s: FieldSession): void {
 }
 
 
-/** Point-in-danger test for a telegraphing attack (mirrors the detonation shapes). */
-function pointInDangerZone(
-  s: FieldSession,
-  shape: { shape: string; radius?: number; length?: number; width?: number; angleDeg?: number } | undefined,
-  atk: { origin: { x: number; y: number }; aimDeg: number },
-): boolean {
-  const p = s.player.pos;
-  if (!shape) return false;
-  const r = s.player.radius;
-  if (shape.shape === 'circle') {
-    return dist(p, atk.origin) <= (shape.radius ?? 0) + r;
-  }
-  if (shape.shape === 'cone') {
-    const d = dist(p, atk.origin);
-    if (d > (shape.radius ?? 0) + r) return false;
-    if (d < 1e-9) return true;
-    const a = (atk.aimDeg * Math.PI) / 180;
-    const ang = Math.atan2(p.y - atk.origin.y, p.x - atk.origin.x);
-    const half = ((shape.angleDeg ?? 90) * Math.PI) / 360;
-    let diff = Math.abs(ang - a) % (Math.PI * 2);
-    if (diff > Math.PI) diff = Math.PI * 2 - diff;
-    return diff <= half + r / Math.max(1, d);
-  }
-  if (shape.shape === 'line') {
-    const a = (atk.aimDeg * Math.PI) / 180;
-    const dx = p.x - atk.origin.x;
-    const dy = p.y - atk.origin.y;
-    const along = dx * Math.cos(a) + dy * Math.sin(a);
-    const side = -dx * Math.sin(a) + dy * Math.cos(a);
-    return along >= -r && along <= (shape.length ?? 0) + r && Math.abs(side) <= (shape.width ?? 0) / 2 + r;
-  }
-  return false;
-}
-
 /**
  * Perfect dodge (Q8), called every step: leaving the active telegraph shape
  * within FIELD_PERFECT_DODGE_WINDOW_MS before detonation awards `adrenaline`
@@ -293,9 +295,11 @@ function tickPerfectDodge(s: FieldSession): void {
     if (atk.stage !== 'telegraph') continue;
     const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
     if (!pattern) continue;
-    const beat = pattern.stages?.[atk.stageIndex];
-    const shape = beat?.dangerArea ?? pattern.dangerArea;
-    if (pointInDangerZone(s, shape as never, atk)) {
+    const beats = patternBeats(pattern);
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
+    if (!beat) continue;
+    const elapsed = beatSpinElapsed(beat, atk.stage, atk.stageElapsedMs);
+    if (isInDanger(s.player.pos, atk.origin, pattern, atk.aimDeg, atk.stageIndex, elapsed, atk.spawnedSafe ?? [], s.player.radius)) {
       inDangerNow = true;
       break;
     }
@@ -312,8 +316,9 @@ function tickPerfectDodge(s: FieldSession): void {
     if (atk.stage !== 'telegraph') continue;
     const pattern = s.defs.bossPatterns.tryGet(atk.patternId);
     if (!pattern) continue;
-    const beat = pattern.stages?.[atk.stageIndex];
-    const teleMs = beat?.telegraphMs ?? pattern.telegraphMs ?? 0;
+    const beats = patternBeats(pattern);
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
+    const teleMs = beat?.telegraphMs ?? 0;
     liveRemaining = Math.min(liveRemaining, teleMs - atk.stageElapsedMs);
   }
   if (liveRemaining <= FIELD_PERFECT_DODGE_WINDOW_MS) {
@@ -341,11 +346,24 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
     // legacy Q8 ordering for ordinary movement and newly-started telegraphs.
     const dodgeInProgress = isDodgeActive(s.player, s.world.timeMs);
     if (dodgeInProgress) tickPerfectDodge(s);
+    // Simple pursuit runs before the boss controller so a newly started telegraph
+    // captures its origin after this step's movement. Bosses/elites pursue only while
+    // armed and between dangerous cast stages; ordinary enemies pursue in test sites.
+    tickEnemyMovement(s.world, FIXED_STEP_MS, {
+      canMove: (actor) => {
+        if (actor !== s.boss) return true;
+        if (!s.fight.armed || s.ctl.pendingPhase !== null || s.ctl.transition !== null) return false;
+        const main = s.ctl.attack;
+        const background = s.ctl.backgroundAttack;
+        return (main === null || main.stage === 'recovery')
+          && (background === null || background.stage === 'recovery');
+      },
+    });
     if (s.fight.armed && isAlive(s.boss)) {
       tickBoss(s.world, s.ctl, FIXED_STEP_MS, s.pipe);
     }
     if (!dodgeInProgress) tickPerfectDodge(s);
-    if (s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
+    if (s.boss.kind === 'boss' && s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
       // Shrunken phase-3 arena (Q5): a lava ring burns the outer court floor;
       // the middle rectangle stays walkable. Removed on reset (leash).
       spawnSummons(
@@ -353,7 +371,7 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
         s.defs,
         s.pipe,
         { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y },
-        'boss',
+        s.boss.id,
         [FIELD_LAVA_SPEC],
       );
       s.fight.lavaLaid = true;

@@ -79,5 +79,5 @@ test('procedural animation: view pose changes without changing actor gameplay st
     idle.find((part) => part.id === 'leg_left')?.offset,
   );
   assert.equal(actor.hp, 80);
-  assert.equal(actor.speed, 0);
+  assert.ok(actor.speed > 0, 'gameplay pursuit speed is independent of the view pose');
 });

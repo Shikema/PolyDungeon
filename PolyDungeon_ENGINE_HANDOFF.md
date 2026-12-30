@@ -14,12 +14,14 @@
 - Реализованы шаги 1–8 плана: ядро определений → чистый боевой пайплайн → симуляция →
   вертикальный срез с 3D-рендером кубами → слои статусов и призывов → большая арена
   босса + AI-движок решений (v2) → интенты/цепочки/профили + хук с LoS + починка призывов.
-- **Multi-scene map:** активная браузерная карта — `hub` с тремя порталами,
-  `training`, `trial` и отдельная `boss`-сцена. Контракты — `engine/core/scene.ts`
+- **Multi-scene map:** активная браузерная карта — `hub` с пятью порталами,
+  `training`, `trial`, `manual`, `boss` и `elite`. Контракты — `engine/core/scene.ts`
   (включая visual labels), runtime — `engine/sim/scene.ts`, эффекты зон —
   `engine/sim/scene-effects.ts`, сессия — `game/world.ts`, контент — `game/content/scenes.ts`.
   Центральный портал hub открывает старую босс-арену: `createBossArena` использует legacy
   `FieldSession`, поэтому phases, summons, telegraphs и leash работают в активной карте.
+  Отдельный `elite` портал открывает `createEliteArena`: тот же controller/patterns,
+  но actor без `phase`, без boss phase transitions/modifiers/lava. Manual test range сохранён.
   Подписи локаций и порталов рендерятся обоими renderer adapters.
 - **Chunk lifecycle + persistence:** `engine/sim/chunks.ts` задаёт сетку и загружаемую
   окрестность; `game/world.ts` выгружает и загружает актёров вокруг игрока. `game/persistence.ts`
@@ -41,24 +43,31 @@
   prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
   Data-only primitive assemblies, skeleton joints/sockets, static pose resolution,
   view/renderer integration and presentation-only procedural view animation are implemented.
-  Serializable biped/quadruped/flyer/crawler examples are registered; flyer/crawler are
-  content definitions only (not scene placements, speed 0). Opt-in `ActorDef.locomotion` and
-  `Actor.components.locomotion` ground/fly patrol are implemented; current scene content does
-  not activate them. Fly ignores static walls in the existing 2D plane while retaining bounds
-  and actor separation; vertical/full 3D flight is still NOT implemented. Animated rigs,
-  external models and Q10 elite content are also still NOT implemented. Locomotion state is
-  included in actor/world/session JSON. Primitive assembly remains definition/view-only; its
-  Actor/world assembly serialization is still unreconciled.
-- **Arena combat increments:** Q5 phase-3 lava arena, Q6 charge spikes/temporary walls/knockback,
+  Serializable biped/quadruped/flyer/crawler examples are registered and placed in the
+  trial/manual content; all four ordinary enemies use the generic simple pursuit increment.
+  Opt-in `ActorDef.locomotion` and `Actor.components.locomotion` ground/fly patrol are implemented;
+  current scene content does not activate them. Fly ignores static walls in the existing 2D plane
+  while retaining bounds and actor separation; vertical/full 3D flight is still NOT implemented.
+  Animated rigs and external models are also still NOT implemented. **Skeleton AI models are NOT
+  implemented**: generic pursuit is not a skeleton-specific AI model.
+  Q10 elite content is implemented separately on the existing controller without boss phases.
+  Locomotion state is included in actor/world/session JSON. Primitive assembly remains
+  definition/view-only; its Actor/world assembly serialization is still unreconciled.
+- **Arena combat increments:** Q3 composite boss danger areas/intersection safe regions, Q5 phase-3 lava arena, Q6 charge spikes/temporary walls/knockback,
   Q7 arena modifiers (`elemental_surge`, `slippery_floor`, `echo`), Q8 perfect dodge (stagger remains
-  postponed), and Q9 opt-in LOS for ordinary boss detonation and persistent ticks (`bolt_hit` and
-  `hook_hit`). See §13 for the remaining queue and the exact Q9 scope.
+  postponed), Q9 opt-in LOS for ordinary boss detonation and persistent ticks (`bolt_hit` and
+  `hook_hit`), and Q10 phase-less elite content on the same controller/pattern catalog. See §13
+  for the revised priority queue and exact scopes.
 - **AI v2 bounded increment:** explicit multi-step tactical chains through optional
   `followUp.next` are implemented; each continuation is armed only after the current
   `viaChain` step is consumed. This does not implement group coordination or adaptive
   behavior, and the open-ended Deep AI core remains a separate future milestone (see §13).
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **280/280** юнит-тестов
-  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content); браузерный smoke — **27/27**; сборка — один
+  `engine/sim/enemy-movement.ts` separately provides simple deterministic pursuit for ordinary
+  enemies, bosses, elites, dummies and skeleton-backed actors; it is not Deep AI or skeleton AI.
+  Skeleton AI models are still absent; bounded boss/elite pattern chains are not skeleton AI.
+- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **317/317** юнит-тестов
+  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content,
+  а также Q10 elite controller/execution/reset/save coverage); браузерный smoke — **52/52**; сборка — один
   самодостаточный HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
@@ -128,6 +137,7 @@ engine/
     input.ts        82      — InputCommand (+dodge), DodgeRequest, idleCommand, commandFromKeys, KeyMapping, normalizeCommand
     dodge.ts        87      — discrete movement dodge, 0.2 s invulnerability, 2000 ms cooldown, serializable state
     locomotion.ts   88      — deterministic ground/fly waypoint movement, collision and status/cast/dodge ownership
+    enemy-movement.ts ~109  — simple deterministic enemy/boss/elite pursuit, contact and collision/navigation
     collision.ts   ~541     — SpatialHash, queryCircle, clampToBounds, pushOutOfRect, resolveMove, segmentBlocked, firstBlockingObstacle, navigationPoint
     pulls.ts       229     — PullState, applyPull, isPulled, clearPulls, tickPulls   (НЕ реэкспортируется из sim/index!)
     simulation.ts  ~257     — FIXED_STEP_MS, Simulation, createSimulation, pause/resume, enqueueCommands, stepFixed, advance, stepWithInputs
@@ -135,7 +145,7 @@ engine/
     boss.ts        1177    — контроллер босса: state machine, геометрия зон, safeSpawn, tickBoss, detonate, tickDamage, applyBeatPull
     ai.ts          497     — движок решений: память, ситуация, интенты, скоринг, цепочки, профили   (НЕ реэкспортируется из sim/index!)
     summons.ts     386     — SummonInstance/Registry, spawnSummons, tickSummons, clearSummons       (НЕ реэкспортируется из sim/index!)
-    index.ts        14      — exports actor/world/input/abilities/dodge/locomotion/collision/simulation/boss/scene/chunks + core/status
+    index.ts        15      — exports actor/world/input/abilities/dodge/locomotion/enemy-movement/collision/simulation/boss/scene/chunks + core/status
   adapters/                 — DOM-адаптеры (вне чистого ядра)
     input-keyboard.ts  74   — KeyboardInputAdapter
     input-touch.ts    177   — createTouchControls (виртуальный стик), isTouchDevice, STICK_RADIUS=48
@@ -163,7 +173,7 @@ scripts/
   build-single.mjs  16      — инлайн game/bundle.js в release/polydungeon.html
   serve.mjs         14      — статический сервер (:4173, / → release/polydungeon.html)
 tests/
-  unit/*.test.ts   280 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
+  unit/*.test.ts   289 теста, включая chunks/persistence, skeleton и locomotion content (см. §10)
   browser/smoke.mjs new     — Playwright smoke: boss portal, labels, chunks и localStorage save/load
 release/polydungeon.html    — собранный однофайловый билд
 ```
@@ -192,7 +202,8 @@ release/polydungeon.html    — собранный однофайловый би
    рост телеграфа, спин) разрешается в `game/field-view.ts` в мировые зоны.
 6. **Контент — данные**: паттерны/статусы/абилки/акторы описаны в `game/content/field.ts`.
    Код босса не знает конкретных паттернов; паттерн «cross» не привязан к боссу — его
-   можно отдать элитному мобу на том же контроллере (профиль `basic`).
+   можно отдать элитному мобу на том же контроллере; Q10 использует существующий full profile,
+   но это не skeleton AI.
 7. **Неактивные предложения** (pure/execution-баланс) живут ТОЛЬКО как
    `INACTIVE_PROPOSAL` в `engine/core/config.ts` и не являются живыми числами.
 8. **Мобильный UX**: тач-стик слева, авто-атака, кнопки атаки НЕТ; единственная активная
@@ -206,13 +217,17 @@ release/polydungeon.html    — собранный однофайловый би
 
 ### Active multi-scene map (2026-12-30)
 
-- `hub` — безопасный spawn и три видимых портала: `training`, `trial` и центральный `boss`.
+- `hub` — безопасный spawn и пять видимых порталов: `training`, `trial`, центральный `boss`,
+  `manual` и `elite`.
 - `training` — chill/burn поля, манекены для авто-атаки, укрытия и возвратный портал.
 - `trial` — круг опасности с пересекающимся зелёным safe core; safe подавляет
   статусные/уронные эффекты зон, обычный combat pipeline остаётся неизменным.
 - `boss` — отдельная сцена со старой босс-ареной. `WorldSceneInstance.field` содержит
   legacy `FieldSession`; общий игрок переносится между сценами без дублирования actor.
   Вход в court arm'ит бой, выход/leash сбрасывает boss и summons, return portal сохраняет HP.
+- `manual` — отдельный test range с существующими enemy/summon debug controls.
+- `elite` — Q10 field-backed arena: same controller and complete pattern catalog, no actor
+  phase, boss phase triggers, arena modifiers or phase-3 lava ring.
 - `SceneCatalog` валидирует bounds/spawns/формы зон, labels и цели всех порталов. `tickScene`
   возвращает enter/exit зон и не более одного перехода за тик; `portalConsumed`
   защищает от мгновенного возврата через портал на spawn назначения.
@@ -403,10 +418,14 @@ followUp?: AiFollowUp}`.
 по y).
 
 **`BossPatternStage`** (бит многостадийного паттерна):
-`{telegraphMs>0, activeMs>0, dangerArea, safeSegments?: ZoneShape[], execution?, abilityId?,
-hint?, damageTickMs?, spinDuring?: 'telegraph'|'active' (default 'telegraph'),
-safeSpawn?, summon?: SummonSpec[], invulnerableWhileCasting?, randomActiveMs?: {min>0,max≥min},
-pull?: PullSpec}`.
+`{telegraphMs>0, activeMs>0, dangerArea?, dangerAreas?: ZoneShape[], safeSegments?: ZoneShape[],
+safeMode?: 'union'|'intersection', execution?, abilityId?, hint?, damageTickMs?,
+spinDuring?: 'telegraph'|'active' (default 'telegraph'), safeSpawn?, summon?: SummonSpec[],
+invulnerableWhileCasting?, randomActiveMs?: {min>0,max≥min}, pull?: PullSpec}`.
+`dangerAreas` — Q3 composite footprint: области объединяются, а overlapping области дают один hit.
+`dangerArea` и `dangerAreas` взаимоисключающие; `dangerArea` остаётся legacy fallback, а не
+дополнительная зона. Для composite без явного `safeMode` safe segments по умолчанию комбинируются
+как `intersection`; legacy `dangerArea` сохраняет `union` (любой safe segment достаточно).
 Семантика: `damageTickMs` → активно́е окно ПЕРСИСТЕНТНО бьёт каждые damageTickMs (вместо
 одной детонации в начале окна); `spinDuring:'active'` → зона стоит ПРИ ЗАРЯДКЕ и вращается
 ЖИВОЙ в активном окне (персистентные спин-зоны); `randomActiveMs` заменяет activeMs
@@ -414,12 +433,14 @@ pull?: PullSpec}`.
 `invulnerableWhileCasting` — кастер неуязвим весь бит (телеграф+актив, НЕ recovery).
 
 **`BossPatternDef`**: `{id, phases: PhaseId[] (непустой), telegraphMs?, activeMs?, recoveryMs>0,
-dangerArea?, safeSegments?, damageTickMs?, spinDuring?, safeSpawn?, summon?, invulnerableWhileCasting?,
-randomActiveMs?, pull?, stages?: BossPatternStage[], execution?, abilityId?, aimAtPlayer?, ai?, hint?}`.
+dangerArea?, dangerAreas?, safeSegments?, safeMode?, damageTickMs?, spinDuring?, safeSpawn?,
+summon?, invulnerableWhileCasting?, randomActiveMs?, pull?, stages?: BossPatternStage[], execution?,
+abilityId?, aimAtPlayer?, ai?, hint?}`.
 `stages` (если есть) ЗАМЕНЯЕТ single-shot поля; финальный `recoveryMs` открывает punish-окно
-один раз после последнего бита. Валидатор: без stages обязательны telegraphMs/activeMs>0 и
-dangerArea; со stages — валидируется каждый бит; проверяются все зоны, summon-спеки, pull,
-safeSpawn, randomActiveMs, ai-поля (включая intents и followUp).
+один раз после последнего бита. Валидатор: без stages обязательны telegraphMs/activeMs>0 и хотя бы
+одна danger zone (ровно один из `dangerArea` или непустого `dangerAreas`); со stages — валидируется каждый бит;
+проверяются все зоны, safeMode, summon-спеки, pull, safeSpawn, randomActiveMs, ai-поля
+(включая intents и followUp).
 
 **`DefinitionSet`** = `{statuses, abilities, actors, bossPatterns}` + `validateReferences(): string[]`.
 `createDefinitionSet()` оборачивает валидаторы; `validateReferences` проверяет:
@@ -664,9 +685,9 @@ snapshot путями; это не меняет definition/view-only boundary д
 **Типы.** `BossAttackStage = 'telegraph'|'active'|'recovery'`;
 `BossAttackState {patternId, stage, stageElapsedMs, origin, detonated, ticksDone,
 spawnedSafe: ZoneShape[]|null, activeMsRolled: number|null, aimDeg, stageIndex}`;
-`PatternBeat {telegraphMs, activeMs, dangerArea, safeSegments?, execution?, abilityId?, hint?,
-damageTickMs?, spinDuring?, safeSpawn?, summon?, invulnerableWhileCasting?, randomActiveMs?, pull?,
-aimTrackLockMs?}`;
+`PatternBeat {telegraphMs, activeMs, dangerArea (first/legacy), dangerAreas, safeSegments?,
+safeMode, execution?, abilityId?, hint?, damageTickMs?, spinDuring?, safeSpawn?, summon?,
+invulnerableWhileCasting?, randomActiveMs?, pull?, aimTrackLockMs?}`;
 `PhaseTrigger {hpBelow: number, to: PhaseId}`;
 `BossController {bossId, initialPhase, current, attack: BossAttackState|null,
 backgroundAttack: BossAttackState|null, parallelThreats: boolean, pendingPhase,
@@ -680,8 +701,9 @@ recoveryScaleByPhase, phaseTriggers, defs}`.
 (main первой; максимум 2). `BossPatternDef.parallel?: boolean` — паттерн фонового слота: при
 `parallelThreats: true` кастуется параллельно main-касту; без флага — никогда.
 
-`patternBeats(pattern): PatternBeat[]` — stages → map в биты; иначе один бит из top-level полей;
-невалидный single-shot (нет dangerArea/telegraphMs/activeMs) → `[]`.
+`patternBeats(pattern): PatternBeat[]` — stages → map в биты; иначе один бит из top-level полей.
+Каждый бит нормализует `dangerArea`/`dangerAreas` в полный `dangerAreas` и сохраняет первую зону
+в legacy `dangerArea`; невалидный бит (нет зоны/telegraphMs/activeMs) пропускается.
 
 `createBossController(world, {bossId, defs, phaseTriggers?, recoveryScaleByPhase?, aiProfile?,
 phaseTransitionMs?, parallelThreats?})`: босс обязан быть `kind==='boss'` и иметь `phase` (иначе
@@ -689,29 +711,30 @@ throw); `initialPhase = current = boss.phase`. `phaseTransitionMs` (по умо�
 длительность окна смены фазы; `parallelThreats` (по умолчанию false) включает фоновый слот.
 
 **Геометрия.**
-- `pointInZone(p, origin, zone)`: `rot = rotationDeg ?? 0`; центр зоны в мире = `origin + R(rot)*offset`;
+- `pointInZone(p, origin, zone, bodyRadius=0)`: `rot = rotationDeg ?? 0`; центр зоны в мире = `origin + R(rot)*offset`;
   точка переводится в локальный фрейм зоны (обратный поворот); затем:
   `circle` — dist ≤ radius; `aabb` — |dx|≤w/2 && |dy|≤h/2; `cone` — d ≤ radius и угол
   (atan2, нормализованный к [−180,180]) по модулю ≤ angleDeg/2 (d==0 → true);
   `ring` — inner ≤ d ≤ outer; `line` — капсула: `x = clamp(dx, 0, length)`, dist((dx,dy),(x,0)) ≤ width/2;
   `cross` — (|dy|≤w/2 && |dx|≤L/2) || (|dx|≤w/2 && |dy|≤L/2); `bar` — |dx|≤L/2 && |dy|≤w/2.
+  Необязательный `bodyRadius` expanding danger geometry используется только Perfect Dodge для
+  сохранения legacy player-radius behavior; ordinary detonation/ticks передают 0.
 - `aimedZone(zone, aimDeg)` — копия с rotationDeg + aimDeg.
 - `zoneRotationAt(zone, elapsedMs, aimDeg=0)` = `(rotationDeg ?? 0) + aimDeg + spinDegPerSec*elapsedMs/1000`.
-- `isInDanger(pos, origin, pattern, aimDeg=0, beatIndex=0, beatElapsedMs=0, extraSafe=[])`:
-  взять бит; danger с rotationDeg=zoneRotationAt(...); точка вне danger → false; внутри любого
-  safeSegment (тоже с rotationAt) → false; внутри любого extraSafe (spawnedSafe; БЕЗ aim-поворота) → false;
-  иначе true.
+- `isInDanger(pos, origin, pattern, aimDeg=0, beatIndex=0, beatElapsedMs=0, extraSafe=[], bodyRadius=0)`:
+  взять бит; точка должна быть внутри **хотя бы одной** `dangerAreas` (с rotationAt), иначе false.
+  Для legacy `safeMode:'union'` достаточно одного safeSegment; для `intersection` нужно попасть
+  во все static safeSegments. `extraSafe` (spawnedSafe; БЕЗ aim-поворота) — независимый refuge,
+  который всегда может спасти. Иначе true.
 - `beatSpinElapsed(beat, stage, stageElapsedMs)`: при `spinDuring === 'active'` → active ?
   stageElapsedMs : 0; иначе (зарядка-спин) → active ? beat.telegraphMs : stageElapsedMs.
   `hitElapsed(beat, elapsedInActive)` = `beatSpinElapsed(beat, 'active', elapsedInActive)`.
 - `resolveSafeSpawn(world, origin, beat)`: нет правила или нет живого игрока → null. Первый живой
-  player-актор (px,py). `dangerR` — только если dangerArea.shape === 'circle'. `hw/hh` из bounds
-  (или ∞). `lim = dangerR − rule.radius` (или ∞). `fits(cx,cy)`: внутри bounds (|rx|+radius ≤ hw),
-  внутри danger-круга (dist(центр,origin) ≤ lim), и dist до игрока ∈ [minDist, maxDist].
-  До 96 попыток: `ang = rng.range(0, 2π)`, `d = rng.range(minDist, maxDist)`, кандидат =
-  игрок + (cos,sin)*d; первый подошедший — берём. Не нашли → детерминированный фолбэк: шаг от
-  игрока к origin на minDist. Затем clamp: в bounds (origin ± (h−radius)), затем в danger-круг
-  (радиальная проекция к lim). Возврат: `[{shape:'circle', radius: rule.radius, offset: {x: cx−origin.x, y: cy−origin.y}}]`
+  player-актор (px,py). Для legacy одиночного danger circle сохраняется старый dangerR/lim и
+  детерминированный fallback. Для composite и не-круглых footprint кандидат проверяется через
+  `pointInZone` против **union** `dangerAreas` (плюс bounds и дистанция до игрока); 96 seeded
+  попыток и детерминированный fallback по кольцам, при отсутствии placement → null. Возврат:
+  `[{shape:'circle', radius: rule.radius, offset: {x: cx−origin.x, y: cy−origin.y}}]`
   (offset в локальном фрейме origin; aim-поворот к spawnedSafe НЕ применяется).
 - `aimAtFirstPlayer(world, origin)` — угол в градусах к первому живому player-актору (нет — 0).
 
@@ -1221,14 +1244,14 @@ resetBossFight(world, ctl)` (босс спит, hp восстановлен, с�
 ViewZone { shape: ZoneShape; offset?: {x,y}; color: 'danger'|'safe'|'status-slow'|'status-burn'|'ideas'|'link';
   label?: string; radius: number (для кругов — отображаемый радиус; иначе 0);
   scale?: number (рост не-круговых форм); outline?: boolean (default true); opacity: number }
-ViewActor { id; kind: 'player'|'boss'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; name?: string; hp?: number; maxHp?: number; parts?: EnemyPartDef[]; pulse? }
+ViewActor { id; kind: 'player'|'boss'|'elite'|'dummy'|'minion'|'hazard'|'deployable'; x; y; half (полуразмер); color: number (hex); alive; name?: string; hp?: number; maxHp?: number; parts?: EnemyPartDef[]; pulse? }
 ViewWall  { minX; minY; maxX; maxY }
 ViewState { arena: {w,h}; focus: {x,y}; focusRect?: {x,y,w,h}; timeMs; actors; zones; walls;
   hud: { title; lines: [string,string][]; msg } }
 ```
 
-Optional `name`/`hp`/`maxHp` fields are presentation metadata for ordinary enemies/dummies and
-bosses only; player and summon view actors leave them absent. `game/actor-label.ts` owns display
+Optional `name`/`hp`/`maxHp` fields are presentation metadata for ordinary enemies/dummies,
+elites and bosses; player and summon view actors leave them absent. `game/actor-label.ts` owns display
 names and screen-space plate placement, not gameplay state.
 
 `EnemyPartDef` — data-only primitive: `id`, `shape: 'box'|'sphere'|'cylinder'|'cone'`,
@@ -1238,8 +1261,9 @@ content data, and view adapters clone its parts into `ViewActor.parts`. Optional
 `assembly.skeletonId` and `part.socketId` reference the data-only skeleton registry;
 `resolveEnemyAssemblyPose` computes static socket transforms without mutating content.
 `game/assembly-view.ts` is shared by both view adapters; resolved parts are consumed by
-the existing primitive renderers. Animated rigs and Q10 remain unimplemented. `Actor`
-itself remains gameplay-only. No external model/Q10.
+the existing primitive renderers. Animated rigs and external models remain unimplemented;
+Q10 elite content uses the existing primitive/controller path and is not a skeleton AI model.
+`Actor` itself remains gameplay-only.
 
 ### 8.3 `field-view.ts` — `fieldView(s) → ViewState` (вся «нечёткая» геометрия тут)
 Помощники: `rotate(v, deg)`; `toViewZone(zone, origin, aimDeg, growth, color, opacity, outline=true,
@@ -1265,12 +1289,15 @@ half = radius, 0x94a3b8); саммоны (`kind` = minion/hazard/deployable; ц�
    beats[clamp(stageIndex)]. Если stage ∈ {telegraph, active}:
    - `progress = telegraph ? clamp01(stageElapsedMs / beat.telegraphMs) : 1`;
    - `elapsed = beatSpinElapsed(beat, stage, stageElapsedMs)`;
-   - **след** (полный контур с первого кадра): `toViewZone(dangerArea, origin, aimDeg, 1, 'danger',
-     stage==='active' ? 0.28 : 0.08, outline=true, elapsed)`;
+   - **след** (полный контур с первого кадра): для каждой `dangerAreas` вызывается
+     `toViewZone(danger, origin, aimDeg, 1, 'danger', stage==='active' ? 0.28 : 0.08,
+     outline=true, elapsed)`;
    - **наливка** (растёт с кастом): `growth = telegraph ? max(0.06, progress) : 1`;
      `opacity = telegraph ? 0.34 + 0.20*progress + 0.04*(0.5+0.5*sin(t/90)) : 0.62`;
-     `toViewZone(dangerArea, origin, aimDeg, growth, 'danger', opacity, outline=false, elapsed)`;
-   - **safeSegments**: `toViewZone(safe, origin, aimDeg, 1, 'safe', 0.3 + 0.08*sin(t/140), true, elapsed)`;
+     для каждой `dangerAreas` вызывается `toViewZone(danger, origin, aimDeg, growth, 'danger',
+     opacity, outline=false, elapsed)`;
+   - **safeSegments**: каждый safe segment рисуется как `toViewZone(safe, origin, aimDeg, 1,
+     'safe', 0.3 + 0.08*sin(t/140), true, elapsed)`; `safeMode` описывает их игровое пересечение;
    - **spawnedSafe**: `toViewZone(safe, origin, 0, 1, 'safe', 0.34 + 0.08*sin(t/140), true, 0)` — БЕЗ
      aim-поворота и без elapsed (локальный фрейм origin).
    Если stage === 'recovery': круг на позиции босса `radius = boss.radius*2.4`, `color:'safe'`, α0.16
@@ -1408,13 +1435,13 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - **`serve.mjs`**: статический сервер без зависимостей; `root = process.cwd()`; `PORT =
   process.env.PORT || 4173`; `/` → `release/polydungeon.html`; MIME по расширению
   (html/js/map/css/png/svg); слушает `0.0.0.0`; 404 → «not found». Запускать из корня проекта.
-- Выход сборки: `release/polydungeon.html` (747 779 байта ≈ 730 KB, один автономный файл).
+- Выход сборки: `release/polydungeon.html` (749 364 байта ≈ 732 KB, один автономный файл).
 
 ---
 
 ## 10. Тесты
 
-### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (280)
+### 10.1 Юнит-тесты — `node --import tsx --test tests/unit/*.test.ts` (289)
 | файл | тестов | что покрывает |
 |---|---|---|
 | `abilities.test.ts` | 13 | activation, targeting/range/AoE, opt-in LOS, timed casts, cooldowns, cancellation and effects |
@@ -1426,12 +1453,14 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 | `status.test.ts` | 13 | apply/remove; slow ×0.5, stun 0; перемножение модификаторов; vulnerability/weakness; модификаторы в dotTick/counterattack; pure игнорит модификаторы; DoT × стаки; истечение; сериализация; collect/commit разделение; perStack slow 0.85/0.70/0.55; stunAtStacks→freeze; валидация freeze-ссылок |
 | `simulation.test.ts` | 21 | fixed step детерминизм (побайтно); invalid dt; deserialize-продолжение; pause/advance-пауза; restart тем же сидом; cadence 1 шаг/кадр; 16 мс кадры; clamp спайков; движение/диагональ/скорость; no intent → vel 0; bounds clamp; расталкивание; resolveMove чистота; spatial hash; commandFromKeys; normalizeCommand; keyboard adapter; ввод через симуляцию; stepWithInputs; DoT через пайплайн в шагах |
 | `locomotion.test.ts` | 7 | validation/deep cloning; ground arrival/retarget; fly over static walls; input ownership and status speed; cast rooting; world and full-session JSON restore |
+| `enemy-movement.test.ts` | 6 | nearest-player pursuit/contact; status/cast/root/zero-speed/minion ownership; wall navigation; field dormant/telegraph/leash; skeleton/manual pursuit; JSON continuation |
 | `boss.test.ts` | 28 | §6.1 escape в safe-сегмент; §6.1b безопасность pattern-specific; §6.2 стояние в зоне = execution; §6.2b обычный паттерн — обычный урон; §6.3 punish window; §6.4a/b execute-контекст (не та фаза / inDangerZone=false); §6.5a/b/c/d переходы фаз (только следующая/отложен при атаке/hp-триггер отложен/ротация стадий без дублей); §6.6 окно смены фазы (неуязвимость/статусы/отложенный переход/leash); §6.7 параллельные угрозы (оба слота, урон, макс. 2, переход отложен любым слотом, leash чистит оба, неуязвимость фона); §6.8 aim-трекинг с локом (слежение/лок/поимка/валидация aimTrackLockMs); §6.9 explicit followUp.next A→B→C; Q9 detonation/tickDamage LOS, open-line and opt-out regressions |
 | `ai.test.ts` | 17 | scoring: range-бэнд, far/close бонусы, adds-штраф, анти-спам/повтор/новизна/кд; choosePattern (детерминизм, лучший, fallback при всех кд); rememberCast; candidatesForPhase; buildAiSituation; интеграция: реакция на дистанцию, не-стакинг аддов, детерминизм последовательности; evaluateIntents; интенты/профили; цепочки (план/условия/TTL/sawFrozen/decision-scoped); rememberCast (флаги/счётчики/вооружение); followUp.next consumption/fresh TTL; pull-feasibility |
 | `dodge.test.ts` | 8 | dodge direction, invulnerability, cooldown and perfect-dodge state |
 | `perception.test.ts` | 6 | shared sightings and LOS-aware perception |
 | `procedural-animation.test.ts` | 4 | presentation-only procedural view poses |
 | `q5-q8.test.ts` | 13 | Q5 lava arena, Q6 spikes/temp walls/knockback, Q7 modifiers, Q8 stagger/perfect dodge, navigation and hook coverage |
+| `q3.test.ts` | 9 | Q3 composite validation/normalization, danger union, safe intersection, single-hit detonation, view zones, lane_ring content, Perfect Dodge and safeSpawn |
 | `field.test.ts` | 57 | вся полевая логика: валидация дефов; дремлющий босс/триггер; подсказки только в телеграф; leash-сброс; стены/дверь; chill→5 стаков→frozen; burn DoT; авто-атака (досягаемость/кд/мёртвая зона); босса нельзя бить спящим; геометрия всех форм; aim-повороты; покрытие enrage; execution в nova; полный лут-луп «спавн safe → выжил → победа»; фаза_2 на 50% (как в тесте) через отложенный переход; victory/death; ViewState-полнота/детерминизм; slam-танец (3 волны, красный/зелёный меняются); порядок волн; view: след+наливка; валидация стадий; cross «+»/«X»; crossfire чередование; геометрия битов; валидация cross/bar; спин: zoneRotationAt, спин-бар (стоит на зарядке, бьёт по живой ротации), персистентный тик, view-ротация; safeSpawn (рядом с игроком, внутри enrage∩радиуса, детерминизм); выживание в spawned safe; персистентный урон только внутри; случайный порядок паттернов без немедленного повтора; phase gating (p1 aimed+AoE, p2 +спины, p3 +enrage и ускорение); random active в [min,max]; неуязвимость кастера + повторное открытие окна; очистка неуязвимости при leash/окончании; конвейер саммонов (события+материализация); миньон (ходит, бьёт, убиваем, умирает с хозяином); хазард (арм, пульсы, истечение); деплой (пульс статуса, истечение); хук паттерна (спавн на телеграфе, leash чистит аддов, HUD «adds N»); валидация summon; **хук: тянет и стопит на stopDistance; колонна блокирует (LoS), открытое место — нет; уворот не ловится, ИИ не повторяет хук на кд; успешный хук планирует cleave (chain), промах — нет; ИИ: ranged-ответ на далёкого, melee вблизи (cleave на дистанции — только как chain-шаг); Q9 bolt/hook LOS opt-in)** |
 
 | `scene.test.ts` | 12 | scene catalog validation incl. labels, area geometry, portal transition/no-bounce, zone enter/exit + snapshot, per-scene actor state, status/DoT zones, safe-vs-danger, auto-attack, determinism, playground framing/view retention, legacy boss portal/HP transfer/arm/telegraph/leash |
@@ -1540,9 +1569,12 @@ and `.click()` for menu actions.
 Multi-scene scenes/portals реализованы отдельно (см. «Active multi-scene map»). Полные тексты —
 в `PolyDungeon_PLAN.md`, раздел «Очередь идей боёв».
 
-- **Реализовано:** Q5 (phase-3 lava ring и leash reset), Q6 (charge spikes, temporary walls и
-  knockback), Q7 (arena modifier catalog, elemental surge, slippery floor и echo), perfect dodge
-  по Q8.
+- **Реализовано:** Q3 (composite `dangerAreas`, intersection-safe mode, `lane_ring` content),
+  Q5 (phase-3 lava ring и leash reset), Q6 (charge spikes, temporary walls и knockback),
+  Q7 (arena modifier catalog, elemental surge, slippery floor и echo), perfect dodge по Q8,
+  cursed/blessed (10 с, refresh-only, faction-checked explicit events), отдельный manual test range,
+  и Q10 elite arena на том же controller/pattern catalog без boss phases. Elite stats являются
+  provisional content, не finished balance.
 - **Частично / с явным объёмом:** stagger по Q8 отложен; Q9 реализован как opt-in LOS для ordinary
   boss damage (`detonate` и `tickDamage`, `bolt_hit`/`hook_hit`), а не как универсальный LOS для
   execution или всех damage sources.
@@ -1552,9 +1584,14 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
   армируется только после consumption текущего `viaChain`-шага. Это не group coordination/adaptive
   behavior и не big-bang Deep AI core. Текущий AI v2 (`AiSituation`/`AiMemory`, профили
   `basic`/`full`, скоринг и `followUp`) остаётся фундаментом для последовательных апгрейдов;
-  Q3/Q4 и последующий Q10 могут служить интеграционными проверками этих апгрейдов.
-- **Не реализовано:** Q3 композитные boss pattern zones, Q4 статусные правила-поля, Q10 elite
-  content на том же controller и Q11 rogue-награда после боя.
+  Q10 и последующие контентные milestones могут служить интеграционными проверками этих апгрейдов.
+  Recursive `followUp.next` есть в engine/unit tests, но текущий field content использует только
+  single-step plans.
+- **Не реализовано:** кровотечение из Q4, Q11 rogue-награда после боя, skeleton AI models,
+  Deep AI, group coordination и adaptive AI. Cursed/blessed из Q4 реализованы.
+- **Актуальный порядок работ:** Q10 (этот increment) → core ability system → ability
+  variations/combinations → balance and abuse/problem checks → только затем reconsider Q11
+  boss-fight rewards. Q8 stagger остаётся отдельной отложенной задачей.
 
 **Ситуативные способности, которые ещё не реализованы как generic abilities:** конус-толчок/knockback;
 гравитационная воронка; блинк/обмен позициями; зеркальный двойник; замедление времени;
@@ -1588,14 +1625,15 @@ Charge spikes/temp walls и phase-3 lava уже существуют как ко
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (280), `npm run build`, `npm run test:browser` (27).
+13. Прогнать `tsc --noEmit`, `npm test` (311), `npm run build`, `npm run test:browser` (52).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 280/280; smoke 27/27; hub имеет три видимых портала;
+Критерии готовности активной карты: tsc чисто; 317/317; smoke 52/52; hub имеет пять видимых порталов;
 переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
 работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
-порталом и сохраняет phases/summons/telegraphs/leash; labels видимы в обоих renderers;
+порталом и сохраняет phases/summons/telegraphs/leash; Q10 elite arena открывается отдельным порталом
+и сохраняет phase-less controller/patterns без boss transitions; labels видимы в обоих renderers;
 chunk loading/unloading и JSON save/load восстанавливают все сцены и suspended-актёров. Legacy
 field/boss критерии выше остаются регрессионной спецификацией старой модели.
 
@@ -1605,4 +1643,4 @@ field/boss критерии выше остаются регрессионной
 
 - `PolyDungeon_PLAN.md` — история шагов 1–8 с замерами, очередь идей Q1–Q11.
 - `uploads/PolyDungeon_REWRITE_BRIEF.md` — архитектурные требования и оси боя.
-- `tests/unit/*.test.ts` — исполняемая спецификация поведения (280 теста).
+- `tests/unit/*.test.ts` — исполняемая спецификация поведения (289 теста).

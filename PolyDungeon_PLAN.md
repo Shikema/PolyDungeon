@@ -154,16 +154,17 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 ## Статус выполнения (обновлено 2026-12-30)
 
 - [x] **Multi-scene engine + карта (2026-12-30):** активная карта содержит
-  `hub` + `training` + `trial` + `boss`. `engine/core/scene.ts` содержит data contracts,
+  `hub` + `training` + `trial` + `manual` + `boss` + `elite`. `engine/core/scene.ts` содержит data contracts,
   включая visual labels, и валидацию; `engine/sim/scene.ts` — детерминированный scene runtime
   (enter/exit зон, порталы, защита от instant-bounce), `engine/sim/scene-effects.ts` — эффекты
   зон через combat pipeline, `game/world.ts` — World каждой сцены и перенос игрока,
-  `game/content/scenes.ts` — контент. В hub три портала; центральный ведёт в отдельную
+  `game/content/scenes.ts` — контент. В hub пять порталов; центральный ведёт в отдельную
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
-  telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
+  telegraphs и leash. Отдельный `elite` портал использует phase-less elite controller.
+  Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **280/280 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (747 779 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **317/317 unit tests**, **52/52 browser smoke**, сборка — один самодостаточный HTML
+  `release/polydungeon.html`. **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
@@ -616,12 +617,18 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 
 - **Очередь идей боёв (rogue-like × souls-like) — статус по текущему коду (2026-12-30):**
 
-     Q3. **Композитные паттерны — не реализовано:** биты с несколькими зонами/пересечением безопасных зон
-         (полоса + кольцо; сейф = пересечение). Scene-zone safe suppression уже есть в новой карте;
-         для boss pattern бит по-прежнему описывает одну dangerArea — композитный Q3 не завершён.
-     Q4. **Статусные правила-поля — не реализовано:** «проклятие» (получаешь ×1.3, наносишь ×1.2),
-         «кровотечение» (движение в красной зоне добавляет стак) — через существующий
-         statusApply + damageTaken/DealtMultiplier.
+     Q3. **Композитные паттерны — реализовано:** `dangerAreas` описывает union нескольких danger zones
+         (например, полоса + кольцо); overlapping areas дают один hit. `safeMode:'intersection'`
+         требует нахождения игрока во всех safe segments, а legacy `dangerArea` сохраняет union-safe
+         поведение. `lane_ring` в phase_2/3 — игровой пример; detonation, persistent ticks, pull,
+         perfect dodge, safeSpawn и view-model поддерживают композит.
+     Q4. **Cursed/blessed — реализовано; кровотечение — не реализовано:** `cursed`
+         (наносишь ×0.8, получаешь ×1.3) и `blessed` (наносишь ×1.2, получаешь ×0.8)
+         длятся 10 с, повторное применение только обновляет duration. Они активируются
+         только explicit `statusApply` от actor/summon: cursed — opposing faction,
+         blessed — own faction. Pure damage остаётся exempt. Историческое значение
+         curse outgoing ×1.2 из старой версии Q4 больше не используется. «Кровотечение»
+         (движение в красной зоне добавляет стак) ещё не реализовано.
      Q5. **Живая арена — реализовано:** на phase_3 `stepField` спавнит `FIELD_LAVA_SPEC`
          (lava pool ring outside the safe rectangle), pools пульсируют уроном, а leash/reset
          удаляет кольцо и сбрасывает `fight.lavaLaid`.
@@ -645,10 +652,16 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          от `state.origin` к цели как в `detonate`, так и в `tickDamage`. `bolt_hit` и `hook_hit`
          включены в `FIELD_ABILITIES`; существующие LOS ability runtime и hook pull не изменены.
          Это не универсальное правило для execution или abilities без флага.
-     Q10. **Элитники на том же контроллере — не реализовано:** второй набор `defs` для элитного
-         моба — те же паттерны (slam-танец, cross, спины, призывы) без боссовых фаз.
-     Q11. **Rogue-награда после боя — не реализовано:** выбор из 3 реликвий-модификаторов
+     Q10. **Элитники на том же контроллере — реализовано (2026-12-30):** отдельная `elite`-сцена
+         использует `createEliteArena` и тот же `BossController`/паттерн-каталог (slam-танец,
+         cross, спины, призывы и execution). Elite actor не имеет `phase`; `phaseLess` controller
+         ignores boss phase eligibility and rejects phase transitions. Boss arena phases,
+         modifiers и lava ring не перенесены. Есть hub portal, categorized debug teleports/AI
+         controls, textual/mobile HUD и JSON/save compatibility; balance ещё не настроен.
+     Q11. **Rogue-награда после боя — отложено:** выбор из 3 реликвий-модификаторов
          (статы/паттерн); экономику/XP по брифу не трогаем — только крючок «реликвия = модификатор».
+         Награда пересматривается только после core abilities, variations/combinations и
+         balance/abuse checks.
 
      **Deep AI core — отдельный будущий milestone:** открытое многократное тактическое
          планирование, групповая координация и адаптивное поведение ещё НЕ реализованы.
@@ -656,12 +669,16 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          `followUp.next`; следующий шаг армируется только после consumption текущего `viaChain`-шага.
          Это не group coordination/adaptive behavior и не big-bang Deep AI core. Текущий AI v2
          (`AiSituation`/`AiMemory`, профили `basic`/`full`, скоринг и `followUp`) остаётся фундаментом
-         для последовательных апгрейдов; Q3/Q4 и последующий Q10 могут служить интеграционными
-         проверками этих апгрейдов.
+         для последовательных апгрейдов; Q10 и последующие контентные milestones могут служить
+         интеграционными проверками этих апгрейдов.
 
-     Актуальная очередь: Q3, Q4, Q10, Q11; отдельный milestone — Deep AI core;
-     bounded multi-step `followUp.next` increment реализован;
-     stagger по Q8 остаётся отдельной отложенной задачей.
+     **Актуальная очередь после Q10:** core ability system → ability variations/combinations →
+     balance and abuse/problem checks → только затем reconsider Q11 boss-fight rewards.
+     Q10 — первый интеграционный шаг, а не основание сразу открывать награды. Кровотечение из Q4
+     остаётся отдельной идеей. Separate future milestone — Deep AI core; bounded multi-step
+     `followUp.next` increment реализован, но skeleton AI models всё ещё НЕ реализованы:
+     skeleton data/static view/locomotion не означают AI для skeleton enemies. Stagger по Q8,
+     bleeding, Deep AI/group coordination/adaptive AI remain future work.
 
 ## Визуал (2026-12-30)
 
@@ -680,14 +697,22 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   а оба renderer используют полученные primitive transforms. View-адаптеры также применяют
   presentation-only procedural idle/walk poses; generic flyer/crawler joint motion подготовлен
   для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped.
-  Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet,
-  но намеренно не добавлены в scene placements: они имеют speed 0 и не активируют locomotion.
+  Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet
+  и размещены в manual range вместе с biped/quadruped. Все четыре ordinary enemy используют
+  общий simple pursuit; отдельные skeleton AI models по-прежнему не реализованы.
+- **Simple enemy pursuit (2026-12-30):** `engine/sim/enemy-movement.ts` добавляет
+  deterministic movement к nearest living player для `enemy`/`boss`/`elite` с положительным
+  speed. Используются существующие status speed, cast/dodge ownership, collision и navigation;
+  `speed: 0`, minions и attached locomotion остаются под своими правилами. Boss/elite pursue
+  только в активном сражении и не двигаются во время telegraph/active. Это не Deep AI,
+  групповая координация или skeleton AI.
 - **Opt-in locomotion (2026-12-30):** `ActorDef.locomotion` описывает serializable waypoints,
   а `Actor.components.locomotion` хранит live patrol state. `ground` использует обычную
   wall/actor collision; `fly` игнорирует static walls в существующей 2D flat, сохраняя bounds и actor
   separation. Casts root movement, dodge сохраняет приоритет, statuses меняют speed. Component
   включается в actor/world/session JSON; текущие scene content его не активируют. Vertical/full
-  3D flight, animated rig, внешние 3D-модели и Q10 elite content пока не реализованы.
+  3D flight, animated rig и внешние 3D-модели пока не реализованы. Q10 elite content
+  реализовано на legacy controller без боссовых фаз; это не skeleton AI и не анимированная rig-модель.
   Primitive assembly остаётся definition/view-only; его Actor/world serialization ещё не согласована.
   External assets не копируются.
 - **Ability runtime (2026-12-30):** `engine/sim/abilities.ts` реализует activation из
@@ -703,7 +728,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   активных ability-контролов нет. Мобильный shell, настройки и codex можно готовить
   постепенно, но gameplay-dependent UX следует за валидированным игровым циклом.
 - Для модульных врагов следующим слоем нужны: animation clips/full 3D rig, vertical flight
-  и AI/Q10 content. Opt-in ground/fly patrol runtime уже есть. Базовая content validation,
+  и skeleton AI models; Q10 elite content уже является интеграционной проверкой controller/patterns.
+  Opt-in ground/fly patrol runtime уже есть. Базовая content validation,
   data-only primitive assembly, skeleton contract, examples для всех четырёх категорий,
   статический renderer integration и procedural view animation также уже есть; ability runtime
   сам по себе меш-сборку не создаёт.

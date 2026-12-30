@@ -22,6 +22,7 @@ import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
+import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { resetBossFight } from '../engine/sim/boss.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
@@ -34,9 +35,10 @@ import {
   type SceneTransition,
 } from '../engine/sim/scene.js';
 import { validateSceneCatalog, type SceneCatalog, type SceneDef } from '../engine/core/scene.js';
-import { createBossArena, stepField, type FieldSession } from './field.js';
+import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
 import {
   BOSS_SCENE_ID,
+  ELITE_SCENE_ID,
   WORLD_ACTOR_DEFS,
   WORLD_ABILITIES,
   WORLD_PLAYER,
@@ -56,7 +58,7 @@ export interface WorldSceneInstance {
   /** Definitions and pipeline used by this scene (the boss arena has its own set). */
   defs: DefinitionSet;
   pipe: CombatPipeline;
-  /** Optional legacy boss-arena delegate. */
+  /** Optional field-backed boss or phase-less elite arena delegate. */
   field?: FieldSession;
   /** Stable iteration order for deterministic simulation across load/unload/restore. */
   actorOrder: string[];
@@ -133,7 +135,9 @@ function makeSceneInstances(
     // attack, summons and leash state together. Regular scenes use smaller chunks.
     const width = def.bounds.maxX - def.bounds.minX;
     const height = def.bounds.maxY - def.bounds.minY;
-    const chunkSize = def.id === BOSS_SCENE_ID ? Math.max(width, height) : options.chunkSize ?? 12;
+    const chunkSize = def.id === BOSS_SCENE_ID || def.id === ELITE_SCENE_ID
+      ? Math.max(width, height)
+      : options.chunkSize ?? 12;
     scenes.set(def.id, {
       def,
       world,
@@ -152,9 +156,8 @@ function makeSceneInstances(
   return scenes;
 }
 
-/** Attach the original boss session to its catalog scene without duplicating actors. */
-function prepareBossScene(instance: WorldSceneInstance): void {
-  const field = createBossArena();
+/** Attach a field-backed arena session without duplicating its actors. */
+function prepareFieldScene(instance: WorldSceneInstance, field: FieldSession): void {
   instance.field = field;
   instance.world = field.world;
   instance.targets = field.targets;
@@ -164,8 +167,8 @@ function prepareBossScene(instance: WorldSceneInstance): void {
   instance.pipe = field.pipe;
 }
 
-/** Transfer the shared player into a boss scene, replacing its inactive placeholder. */
-function activateBossScene(instance: WorldSceneInstance, player: Actor): void {
+/** Transfer the shared player into a field scene, replacing its inactive placeholder. */
+function activateFieldScene(instance: WorldSceneInstance, player: Actor): void {
   const field = instance.field;
   if (!field) return;
   const placeholder = field.world.actors.get(field.player.id);
@@ -209,6 +212,11 @@ export function createWorldSession(
       if (zone.kind === 'status' && zone.statusId && !defs.statuses.has(zone.statusId)) {
         referenceErrors.push(`scene '${scene.id}' zone '${zone.id}' status '${zone.statusId}' is not registered`);
       }
+      for (const statusId of zone.removesStatusIds ?? []) {
+        if (!defs.statuses.has(statusId)) {
+          referenceErrors.push(`scene '${scene.id}' zone '${zone.id}' removes unregistered status '${statusId}'`);
+        }
+      }
     }
   }
   if (referenceErrors.length) throw new Error(`world references invalid: ${referenceErrors.join('; ')}`);
@@ -216,7 +224,9 @@ export function createWorldSession(
   const pipe = createCombatPipeline({ definitions: defs });
   const scenes = makeSceneInstances(catalog, defs, pipe, options);
   for (const scene of catalog.scenes) {
-    if (scene.id === BOSS_SCENE_ID) prepareBossScene(scenes.get(scene.id)!);
+    const instance = scenes.get(scene.id)!;
+    if (scene.id === BOSS_SCENE_ID) prepareFieldScene(instance, createBossArena());
+    if (scene.id === ELITE_SCENE_ID) prepareFieldScene(instance, createEliteArena());
   }
 
   const initial = scenes.get(catalog.initialSceneId);
@@ -224,7 +234,7 @@ export function createWorldSession(
   const playerDef = defs.actors.tryGet(WORLD_PLAYER.id);
   if (!playerDef) throw new Error(`world player definition missing '${WORLD_PLAYER.id}'`);
   const player = createActor({ id: 'player', def: playerDef, pos: initial.def.spawn });
-  if (initial.field) activateBossScene(initial, player);
+  if (initial.field) activateFieldScene(initial, player);
   else addActor(initial.world, player);
 
   const runtime = createSceneRuntime(catalog);
@@ -430,7 +440,7 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   s.player.vel = { x: 0, y: 0 };
   if (next.field) {
     next.field.attackCooldownMs = s.attackCooldownMs;
-    activateBossScene(next, s.player);
+    activateFieldScene(next, s.player);
   } else {
     addActor(next.world, s.player);
   }
@@ -503,6 +513,9 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
 
   enqueueCommands(s.sim, commands);
   stepFixed(s.sim, FIXED_STEP_MS);
+  // Regular scenes use the same simple pursuit as field test sites. Boss/elite
+  // arenas delegate to stepField so their fight/leash ownership stays authoritative.
+  tickEnemyMovement(s.world, FIXED_STEP_MS);
   tickPulls(s.world, FIXED_STEP_MS);
   tickKnockbacks(s.world, FIXED_STEP_MS);
   if (s.attackCooldownMs > 0) s.attackCooldownMs = Math.max(0, s.attackCooldownMs - FIXED_STEP_MS);

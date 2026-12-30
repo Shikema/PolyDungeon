@@ -10,6 +10,7 @@
 
 import type { AbilityDef, ActorDef, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
 import type { Obstacle } from '../../engine/sim/world.js';
+import { CURSE_BLESS_STATUSES } from './statuses.js';
 
 // ---------------------------------------------------------------------------
 // Arena + player
@@ -46,14 +47,16 @@ export interface FieldZoneDef {
   kind: 'status' | 'dummies' | 'ideas';
   /** For kind 'status': the status applied while standing inside. */
   statusId?: string;
+  /** For kind 'status': explicitly remove these statuses before applying `statusId`. */
+  removesStatusIds?: string[];
   /** For kind 'status': how often the status is (re)applied while inside. */
   applyEveryMs?: number;
 }
 
 export const FIELD_ZONES: FieldZoneDef[] = [
   { id: 'main', label: 'Main square', rect: { x: -4, y: 0, w: 18, h: 12 }, kind: 'ideas' },
-  { id: 'chill', label: 'Chill field (slow)', rect: { x: -30, y: 28, w: 26, h: 18 }, kind: 'status', statusId: 'chilled', applyEveryMs: 700 },
-  { id: 'burn', label: 'Burn field (DoT)', rect: { x: -30, y: -28, w: 26, h: 18 }, kind: 'status', statusId: 'burning', applyEveryMs: 700 },
+  { id: 'chill', label: 'Chill field (slow)', rect: { x: -30, y: 28, w: 26, h: 18 }, kind: 'status', statusId: 'chilled', removesStatusIds: ['burning'], applyEveryMs: 700 },
+  { id: 'burn', label: 'Burn field (DoT)', rect: { x: -30, y: -28, w: 26, h: 18 }, kind: 'status', statusId: 'burning', removesStatusIds: ['chilled', 'frozen'], applyEveryMs: 700 },
   { id: 'dummies', label: 'Dummies range', rect: { x: 0, y: -30, w: 24, h: 12 }, kind: 'dummies' },
   { id: 'ideasA', label: 'Ideas A', rect: { x: 28, y: 28, w: 24, h: 18 }, kind: 'ideas' },
   { id: 'ideasB', label: 'Ideas B', rect: { x: -28, y: -6, w: 24, h: 18 }, kind: 'ideas' },
@@ -67,7 +70,7 @@ export function inRect(x: number, y: number, r: { x: number; y: number; w: numbe
 // Vision dummies (dummy firing range at y = -30)
 // ---------------------------------------------------------------------------
 
-export const FIELD_DUMMY: ActorDef = { id: 'dummy', kind: 'enemy', team: 'enemy', maxHp: 60, radius: 0.6, speed: 0 };
+export const FIELD_DUMMY: ActorDef = { id: 'dummy', kind: 'enemy', team: 'enemy', maxHp: 60, radius: 0.6, speed: 1.8 };
 
 // ---------------------------------------------------------------------------
 // Summons (step 6.2): minions / hazards / deployables
@@ -250,11 +253,24 @@ export const FIELD_BOSS: ActorDef = {
   // summons) and phase_3 (enrage) to actually play out (400 hp died in ~5 s).
   maxHp: 1600,
   radius: 1.3,
-  speed: 0,
+  speed: 2.2,
   phase: 'phase_1',
 };
 
 export const FIELD_BOSS_POS = { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y };
+
+/**
+ * Q10 elite test actor. It has no boss phase: the controller supplies only a fixed
+ * internal event key. Stats are provisional until the later balance milestone.
+ */
+export const FIELD_ELITE: ActorDef = {
+  id: 'elite_warden',
+  kind: 'elite',
+  team: 'enemy',
+  maxHp: 800,
+  radius: 1.1,
+  speed: 2.4,
+};
 
 export const FIELD_SLASH_DAMAGE = 25;
 export const FIELD_SLASH_COOLDOWN_MS = 350;
@@ -268,6 +284,7 @@ export const FIELD_STATUSES: StatusDef[] = [
   { id: 'burning', kind: 'burn', durationMs: 3000, tick: { everyMs: 1000, amount: 2, damageType: 'magical' } },
   // Perfect dodge (Q8): +30% speed and an instant attack-cooldown refund.
   { id: 'adrenaline', kind: 'buff', durationMs: 2000, modifiers: { speedMult: 1.3 } },
+  ...CURSE_BLESS_STATUSES,
 ];
 
 export const FIELD_ABILITIES: AbilityDef[] = [
@@ -462,6 +479,29 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
       { telegraphMs: 700, activeMs: 130, dangerArea: { shape: 'cross', length: 32, width: 2.6 }, abilityId: 'cross_hit', hint: 'CROSS + — dodge to a diagonal corner!' },
       { telegraphMs: 700, activeMs: 130, dangerArea: { shape: 'cross', length: 32, width: 2.6, rotationDeg: 45 }, abilityId: 'cross_hit', hint: 'CROSS X — dodge along the axes!' },
     ],
+  },
+  {
+    id: 'lane_ring',
+    phases: ['phase_2', 'phase_3'],
+    ai: { weight: 0.9, range: { min: 5, max: 15 }, cooldownMs: 8000, intents: { zone: 0.65 } },
+    telegraphMs: 1500,
+    activeMs: 160,
+    recoveryMs: 1400,
+    // Q3: the danger footprint is the UNION of an aimed lane and a ring. The two
+    // green requirements must BOTH contain the player (their intersection is the
+    // only safe pocket inside the attack); legacy beats keep union-safe behavior.
+    dangerAreas: [
+      { shape: 'line', length: 18, width: 3.2 },
+      { shape: 'ring', innerRadius: 5.5, outerRadius: 9.5 },
+    ],
+    safeSegments: [
+      { shape: 'aabb', w: 12, h: 4, offset: { x: 7, y: 0 } },
+      { shape: 'aabb', w: 6, h: 8, offset: { x: 9, y: 0 } },
+    ],
+    safeMode: 'intersection',
+    aimAtPlayer: true,
+    abilityId: 'cross_hit',
+    hint: 'LANE + RING — only the overlapping green pocket is safe!',
   },
   {
     id: 'spin_bar_cw',

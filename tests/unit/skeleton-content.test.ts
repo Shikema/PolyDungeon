@@ -73,8 +73,8 @@ test('skeleton content: world view resolves attachments and preserves legacy act
   assert.equal(quadrupedActor.defId, 'trial_quadruped');
   assert.equal(bipedActor.hp, 80);
   assert.equal(quadrupedActor.hp, 80);
-  assert.equal(bipedActor.speed, 0);
-  assert.equal(quadrupedActor.speed, 0);
+  assert.ok(bipedActor.speed > 0);
+  assert.ok(quadrupedActor.speed > 0);
 
   const bipedDefinition = session.defs.actors.get('trial_biped').assembly!;
   assert.ok(bipedDefinition.parts.every((part) => part.socketId !== undefined), 'view resolution does not mutate content');
@@ -114,6 +114,6 @@ test('skeleton content: flyer and crawler examples resolve without changing game
   assert.equal(flyerDef.assembly!.parts.find((part) => part.id === 'wing_left')!.offset.x, originalWingOffset);
   assert.equal(flyer.hp, 80);
   assert.equal(crawler.hp, 80);
-  assert.equal(flyer.speed, 0);
-  assert.equal(crawler.speed, 0);
+  assert.ok(flyer.speed > 0);
+  assert.ok(crawler.speed > 0);
 });

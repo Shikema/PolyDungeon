@@ -22,14 +22,14 @@ export interface ViewZone {
 
 export interface ViewActor {
   id: string;
-  kind: 'player' | 'boss' | 'dummy' | 'minion' | 'hazard' | 'deployable';
+  kind: 'player' | 'boss' | 'elite' | 'dummy' | 'minion' | 'hazard' | 'deployable';
   x: number;
   y: number;
   /** Half-size in world units (visual square). */
   half: number;
   color: number; // hex
   alive: boolean;
-  /** Optional presentation metadata for actor nameplates and health bars. */
+  /** Optional presentation metadata for actor nameplates and textual HP. */
   name?: string;
   hp?: number;
   maxHp?: number;
@@ -51,9 +51,9 @@ export function isTargetViewActor(actor: ViewActor): boolean {
   return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable';
 }
 
-/** Status plates are intentionally limited to ordinary enemies and bosses. */
+/** Status plates are limited to ordinary enemies, elites and bosses. */
 export function isStatusPlateViewActor(actor: ViewActor): boolean {
-  return isTargetViewActor(actor) && (actor.kind === 'dummy' || actor.kind === 'boss');
+  return isTargetViewActor(actor) && (actor.kind === 'dummy' || actor.kind === 'elite' || actor.kind === 'boss');
 }
 
 /** A blocking wall from the world's obstacle list (drawn as a dark block). */

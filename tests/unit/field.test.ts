@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createField, stepField, type FieldSession } from '../../game/field.js';
 import { fieldView } from '../../game/field-view.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
-import { damageEvent } from '../../engine/core/events.js';
+import { damageEvent, statusApplyEvent } from '../../engine/core/events.js';
 import { isInDanger, isPhaseTransition, pointInZone, bossStage, activeAttacks, patternBeats, zoneRotationAt, resolveSafeSpawn, beatSpinElapsed } from '../../engine/sim/boss.js';
 import { spawnSummons, tickSummons, clearSummons } from '../../engine/sim/summons.js';
 import { recordSighting } from '../../engine/sim/perception.js';
@@ -197,6 +197,63 @@ test('field: burn field applies a DoT through the pipeline', () => {
   s.player.pos = { x: burn.rect.x, y: burn.rect.y };
   runFor(s, 3400);
   assert.ok(s.player.hp < 100, `burn DoT should have damaged the player, hp=${s.player.hp}`);
+});
+
+test('field: opposing zone statuses are removed immediately on entry in both directions', () => {
+  const s = createField();
+  const chill = FIELD_ZONES.find((z) => z.id === 'chill')!;
+  const burn = FIELD_ZONES.find((z) => z.id === 'burn')!;
+  const apply = (statusId: string): void => {
+    s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'test', targetId: 'player', statusId }));
+  };
+  const has = (statusId: string): boolean =>
+    (s.player.components.statuses ?? []).some((status) => status.statusId === statusId && status.remainingMs > 0);
+
+  apply('burning');
+  s.player.pos = { x: chill.rect.x, y: chill.rect.y };
+  stepField(s, idle);
+  assert.equal(has('burning'), false, 'chill clears burning on entry');
+  assert.equal(has('chilled'), true, 'chill still applies its own status');
+
+  apply('chilled');
+  s.player.pos = { x: burn.rect.x, y: burn.rect.y };
+  stepField(s, idle);
+  assert.equal(has('chilled'), false, 'burn clears chilled on entry');
+  assert.equal(has('burning'), true, 'burn still applies its own status');
+
+  // Return before the 700 ms re-apply timer would expire. Entry, not natural
+  // expiry or a delayed re-apply, must still perform the cleanse.
+  apply('burning');
+  s.player.pos = { x: chill.rect.x, y: chill.rect.y };
+  stepField(s, idle);
+  assert.equal(has('burning'), false, 'rapid re-entry also clears burning');
+  assert.equal(has('chilled'), true);
+});
+
+test('field: burn thaws frozen; chill does not remove same-element frozen', () => {
+  const s = createField();
+  const chill = FIELD_ZONES.find((z) => z.id === 'chill')!;
+  const burn = FIELD_ZONES.find((z) => z.id === 'burn')!;
+  const apply = (statusId: string): void => {
+    s.pipe.resolveEvent(s.world, statusApplyEvent({ sourceId: 'test', targetId: 'player', statusId }));
+  };
+  const has = (statusId: string): boolean =>
+    (s.player.components.statuses ?? []).some((status) => status.statusId === statusId && status.remainingMs > 0);
+
+  apply('frozen');
+  s.player.pos = { x: burn.rect.x, y: burn.rect.y };
+  stepField(s, idle);
+  assert.equal(has('frozen'), false, 'fire clears the frozen stun as well as chilled');
+  assert.equal(has('burning'), true);
+
+  s.player.pos = { x: 0, y: 8 };
+  stepField(s, idle);
+  apply('frozen');
+  s.player.pos = { x: chill.rect.x, y: chill.rect.y };
+  stepField(s, idle);
+  assert.equal(has('frozen'), true, 'the same-element chill zone does not clear frozen');
+  assert.equal(has('burning'), false, 'chill still clears opposing fire');
+  assert.equal(has('chilled'), true);
 });
 
 test('field: standing at a dummy → auto-attack kills it (no button)', () => {
@@ -449,6 +506,21 @@ test('field: view model is complete (actors/zones/walls/hud) and deterministic',
     stepField(b, idle);
   }
   assert.equal(JSON.stringify(serializeWorld(a.world)), JSON.stringify(serializeWorld(b.world)));
+});
+
+test('field: view exposes textual HP and the live boss AI pattern/stage', () => {
+  const s = createField();
+  s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
+  s.ctl.forceNextPattern = 'slam';
+  stepField(s, idle);
+  const attack = s.ctl.attack;
+  assert.ok(attack, 'the forced boss cast is live');
+  const view = fieldView(s);
+  const playerHp = view.hud.lines.find(([key]) => key === 'Player HP')?.[1] ?? '';
+  assert.equal(playerHp, '100 / 100', 'player HP includes current and maximum values');
+  const ai = view.hud.lines.find(([key]) => key === 'AI')?.[1] ?? '';
+  assert.ok(ai.includes(attack.patternId), `AI readout names the live pattern (${ai})`);
+  assert.ok(ai.includes(attack.stage), `AI readout names the live stage (${ai})`);
 });
 
 test('field: teleport into the court arms the fight; pointInZone sanity for the arena shapes', () => {
@@ -755,6 +827,8 @@ test('field: spin bar — still while charging, then sweeps: the damage zone fol
 
 test('field: spin patterns — charging does not hurt; the spinning active window ticks damage while you stand inside', () => {
   const s = createField();
+  // This fixture measures stationary pattern geometry; pursuit has its own tests.
+  s.boss.speed = 0;
   s.ctl.parallelThreats = false; // isolate spin tick damage: no background bolt hits
   const ids = ['spin_bar_cw', 'spin_bar_ccw', 'spin_cross_cw', 'spin_cross_ccw'];
   for (const id of ids) {
@@ -1140,6 +1214,8 @@ test('field: random active duration — the spin window is rolled within [min, m
 
 test('field: enrage cast makes the caster invulnerable — damage blocked, punish window reopens after', () => {
   const s = createField();
+  // Keep the scripted safe-corner fixture independent from pursuit movement.
+  s.boss.speed = 0;
   s.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
   stepField(s, idle);
   dropToPhase3(s);
@@ -1487,6 +1563,8 @@ test('field: hook — a pillar blocks the catch (line of sight); open space does
 
 test('field: hook — a dodging player is not caught; the AI does not repeat the hook on cooldown', () => {
   const s = createField();
+  // Isolate hook aim/cooldown behavior from boss pursuit.
+  s.boss.speed = 0;
   const c = BOSS_COURT.center;
   s.player.pos = { x: c.x + 10, y: c.y };
   stepField(s, idle);
@@ -1518,6 +1596,8 @@ test('field: hook — a dodging player is not caught; the AI does not repeat the
 
 test('field: decisions — a successful hook plans cleave (chain), a missed hook does not', () => {
   const s = createField();
+  // Isolate hook/chain decisions from boss pursuit.
+  s.boss.speed = 0;
   const c = BOSS_COURT.center;
   s.player.pos = { x: c.x + 10, y: c.y };
   stepField(s, idle);
@@ -1548,6 +1628,7 @@ test('field: AI decisions — the boss picks a ranged answer for a far player an
   const c = BOSS_COURT.center;
   // Far, stationary player (in the open, no pillars between): hook/zone intents dominate.
   const far = createField();
+  far.boss.speed = 0;
   far.player.pos = { x: c.x + 12, y: c.y };
   const farPicks: string[] = [];
   const farChains: boolean[] = [];
@@ -1582,6 +1663,7 @@ test('field: AI decisions — the boss picks a ranged answer for a far player an
 
   // Close player: engage intents dominate (cleave/slam/frost_totem answers).
   const near = createField();
+  near.boss.speed = 0;
   near.player.pos = { x: c.x + 2.2, y: c.y };
   stepField(near, idle);
   const nearPicks: string[] = [];

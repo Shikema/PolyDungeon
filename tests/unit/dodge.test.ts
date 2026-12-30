@@ -178,6 +178,8 @@ test('dodge: scene transition cancels the active window without resetting cooldo
 
 test('dodge: perfect dodge adds adrenaline to invulnerability', () => {
   const s = createField({ includeTestSites: false });
+  // Isolate the stationary cleave geometry from boss pursuit.
+  s.boss.speed = 0;
   // Isolate the cleave from the parallel bolt so this test measures one danger zone.
   s.ctl.parallelThreats = false;
   s.ctl.forceNextPattern = 'cleave';

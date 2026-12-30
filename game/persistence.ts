@@ -14,6 +14,7 @@ import type { AbilityActionInput, DodgeRequest } from '../engine/sim/input.js';
 import {
   deserializeActor,
   deserializeWorld,
+  removeActor,
   serializeActor,
   serializeWorld,
   type SerializedActor,
@@ -39,7 +40,7 @@ import {
   type WorldSceneInstance,
   type WorldSession,
 } from './world.js';
-import { WORLD_SCENE_CATALOG } from './content/scenes.js';
+import { ELITE_SCENE_ID, MANUAL_SCENE_ID, WORLD_SCENE_CATALOG } from './content/scenes.js';
 import type { FieldSession } from './field.js';
 
 function cloneJson<T>(value: T): T {
@@ -359,6 +360,26 @@ export function serializeWorldSession(session: WorldSession): WorldSessionSnapsh
   };
 }
 
+function canUseFreshAdditiveScene(sceneId: string, snapshot: WorldSessionSnapshot): boolean {
+  // Version-1 saves predate the manual range and Q10 elite arena. Both are additive;
+  // a missing scene is safe only when the old save was not already playing in it.
+  return (sceneId === MANUAL_SCENE_ID || sceneId === ELITE_SCENE_ID)
+    && snapshot.currentSceneId !== sceneId;
+}
+
+/** Detach the fresh field's placeholder player when an old save gains an inactive arena. */
+function prepareFreshFieldScene(instance: WorldSceneInstance, player: Actor): void {
+  const field = instance.field;
+  if (!field) return;
+  const placeholder = field.world.actors.get(field.player.id);
+  if (placeholder && placeholder !== player) removeActor(field.world, placeholder.id);
+  field.player = player;
+  field.sim = createSimulation(field.world, field.pipe);
+  field.flags.playerDead = !player.alive;
+  field.flags.bossDead = !field.boss.alive;
+  field.flags.won = field.flags.bossDead && !field.flags.playerDead;
+}
+
 /**
  * Restore into a fresh session with the same catalog. The snapshot deliberately does
  * not contain definitions or functions, so it is safe to JSON.stringify/parse.
@@ -372,8 +393,10 @@ export function deserializeWorldSession(
   const player = deserializeActor(snapshot.player);
   const savedIds = new Set(Object.keys(snapshot.scenes));
   const catalogIds = new Set(catalog.scenes.map((scene) => scene.id));
-  for (const id of catalogIds) {
-    if (!savedIds.has(id)) throw new Error(`deserializeWorldSession: missing scene '${id}'`);
+  for (const def of catalog.scenes) {
+    if (!savedIds.has(def.id) && !canUseFreshAdditiveScene(def.id, snapshot)) {
+      throw new Error(`deserializeWorldSession: missing scene '${def.id}'`);
+    }
   }
   for (const id of savedIds) {
     if (!catalogIds.has(id)) throw new Error(`deserializeWorldSession: unknown scene '${id}'`);
@@ -382,8 +405,10 @@ export function deserializeWorldSession(
   for (const def of catalog.scenes) {
     const instance = session.scenes.get(def.id);
     const saved = snapshot.scenes[def.id];
-    if (!instance || !saved) throw new Error(`deserializeWorldSession: missing scene '${def.id}'`);
-    restoreSceneState(instance, saved);
+    if (!instance || (!saved && !canUseFreshAdditiveScene(def.id, snapshot))) {
+      throw new Error(`deserializeWorldSession: missing scene '${def.id}'`);
+    }
+    if (saved) restoreSceneState(instance, saved);
   }
 
   const active = session.scenes.get(snapshot.currentSceneId);
@@ -391,10 +416,17 @@ export function deserializeWorldSession(
   if (!active.world.actors.has(player.id)) active.world.actors.set(player.id, player);
 
   for (const instance of session.scenes.values()) {
-    if (instance.field) {
-      const saved = snapshot.scenes[instance.def.id].field;
-      if (!saved) throw new Error(`deserializeWorldSession: missing field state for '${instance.def.id}'`);
+    if (!instance.field) continue;
+    const savedScene = snapshot.scenes[instance.def.id];
+    const saved = savedScene?.field;
+    if (saved) {
       restoreFieldState(instance, saved, player);
+    } else if (!savedScene) {
+      // A fresh additive field scene has no snapshot to restore. Keep its new
+      // controller/actor state and remove only the inactive placeholder player.
+      prepareFreshFieldScene(instance, player);
+    } else {
+      throw new Error(`deserializeWorldSession: missing field state for '${instance.def.id}'`);
     }
   }
 

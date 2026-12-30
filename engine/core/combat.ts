@@ -143,7 +143,11 @@ function previewDamage(
   };
 }
 
-/** Validate an explicit boss-AoE execution context. PURE. */
+function isPhaseLessElite(source: Actor): boolean {
+  return source.kind === 'elite' && source.phase === undefined;
+}
+
+/** Validate an explicit boss/elite-AoE execution context. PURE. */
 function checkExecutionContext(
   world: World,
   e: ExecuteEvent,
@@ -154,16 +158,23 @@ function checkExecutionContext(
   const source = findActor(world, e.sourceId);
   if (!source) return { ok: false, reason: `no source '${e.sourceId}'` };
   if (!isAlive(source)) return { ok: false, reason: 'source is not alive' };
-  if (source.kind !== 'boss') return { ok: false, reason: 'execution source must be a boss (boss-AoE rule)' };
-  if (source.phase === undefined) return { ok: false, reason: 'boss has no explicit phase' };
-  if (source.phase !== e.phase) {
-    return { ok: false, reason: `wrong phase: event phase '${e.phase}' but boss is '${source.phase}'` };
+  if (source.kind !== 'boss' && source.kind !== 'elite') {
+    return { ok: false, reason: 'execution source must be a boss/elite (boss-AoE rule)' };
+  }
+  const phaseLessElite = isPhaseLessElite(source);
+  if (!phaseLessElite) {
+    if (source.phase === undefined) {
+      return { ok: false, reason: source.kind === 'boss' ? 'boss has no explicit phase' : 'elite has no explicit phase' };
+    }
+    if (source.phase !== e.phase) {
+      return { ok: false, reason: `wrong phase: event phase '${e.phase}' but boss is '${source.phase}'` };
+    }
   }
 
   const pattern = deps.definitions.bossPatterns.tryGet(e.patternId);
   if (!pattern) return { ok: false, reason: `unknown pattern '${e.patternId}'` };
   if (!pattern.execution) return { ok: false, reason: `pattern '${e.patternId}' is not an execution pattern` };
-  if (!pattern.phases.includes(e.phase)) {
+  if (!phaseLessElite && !pattern.phases.includes(e.phase)) {
     return { ok: false, reason: `pattern '${e.patternId}' is not available in phase '${e.phase}'` };
   }
   return { ok: true };
@@ -307,10 +318,25 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       if (!def) {
         return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `unknown status '${event.statusId}'`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
       }
+      // Faction-bound statuses are deliberately not zone/debug pseudo-source
+      // effects. A source must be an actor present in the world; summoned actors
+      // are actors too and therefore use the same explicit event path.
+      if (def.factionTarget) {
+        const source = findActor(world, event.sourceId);
+        if (!source) {
+          return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `status '${event.statusId}' requires an actor or summon source`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
+        }
+        const factionMatches = def.factionTarget === 'opposing'
+          ? target.team !== source.team
+          : target.team === source.team;
+        if (!factionMatches) {
+          return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `status '${event.statusId}' has an invalid faction target`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
+        }
+      }
       const existing = target.components.statuses?.find((s) => s.statusId === event.statusId);
       // Live status caps are UNDECIDED. Only an explicitly defined cap on the DEF is
       // honored here; no proposal value is applied as live balance.
-      if (def.maxStacks !== undefined && existing) {
+      if (def.maxStacks !== undefined && existing && def.stacking !== 'refresh') {
         const add = event.stacks ?? 1;
         if (existing.stacks + add > def.maxStacks) {
           return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'stack cap reached', sourceId: event.sourceId, abilityId: event.abilityId, attribution };
@@ -333,6 +359,7 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       }
       if (def.modifiers) res.modifiers = { ...def.modifiers };
       if (def.perStack) res.perStack = true;
+      if (def.stacking) res.stacking = def.stacking;
       if (def.stunAtStacks !== undefined) res.stunAtStacks = def.stunAtStacks;
       // Freeze-into-stun: this application would reach the threshold → consume later
       // in apply() and apply the freeze status through the same result path.
@@ -390,7 +417,7 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
         pos: { x: event.pos.x, y: event.pos.y },
         spawnIndex,
       };
-      if (def.kind === 'boss' && def.phase !== undefined) res.phase = def.phase;
+      if ((def.kind === 'boss' || def.kind === 'elite') && def.phase !== undefined) res.phase = def.phase;
       return res;
     }
 
@@ -406,10 +433,11 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       if (!source) return { ...base, accepted: false, reason: `no source '${event.sourceId}'` };
       if (!isAlive(source)) return { ...base, accepted: false, reason: 'source is not alive' };
       if (!pattern) return { ...base, accepted: false, reason: `unknown pattern '${event.patternId}'` };
-      if (source.phase !== event.phase) {
+      const phaseLessElite = isPhaseLessElite(source);
+      if (!phaseLessElite && source.phase !== event.phase) {
         return { ...base, accepted: false, reason: `phase mismatch: pattern phase '${event.phase}' but boss is '${source.phase ?? 'none'}'` };
       }
-      if (!pattern.phases.includes(event.phase)) {
+      if (!phaseLessElite && !pattern.phases.includes(event.phase)) {
         return { ...base, accepted: false, reason: `pattern '${event.patternId}' is not available in phase '${event.phase}'` };
       }
       return { ...base, accepted: true };
@@ -458,7 +486,7 @@ export function apply(result: CombatResult, world: World): void {
       const existing = target.components.statuses.find((s) => s.statusId === result.statusId);
       if (existing) {
         existing.remainingMs = Math.max(existing.remainingMs, result.durationMs ?? existing.remainingMs);
-        existing.stacks += 1;
+        if (result.stacking !== 'refresh') existing.stacks += 1;
         if (existing.remainingMs <= 0) existing.remainingMs = result.durationMs ?? existing.remainingMs;
         if (!existing.modifiers && result.modifiers) existing.modifiers = result.modifiers;
         if (result.perStack) existing.perStack = true;

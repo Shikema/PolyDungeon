@@ -76,7 +76,10 @@ test('Canvas2D: assembly parts use box, ellipse, and cone primitives', () => {
     assert.equal(calls.filter((call) => call.method === 'arc').length, 2);
     assert.ok(calls.some((call) => call.method === 'moveTo'));
     assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === 'DUMMY 1'));
-    assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#22c55e'));
+    assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === '40 / 60'));
+    assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === '80 / 80'));
+    // HP is textual; the old green/amber/red health-bar fills are gone.
+    assert.ok(!calls.some((call) => call.method === 'fillRect' && ['#22c55e', '#f59e0b'].includes(call.color ?? '')));
     // The legacy actor still uses fillRect rather than an assembly primitive.
     assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#ef4444'));
     renderer.dispose();
@@ -107,7 +110,7 @@ test('Canvas2D: status plates exclude dead actors, players, summons and missing 
       ],
     };
     renderer.render(statusView);
-    assert.deepEqual(calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]), ['LIVE']);
+    assert.deepEqual(calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]), ['LIVE', '30 / 60']);
     // Minions still keep the existing target-ring behavior, but not a status plate.
     assert.equal(calls.filter((call) => call.method === 'arc').length, 3);
     renderer.dispose();

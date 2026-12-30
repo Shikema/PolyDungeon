@@ -12,8 +12,11 @@ import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
 import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
-import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
+import { statusApplyEvent, statusRemoveEvent, damageEvent } from '../engine/core/events.js';
+import { sanitizeTimeScale, scaleElapsedTime } from './simulation-clock.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
+import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
+import { summonDebugActor } from './debug-content.js';
 
 const SAVE_KEY = 'polydungeon.session.v1';
 
@@ -140,9 +143,21 @@ function main(): void {
       const signature = view.hud.title + '|' + view.hud.lines.map((line) => line.join('=')).join('|');
       if (signature !== lastHud) {
         lastHud = signature;
-        hudRoot.innerHTML =
-          `<div style="font-weight:800;color:#fbbf24">${view.hud.title}</div>` +
-          view.hud.lines.map(([key, value]) => `<div>${key}: <b>${value}</b></div>`).join('');
+        const title = document.createElement('div');
+        title.className = 'hud-title';
+        title.textContent = view.hud.title;
+        const rows = view.hud.lines.map(([key, value]) => {
+          const row = document.createElement('div');
+          row.className = 'hud-line';
+          row.dataset.hudKey = key;
+          row.appendChild(document.createTextNode(`${key}: `));
+          const bold = document.createElement('b');
+          bold.textContent = value;
+          row.appendChild(bold);
+          return row;
+        });
+        // textContent keeps map/content labels inert while preserving the same HUD.
+        hudRoot.replaceChildren(title, ...rows);
       }
     }
     if (hudMsg) hudMsg.textContent = view.hud.msg;
@@ -169,6 +184,10 @@ function main(): void {
     return worldSessionView(session);
   }
 
+  function activeBossField() {
+    return session.scenes.get(session.currentSceneId)?.field;
+  }
+
   function stepOnce(cmd: InputCommand): void {
     if (paused || session.flags.playerDead || session.flags.won) return;
     stepWorldSession(session, [cmd]);
@@ -185,13 +204,23 @@ function main(): void {
     { label: 'Hub training portal', x: -10, y: 0, sceneId: 'hub' },
     { label: 'Hub trial portal', x: 10, y: 0, sceneId: 'hub' },
     { label: 'Hub boss portal', x: 0, y: 0, sceneId: 'hub' },
+    { label: 'Hub elite portal', x: 10, y: -8, sceneId: 'hub' },
+    { label: 'Hub manual portal', x: 0, y: -8, sceneId: 'hub' },
     { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
     { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
     { label: 'Dummy range', x: 0, y: 9, sceneId: 'training' },
+    { label: 'Manual test range', x: -20, y: 16, sceneId: 'manual' },
+    { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
+    { label: 'Manual chill', x: -12, y: 14, sceneId: 'manual' },
+    { label: 'Manual burn', x: 0, y: 14, sceneId: 'manual' },
+    { label: 'Manual frozen', x: 12, y: 14, sceneId: 'manual' },
+    { label: 'Manual damage/safe', x: 12, y: 2, sceneId: 'manual' },
     { label: 'Trial danger', x: 10, y: 0, sceneId: 'trial' },
     { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },
     { label: 'Boss arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'boss' },
     { label: 'Boss court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'boss' },
+    { label: 'Elite arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'elite' },
+    { label: 'Elite court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'elite' },
     { label: 'Far corner', x: 18, y: 12, sceneId: 'hub' },
   ];
 
@@ -206,7 +235,10 @@ function main(): void {
     },
     getSpeed: () => simSpeed,
     setSpeed: (speed) => {
-      simSpeed = speed;
+      simSpeed = sanitizeTimeScale(speed);
+      // Do not carry a partial accumulator from the old rate into the new one.
+      acc = 0;
+      last = performance.now();
     },
     teleportTo: (x, y, sceneId) => {
       if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
@@ -218,11 +250,106 @@ function main(): void {
       session.runtime.state.portalConsumed = false;
     },
     getTeleports: () => teleports,
-    applyTestStatus: (statusId) => {
-      session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId: 'debug', targetId: 'player', statusId }));
+    getAi: () => {
+      const field = activeBossField();
+      if (!field) return undefined;
+      return {
+        phase: field.ctl.phaseLess ? 'elite · no boss phases' : field.ctl.current,
+        forcedMain: field.ctl.forceNextPattern,
+        forcedBackground: field.ctl.forceNextParallelPattern,
+        patterns: field.defs.bossPatterns.all()
+          .filter((pattern) => field.ctl.phaseLess || pattern.phases.includes(field.ctl.current))
+          .map((pattern) => ({
+            id: pattern.id,
+            label: pattern.id,
+            parallel: pattern.parallel === true,
+          })),
+      };
     },
-    applyTestDamage: (amount) => {
-      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount }));
+    forcePattern: (patternId, slot) => {
+      const field = activeBossField();
+      const pattern = field?.defs.bossPatterns.tryGet(patternId);
+      if (!field || !pattern || (!field.ctl.phaseLess && !pattern.phases.includes(field.ctl.current))) {
+        showNotice(field?.ctl.phaseLess
+          ? 'Этот pattern недоступен в сцене elite.'
+          : 'Этот pattern недоступен в текущей фазе или сцене.', 'info');
+        return;
+      }
+      if (slot === 'background' && pattern.parallel !== true) {
+        showNotice('Для background слота нужен parallel pattern.', 'info');
+        return;
+      }
+      if (slot === 'main' && pattern.parallel === true) {
+        showNotice('Parallel pattern нельзя поставить в main слот.', 'info');
+        return;
+      }
+      if (slot === 'main') field.ctl.forceNextPattern = patternId;
+      else field.ctl.forceNextParallelPattern = patternId;
+      showNotice(`Следующий ${slot === 'main' ? 'main' : 'background'} pattern: ${patternId}.`, 'info');
+    },
+    clearForcedPatterns: () => {
+      const field = activeBossField();
+      if (!field) return;
+      field.ctl.forceNextPattern = null;
+      field.ctl.forceNextParallelPattern = null;
+      showNotice('Принудительные boss patterns очищены.', 'info');
+    },
+    getSummons: () => MANUAL_DEBUG_ACTOR_BUTTONS,
+    summon: (defId) => {
+      const result = summonDebugActor(session, defId);
+      if (!result.ok) showNotice(`Не удалось призвать: ${result.reason ?? 'unknown error'}`);
+      else showNotice(`Призван ${result.id}.`, 'info');
+    },
+    applyTestStatus: (statusId, source = 'debug') => {
+      let sourceId: string = source;
+      let targetId = 'player';
+      if (statusId === 'cursed' || statusId === 'blessed') {
+        if (source === 'player') {
+          sourceId = 'player';
+          targetId = statusId === 'blessed'
+            ? 'player'
+            : session.targets.find((target) => target.alive && session.world.actors.get(target.id) === target)?.id ?? '';
+        } else if (source === 'enemy') {
+          const enemy = session.targets.find((target) => target.alive && target.team === 'enemy' && session.world.actors.get(target.id) === target);
+          if (!enemy) {
+            showNotice('Нет живого врага для debug-источника.', 'info');
+            return;
+          }
+          sourceId = enemy.id;
+          targetId = 'player';
+        }
+      }
+      if (!sourceId || !targetId) {
+        showNotice('Нет живой цели для debug-статуса.', 'info');
+        return;
+      }
+      session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId, targetId, statusId }));
+    },
+    clearTestStatuses: () => {
+      const statuses = (session.player.components.statuses ?? []).filter((status) => status.remainingMs > 0);
+      for (const status of statuses) {
+        session.pipe.resolveEvent(session.world, statusRemoveEvent({
+          sourceId: 'debug',
+          targetId: 'player',
+          statusId: status.statusId,
+        }));
+      }
+    },
+    applyTestDamage: (amount, damageType = 'physical', target = 'player') => {
+      let targetId = 'player';
+      if (target === 'enemy') {
+        const enemy = session.targets.find((candidate) =>
+          candidate.alive
+          && candidate.team === 'enemy'
+          && session.world.actors.get(candidate.id) === candidate,
+        );
+        if (!enemy) {
+          showNotice('Нет живой цели для debug-урона.', 'info');
+          return;
+        }
+        targetId = enemy.id;
+      }
+      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId, damageType, amount }));
     },
     killPlayer: () => {
       session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount: 99999 }));
@@ -242,7 +369,7 @@ function main(): void {
   }
 
   function frame(now: number): void {
-    acc += Math.min(100, now - last) * simSpeed;
+    acc += scaleElapsedTime(now - last, simSpeed);
     last = now;
 
     let steps = 0;

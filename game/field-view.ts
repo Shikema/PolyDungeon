@@ -6,7 +6,7 @@
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
-import { actorStatusMetadata } from './actor-label.js';
+import { actorStatusMetadata, formatHp } from './actor-label.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -140,16 +140,17 @@ export function fieldView(s: FieldSession): ViewState {
   }
 
   const stage = bossStage(s.ctl);
-  let bossColor = 0xa855f7;
+  const elite = s.boss.kind === 'elite';
+  let bossColor = elite ? 0xf59e0b : 0xa855f7;
   const phaseShift = isPhaseTransition(s.ctl);
-  if (!s.fight.armed) bossColor = 0x6d5a8f; // dormant: dimmed purple
+  if (!s.fight.armed) bossColor = elite ? 0x8a6d3b : 0x6d5a8f; // dormant: dimmed
   else if (phaseShift) bossColor = 0x38bdf8; // cyan: phase shift
   else if (s.boss.invulnerable === true) bossColor = 0xfbbf24; // golden: casting, untouchable
   else if (stage === 'recovery') bossColor = 0x22c55e;
   else if (stage === 'active') bossColor = 0xef4444;
   actors.push({
-    id: 'boss',
-    kind: 'boss',
+    id: s.boss.id,
+    kind: elite ? 'elite' : 'boss',
     x: s.boss.pos.x,
     y: s.boss.pos.y,
     half: s.boss.radius,
@@ -204,12 +205,17 @@ export function fieldView(s: FieldSession): ViewState {
       // 'active'`) charge still and rotate LIVE through the active window.
       const elapsed = beatSpinElapsed(beat, a.stage, a.stageElapsedMs);
       // 1) Footprint: full-size outline + faint fill — visible from the first frame.
-      zones.push(toViewZone(beat.dangerArea, o, a.aimDeg, 1, 'danger', a.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+      // Composite beats draw every danger area; the simulation still hits only once.
+      for (const danger of beat.dangerAreas) {
+        zones.push(toViewZone(danger, o, a.aimDeg, 1, 'danger', a.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+      }
       // 2) Filling core: bright fill that GROWS with the cast (no extra outline).
       const fillGrowth = a.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
       const fillOpacity =
         a.stage === 'telegraph' ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(t / 90)) : 0.62;
-      zones.push(toViewZone(beat.dangerArea, o, a.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
+      for (const danger of beat.dangerAreas) {
+        zones.push(toViewZone(danger, o, a.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
+      }
       for (const safe of beat.safeSegments ?? []) {
         zones.push(toViewZone(safe, o, a.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(t / 140), true, elapsed));
       }
@@ -251,10 +257,11 @@ export function fieldView(s: FieldSession): ViewState {
   // Walls (static obstacles of the court).
   const walls: ViewWall[] = (s.world.obstacles ?? []).map((o) => ({ minX: o.minX, minY: o.minY, maxX: o.maxX, maxY: o.maxY }));
   // Shrunken phase-3 arena (Q5): fiery floor tint outside the safe rectangle.
-  if (s.ctl.current === 'phase_3' && s.fight.lavaLaid) {
+  // ViewZone.offset is the world-space center, not the rectangle's top-left corner.
+  if (s.boss.kind === 'boss' && s.ctl.current === 'phase_3' && s.fight.lavaLaid) {
     zones.push({
       shape: { shape: 'aabb', w: BOSS_COURT.w, h: BOSS_COURT.h },
-      offset: { x: BOSS_COURT.center.x - BOSS_COURT.w / 2, y: BOSS_COURT.center.y - BOSS_COURT.h / 2 },
+      offset: { ...BOSS_COURT.center },
       color: 'status-burn',
       radius: 0,
       opacity: 0.18,
@@ -300,15 +307,28 @@ export function fieldView(s: FieldSession): ViewState {
   }
 
   const summonCount = s.world.summons ? s.world.summons.byId.size : 0;
-  // AI readout: what the boss decided last (pattern), why (dominant intent) and
-  // whether it was a planned chain step.
+  // AI readout: prefer the live cast so the player can see what the boss is doing
+  // now, not only the last pattern it chose. The last decision supplies intent/chain
+  // context when it belongs to that same cast; forced debug casts simply have none.
   const dec = s.ctl.lastDecision ?? null;
-  const intentPart = dec && dec.intent && dec.intent !== dec.patternId ? ` · ${dec.intent}` : '';
-  const aiLine = dec ? `${dec.patternId}${intentPart}${dec.viaChain === true ? ' · chain' : ''}` : '—';
+  const liveAttack = atk ?? bgAtk;
+  const liveDecision = dec && liveAttack && dec.patternId === liveAttack.patternId ? dec : null;
+  const intentPart = liveDecision?.intent && liveDecision.intent !== liveDecision.patternId
+    ? ` · ${liveDecision.intent}`
+    : '';
+  const chainPart = liveDecision?.viaChain === true ? ' · chain' : '';
+  const slotPart = liveAttack === bgAtk && liveAttack !== null ? ' · background' : '';
+  const aiLine = liveAttack
+    ? `${liveAttack.patternId} · ${liveAttack.stage}${slotPart}${intentPart}${chainPart}`
+    : phaseShift
+      ? `phase shift → ${s.ctl.transition?.to ?? '…'}`
+      : s.fight.armed
+        ? 'idle · choosing'
+        : '—';
   const fightLine = !s.boss.alive
     ? 'defeated'
     : s.fight.armed
-      ? `engaged (${s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
+      ? `engaged (${elite ? 'elite · no boss phases' : s.ctl.current})${phaseShift ? ' · phase shift' : s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}${bgAtk ? ` · bg ${bgAtk.patternId}` : ''}${s.fight.modifierLabel ? ` · ${s.fight.modifierLabel}` : ''}`
       : 'dormant';
   // While the fight is armed, request the whole court (with a small margin) on wide
   // screens: the safe circle of the enrage can be far from the player. The 3D portrait
@@ -329,8 +349,8 @@ export function fieldView(s: FieldSession): ViewState {
       title: 'TEST FIELD',
       lines: [
         ['Dummies alive', `${dummyAlive} / ${dummies.length}`],
-        ['Boss', `${fightLine} · ${Math.max(0, Math.round(s.boss.hp))} / ${s.boss.maxHp}`],
-        ['Player HP', `${Math.max(0, Math.round(s.player.hp))}`],
+        [elite ? 'Elite' : 'Boss', `${fightLine} · ${formatHp(s.boss.hp, s.boss.maxHp)}`],
+        ['Player HP', formatHp(s.player.hp, s.player.maxHp)],
         ['Statuses', statusNames.length ? statusNames.join(' ') : '—'],
         ['AI', s.fight.armed ? aiLine : '—'],
         ['Zone', zoneNote || '—'],
