@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createDefinitionSet, validateBossPatternDef, type DefinitionSet } from '../../engine/core/definitions.js';
+import { createDefinitionSet, validateBossPatternDef, type AiFollowUp, type BossPatternDef, type DefinitionSet } from '../../engine/core/definitions.js';
 import { createCombatPipeline } from '../../engine/core/combat.js';
 import type { CombatPipeline } from '../../engine/core/combat-contracts.js';
 import { damageEvent, statusApplyEvent } from '../../engine/core/events.js';
@@ -63,6 +63,7 @@ function makeSetup(
     phaseTransitionMs?: number;
     parallelThreats?: boolean;
     withHook?: boolean;
+    withChain?: boolean;
   } = {},
 ): Setup {
   const defs = createDefinitionSet();
@@ -117,6 +118,24 @@ function makeSetup(
     dangerArea: { shape: 'aabb', w: 120, h: 120 },
     abilityId: 'slam_hit',
   });
+  if (opts.withChain) {
+    const chainPattern = (id: string, followUp?: AiFollowUp): BossPatternDef => ({
+      id,
+      phases: ['phase_2'],
+      telegraphMs: 100,
+      activeMs: 50,
+      recoveryMs: 100,
+      dangerArea: { shape: 'circle', radius: 10 },
+      abilityId: 'slam_hit',
+      ...(followUp !== undefined ? { ai: { followUp } } : {}),
+    });
+    defs.bossPatterns.register(chainPattern('chain_start', {
+      patternId: 'chain_middle',
+      next: { patternId: 'chain_end' },
+    }));
+    defs.bossPatterns.register(chainPattern('chain_middle'));
+    defs.bossPatterns.register(chainPattern('chain_end'));
+  }
 
   const world = createWorld({ seed: 1, bounds: { minX: -800, minY: -800, maxX: 800, maxY: 800 } });
   const boss = createActor({
@@ -612,4 +631,26 @@ test('§6.8c aimTrackLockMs validation: negative and >= telegraphMs are rejected
     stages: [{ telegraphMs: 800, activeMs: 100, dangerArea: { shape: 'circle', radius: 2 } as const, aimTrackLockMs: 800 }],
   };
   assert.ok(validateBossPatternDef(staged).some((e) => e.includes('aimTrackLockMs')), 'stage-level lock is validated too');
+});
+
+// ---------------------------------------------------------------------------
+// §6.9 — explicit multi-step tactical chains
+// ---------------------------------------------------------------------------
+
+test('§6.9 followUp.next advances A → B → C through the boss controller', () => {
+  const s = makeSetup({ withChain: true });
+  s.ctl.forceNextPattern = 'chain_start';
+  const started: string[] = [];
+  let previousCursor = s.ctl.patternCursor;
+  for (let i = 0; i < 200 && started.length < 3; i += 1) {
+    tickBoss(s.world, s.ctl, 50, s.pipe);
+    if (s.ctl.patternCursor !== previousCursor) {
+      previousCursor = s.ctl.patternCursor;
+      started.push(s.ctl.attack?.patternId ?? s.ctl.lastPatternId ?? 'missing');
+    }
+  }
+  assert.deepEqual(started, ['chain_start', 'chain_middle', 'chain_end']);
+  assert.equal(s.ctl.lastDecision?.patternId, 'chain_end');
+  assert.equal(s.ctl.lastDecision?.viaChain, true);
+  assert.equal(s.ctl.aiMemory.pendingFollowUp, null);
 });

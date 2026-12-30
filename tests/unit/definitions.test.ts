@@ -13,6 +13,7 @@ import {
   validateBossPatternDef,
   type ActorDef,
   type AbilityDef,
+  type AiFollowUp,
   type BossPatternDef,
   type StatusDef,
 } from '../../engine/core/definitions.js';
@@ -182,6 +183,41 @@ test('definition set: cross-references resolve; missing refs are reported', () =
   assert.equal(errs.length, 1);
   assert.ok(errs[0].includes('bad_ability'));
   assert.ok(errs[0].includes('no_such_status'));
+});
+
+test('definition set: nested follow-up chains validate shapes and resolve every reference', () => {
+  const pattern = (id: string, followUp?: AiFollowUp): BossPatternDef => ({
+    id,
+    phases: ['phase_1'],
+    telegraphMs: 100,
+    activeMs: 50,
+    recoveryMs: 100,
+    dangerArea: { shape: 'circle', radius: 10 },
+    ...(followUp !== undefined ? { ai: { followUp } } : {}),
+  });
+  const defs = createDefinitionSet();
+  defs.bossPatterns.register(pattern('first', {
+    patternId: 'second',
+    next: { patternId: 'third', onlyIfFrozen: true, ttlMs: 100 },
+  }));
+  defs.bossPatterns.register(pattern('second'));
+  defs.bossPatterns.register(pattern('third'));
+  assert.deepEqual(defs.validateReferences(), []);
+
+  const invalid = validateBossPatternDef(pattern('invalid', {
+    patternId: 'second',
+    next: { patternId: 'third', ttlMs: 0 },
+  }));
+  assert.ok(invalid.some((error) => error.includes('next.ttlMs')));
+
+  defs.bossPatterns.register(pattern('dangling', {
+    patternId: 'second',
+    next: { patternId: 'missing' },
+  }));
+  const errors = defs.validateReferences();
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0].includes('dangling'));
+  assert.ok(errors[0].includes('missing'));
 });
 
 // ---------------------------------------------------------------------------

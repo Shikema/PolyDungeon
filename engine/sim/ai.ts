@@ -49,6 +49,8 @@ export interface PendingFollowUp {
   armedAtCast: number;
   /** Set when the player was disabled at ANY moment while this plan was armed. */
   sawFrozen: boolean;
+  /** Explicit continuation, armed only after this step is consumed. */
+  next?: AiFollowUp;
 }
 
 /** Owner-side memory of the decision engine (mutated by rememberCast only). */
@@ -93,19 +95,51 @@ export const AI_NOVELTY_CAP = 6;
 export const AI_HOOK_MIN_DIST = 4;
 export const AI_HOOK_MAX_DIST = 16;
 
+/** Copy a follow-up definition, including its optional continuation, for memory ownership. */
+function cloneFollowUp(followUp: AiFollowUp): AiFollowUp {
+  const copy: AiFollowUp = { patternId: followUp.patternId };
+  if (followUp.onlyIfPulled !== undefined) copy.onlyIfPulled = followUp.onlyIfPulled;
+  if (followUp.onlyIfFrozen !== undefined) copy.onlyIfFrozen = followUp.onlyIfFrozen;
+  if (followUp.ttlMs !== undefined) copy.ttlMs = followUp.ttlMs;
+  if (followUp.next !== undefined) copy.next = cloneFollowUp(followUp.next);
+  return copy;
+}
+
+function clonePendingFollowUp(pending: PendingFollowUp): PendingFollowUp {
+  return {
+    ...pending,
+    ...(pending.next !== undefined ? { next: cloneFollowUp(pending.next) } : {}),
+  };
+}
+
+function armFollowUp(mem: AiMemory, patternId: string, timeMs: number, followUp: AiFollowUp): void {
+  mem.pendingFollowUp = {
+    patternId: followUp.patternId,
+    fromPatternId: patternId,
+    onlyIfPulled: followUp.onlyIfPulled === true,
+    onlyIfFrozen: followUp.onlyIfFrozen === true,
+    expiresAtMs: followUp.ttlMs !== undefined ? timeMs + followUp.ttlMs : null,
+    armedAtCast: mem.castsTotal,
+    sawFrozen: false,
+    ...(followUp.next !== undefined ? { next: cloneFollowUp(followUp.next) } : {}),
+  };
+}
+
 /**
  * Update the memory after `patternId` was picked (mutates `mem`).
  * `followUp` (the chosen pattern's chain plan) ARMS a plan with the given TTL; a plan
  * that is TTL-less is decision-scoped (valid only for the immediately next decision).
  * A plan whose TTL has not expired survives unrelated casts — that is what lets a
  * slow condition (a totem stacking a freeze) ripen into its planned answer.
+ * `opts.chain` is the explicit `next` continuation after a viaChain step was consumed;
+ * it takes precedence over the cast pattern's own follow-up for this arming operation.
  */
 export function rememberCast(
   mem: AiMemory,
   patternId: string,
   timeMs: number,
   followUp?: AiFollowUp,
-  opts?: { background?: boolean },
+  opts?: { background?: boolean; chain?: AiFollowUp },
 ): void {
   // Background casts (parallel threats) share cooldowns/recency with the main
   // rotation, but must not disturb the MAIN chain bookkeeping: lastPatternId,
@@ -124,17 +158,8 @@ export function rememberCast(
     mem.frozenSinceLastCast = false;
     mem.castsTotal += 1;
   }
-  if (followUp) {
-    mem.pendingFollowUp = {
-      patternId: followUp.patternId,
-      fromPatternId: patternId,
-      onlyIfPulled: followUp.onlyIfPulled === true,
-      onlyIfFrozen: followUp.onlyIfFrozen === true,
-      expiresAtMs: followUp.ttlMs !== undefined ? timeMs + followUp.ttlMs : null,
-      armedAtCast: mem.castsTotal,
-      sawFrozen: false,
-    };
-  }
+  const armedFollowUp = opts?.chain ?? followUp;
+  if (armedFollowUp) armFollowUp(mem, patternId, timeMs, armedFollowUp);
 }
 
 /**
@@ -224,7 +249,7 @@ export function buildAiSituation(
     castsSince: { ...mem.castsSince },
     pulledLastCast: mem.pulledLastCast,
     frozenSinceLastCast: mem.frozenSinceLastCast,
-    pendingFollowUp: mem.pendingFollowUp ? { ...mem.pendingFollowUp } : null,
+    pendingFollowUp: mem.pendingFollowUp ? clonePendingFollowUp(mem.pendingFollowUp) : null,
     castsTotal: mem.castsTotal,
     jitter,
   };

@@ -3,12 +3,11 @@
 // runtime are DOM-free; this module only wires input, rendering, HUD and debug tools.
 
 import { KeyboardInputAdapter } from '../engine/adapters/input-keyboard.js';
-import { createTouchControls, isTouchDevice } from '../engine/adapters/input-touch.js';
+import { createTouchControls } from '../engine/adapters/input-touch.js';
 import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks, type WorldSession } from './world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from './persistence.js';
 import { worldSessionView } from './world-view.js';
 import { createRenderer3D } from './render/renderer3d.js';
-import { createRenderer2D } from './render/renderer2d.js';
 import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
 import type { ViewState } from './view-state.js';
@@ -62,18 +61,10 @@ function main(): void {
     resize(): void;
     render(v: ViewState): void;
   }
-  let renderer: RendererLike;
-  // Touch screens get the top-down adapter: wide playground scenes stay readable
-  // in portrait instead of shrinking a 3D overview to fit the narrow viewport.
-  const prefer2D = isTouchDevice();
-  try {
-    renderer = prefer2D ? createRenderer2D(canvas) : createRenderer3D(canvas);
-  } catch (err) {
-    if (prefer2D) throw err;
-    renderer = createRenderer2D(canvas);
-    showNotice('WebGL недоступен — работает 2D-режим (Canvas2D).', 'info');
-    console.warn('WebGL renderer failed, using Canvas2D:', err);
-  }
+  // Always use the Three.js renderer, including on touch devices. Touch controls
+  // are independent of the renderer. If WebGL initialization fails, the outer
+  // startup handler reports the error instead of silently switching to Canvas2D.
+  const renderer: RendererLike = createRenderer3D(canvas);
 
   const kb = new KeyboardInputAdapter({ actorId: 'player', dodgeKey: ' ' });
   const touch = createTouchControls({ actorId: 'player' });

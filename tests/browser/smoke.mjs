@@ -211,12 +211,12 @@ try {
     const canvas = document.getElementById('game');
     if (!canvas) return false;
     try {
-      return !!(canvas.getContext('webgl2') || canvas.getContext('2d'));
+      return !!canvas.getContext('webgl2');
     } catch {
       return false;
     }
   });
-  ok(painted, 'canvas context exists');
+  ok(painted, 'canvas uses WebGL2 (the 3D renderer), including on touch devices');
 
   // The old boss court is a separate, fully simulated portal scene with map labels.
   // Use the real hub portal so this also covers the visible central portal layout.

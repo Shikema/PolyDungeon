@@ -162,18 +162,33 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
   Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **277/277 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
-  (754 730 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
+  **280/280 unit tests**, **27/27 browser smoke**, сборка — один самодостаточный HTML
+  (747 779 байта). **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
   описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
   `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
   boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
   Числа в старых записях шагов ниже — исторические замеры на момент тех шагов; актуальная
   проверка относится к этому increment.
+- [x] **Bounded AI v2 increment — explicit multi-step chains (2026-12-30):** `AiFollowUp` теперь
+  поддерживает optional recursive `next`. `PendingFollowUp.next` хранит continuation, но не
+  активирует его заранее: после consumption текущего `viaChain`-шага контроллер передаёт его
+  в `rememberCast` как `opts.chain`, и только тогда следующий шаг получает fresh
+  `armedAtCast`/TTL. Старый одиночный `followUp` формат и поведение сохранены; explicit `next`
+  имеет приоритет над собственным `followUp` паттерна для этого шага. Валидация проверяет все
+  уровни `next` и их cross-references. Это bounded tactical-chain upgrade, а не group
+  coordination, adaptive behavior или завершённый Deep AI core.
+- [x] **Always 3D runtime (2026-12-30):** `game/main.ts` всегда создаёт
+  `createRenderer3D(canvas)`, включая телефоны и touch-устройства. Touch-стик и DODGE
+  остаются независимыми от рендера. Автоматический выбор Canvas2D по touch и fallback
+  при ошибке WebGL отключены: ошибка инициализации показывается через startup banner.
+  `renderer2d.ts` сохранён как отдельный unit-tested адаптер, но не используется runtime;
+  browser smoke проверяет WebGL2 в touch-сценарии.
 - [x] **Playground readability pass (2026-12-30):** scene view now supplies explicit camera
   framing for hub/training/trial and frames the dormant boss court together with its entrance.
   Retained suspended actors are visible in the view without becoming simulation-active;
-  portal/info labels are decluttered, and touch devices use the readable top-down Canvas2D
-  adapter while desktop retains Three.js. No future game scene or combat rules were added.
+  portal/info labels are decluttered. The original readability pass used the readable top-down
+  Canvas2D adapter on touch devices; the current runtime always uses Three.js (see the always-3D
+  increment above). No future game scene or combat rules were added.
 - [x] **Playground accents (2026-12-30):** both renderers now have a subtle 4-unit floor grid
   and restrained neutral target rings for live targets. Player, hazards and deployables are excluded;
   the accents are presentation-only and do not change combat or scene rules.
@@ -238,7 +253,8 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
     интерпретировал `$&`/`$'` в минифицированном three.js и вставлял HTML внутрь скрипта;
     исправлено на функцию-замену; сборка → `release/polydungeon.html`, копия `polydungeon_slice.html`.
   - добавлена видимая диагностика ошибок (баннер #err + перехват error/unhandledrejection);
-  - Canvas2D-фолбэк рендера (плоские квадраты/зоны) при недоступном WebGL2 — `game/render/renderer2d.ts`;
+  - в исходном fix был добавлен Canvas2D-фолбэк (`game/render/renderer2d.ts`); текущий runtime
+    всегда использует 3D, поэтому этот адаптер больше не вызывается автоматически;
   - тач-управление: виртуальный стик (левая часть экрана) + кнопка ⚔ — `engine/adapters/input-touch.ts`;
   - §8-требование «browser smoke tests»: `tests/browser/smoke.mjs` (`npm run test:browser`,
     headless Chromium через playwright: ошибки/канвас/HUD/тач-кнопка). Всё зелёное.
@@ -629,7 +645,18 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
      Q11. **Rogue-награда после боя — не реализовано:** выбор из 3 реликвий-модификаторов
          (статы/паттерн); экономику/XP по брифу не трогаем — только крючок «реликвия = модификатор».
 
-     Актуальная очередь: Q3, Q4, Q10, Q11; stagger по Q8 остаётся отдельной отложенной задачей.
+     **Deep AI core — отдельный будущий milestone:** открытое многократное тактическое
+         планирование, групповая координация и адаптивное поведение ещё НЕ реализованы.
+         **Bounded AI v2 increment уже реализован:** явные многошаговые цепочки через optional
+         `followUp.next`; следующий шаг армируется только после consumption текущего `viaChain`-шага.
+         Это не group coordination/adaptive behavior и не big-bang Deep AI core. Текущий AI v2
+         (`AiSituation`/`AiMemory`, профили `basic`/`full`, скоринг и `followUp`) остаётся фундаментом
+         для последовательных апгрейдов; Q3/Q4 и последующий Q10 могут служить интеграционными
+         проверками этих апгрейдов.
+
+     Актуальная очередь: Q3, Q4, Q10, Q11; отдельный milestone — Deep AI core;
+     bounded multi-step `followUp.next` increment реализован;
+     stagger по Q8 остаётся отдельной отложенной задачей.
 
 ## Визуал (2026-12-30)
 
