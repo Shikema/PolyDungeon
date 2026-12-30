@@ -16,7 +16,9 @@ export interface RNG {
 }
 
 export function createRNG(seed: number): RNG {
-  let s = seed >>> 0;
+  // Keep the signed 32-bit representation stable across getState/setState
+  // round-trips; bitwise PRNG steps already use this representation.
+  let s = seed | 0;
 
   const next = (): number => {
     s = (s + 0x6d2b79f5) | 0;
@@ -31,7 +33,7 @@ export function createRNG(seed: number): RNG {
     range: (min: number, max: number) => min + next() * (max - min),
     getState: () => s,
     setState: (state: number) => {
-      s = state >>> 0;
+      s = state | 0;
     },
   };
 }

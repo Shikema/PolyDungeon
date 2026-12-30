@@ -31,6 +31,10 @@ export interface DebugMenuOptions {
   killTargets: () => void;
   /** Current view (for live coordinates in the menu). */
   getView: () => ViewState;
+  /** Optional persistence actions supplied by the browser entry point. */
+  save?: () => void;
+  load?: () => void;
+  getSaveStatus?: () => string;
 }
 
 export interface DebugMenu {
@@ -102,6 +106,13 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   const mapSec = section('Map');
   btn(mapSec, 'Restart field', () => opts.restart());
 
+  // ---- Persistence ----
+  if (opts.save || opts.load) {
+    const saveSec = section('Save / load');
+    if (opts.save) btn(saveSec, 'Save session', () => opts.save!());
+    if (opts.load) btn(saveSec, 'Load session', () => opts.load!());
+  }
+
   // ---- Simulation ----
   const simSec = section('Simulation');
   btn(simSec, 'Pause / resume', () => opts.setPaused(!opts.isPaused()), () => opts.isPaused());
@@ -131,7 +142,8 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
     const pos = player ? `${player.x.toFixed(1)}, ${player.y.toFixed(1)}` : '—';
     live.textContent =
       `paused: ${opts.isPaused() ? 'yes' : 'no'}   speed: ${opts.getSpeed()}×\n` +
-      `player: ${pos}   t: ${(v.timeMs / 1000).toFixed(1)}s`;
+      `player: ${pos}   t: ${(v.timeMs / 1000).toFixed(1)}s` +
+      (opts.getSaveStatus ? `\nsave: ${opts.getSaveStatus()}` : '');
     // repaint active states
     root.querySelectorAll('button').forEach((b) => {
       (b as HTMLButtonElement & { __paint?: () => void }).__paint?.();

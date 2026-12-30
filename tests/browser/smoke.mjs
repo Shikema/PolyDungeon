@@ -71,6 +71,7 @@ try {
   }));
   ok(errors.length === 0, `no page/console errors${errors.length ? ` (${errors.join(' | ')})` : ''}`);
   ok(boot.hud.includes('POLYDUNGEON') && boot.hud.includes('Hub'), 'HUD shows the new hub map');
+  ok(boot.hud.includes('Chunks:'), 'HUD exposes loaded chunk state');
   ok(boot.canvasW > 0 && boot.canvasH > 0, 'canvas has non-zero size');
   ok(!boot.errBanner.includes('Ошибка запуска'), 'no startup error banner');
 
@@ -196,6 +197,27 @@ try {
   await closeDebug(page);
   await page.waitForTimeout(400);
   ok((await currentScene(page)) === 'hub', 'boss return portal brings the player back to the hub');
+
+  // Browser persistence uses the same JSON snapshot as the unit tests, including
+  // actors that are currently suspended in an unloaded chunk.
+  const saveLoad = await page.evaluate(() => {
+    const pd = window.__pd;
+    pd.goToScene('training');
+    const dummy = pd.session.targets.find((target) => target.id === 'training_dummy_0');
+    if (dummy) dummy.hp = 17;
+    pd.save();
+    pd.restart();
+    const restartedScene = pd.session.currentSceneId;
+    pd.load();
+    const restored = pd.session;
+    return {
+      restartedScene,
+      scene: restored.currentSceneId,
+      hp: restored.scenes.get('training')?.targets.find((target) => target.id === 'training_dummy_0')?.hp,
+    };
+  });
+  ok(saveLoad.restartedScene === 'hub' && saveLoad.scene === 'training' && saveLoad.hp === 17,
+    'localStorage save → restart → load restores scene and suspended actor state');
 
   await browser.close();
 } finally {
