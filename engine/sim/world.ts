@@ -1,0 +1,153 @@
+// engine/sim/world.ts
+// World: the container for live gameplay state. Serializable (for replay/tests) and
+// DOM-free. Definitions are NOT stored here — only state that changes during play.
+
+import type { Actor } from './actor.js';
+import type { RNG } from '../core/rng.js';
+import { createRNG } from '../core/rng.js';
+
+/** Rectangular arena bounds (world-space, Y grows downward like screen space). */
+export interface Bounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/** Default arena extent — a world-construction config, NOT balance. */
+export const DEFAULT_WORLD_BOUNDS: Bounds = { minX: -1000, minY: -1000, maxX: 1000, maxY: 1000 };
+
+/** A blocking axis-aligned rectangle (walls, pillars). Blocks movement only. */
+export interface Obstacle {
+  id: string;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface World {
+  tick: number;
+  /** Elapsed simulation time in ms (fixed-step accumulated). */
+  timeMs: number;
+  actors: Map<string, Actor>;
+  rng: RNG;
+  seed: number;
+  /** Monotonic id source for spawned actors (deterministic). */
+  nextSpawnIndex: number;
+  /** Arena bounds; actors are clamped inside (minus their radius). */
+  bounds: Bounds;
+  /** Static blocking rectangles (walls). Optional: absent = open floor. */
+  obstacles?: Obstacle[];
+}
+
+export interface CreateWorldOptions {
+  seed: number;
+  bounds?: Bounds;
+  obstacles?: Obstacle[];
+}
+
+export function createWorld(opts: CreateWorldOptions): World {
+  return {
+    tick: 0,
+    timeMs: 0,
+    actors: new Map(),
+    rng: createRNG(opts.seed),
+    seed: opts.seed,
+    nextSpawnIndex: 0,
+    bounds: opts.bounds ? { ...opts.bounds } : { ...DEFAULT_WORLD_BOUNDS },
+    obstacles: opts.obstacles ? opts.obstacles.map((o) => ({ ...o })) : [],
+  };
+}
+
+export function addActor(world: World, actor: Actor): void {
+  if (world.actors.has(actor.id)) {
+    throw new Error(`addActor: duplicate actor id '${actor.id}'`);
+  }
+  world.actors.set(actor.id, actor);
+}
+
+export function getActor(world: World, id: string): Actor {
+  const a = world.actors.get(id);
+  if (!a) throw new Error(`getActor: missing '${id}'`);
+  return a;
+}
+
+export function removeActor(world: World, id: string): void {
+  world.actors.delete(id);
+}
+
+export function actorCount(world: World): number {
+  return world.actors.size;
+}
+
+/** Allocate a deterministic id for a spawned actor (minions/deployables/hazards). */
+export function allocateSpawnId(world: World, prefix: string): string {
+  const n = world.nextSpawnIndex++;
+  return `${prefix}_${n}`;
+}
+
+// ---------------------------------------------------------------------------
+// Serialization (for deterministic replay and snapshot tests).
+// RNG state is captured explicitly so restore is exact.
+// ---------------------------------------------------------------------------
+
+export interface SerializedActor extends Omit<Actor, 'components'> {
+  components: Record<string, unknown>;
+}
+
+export interface SerializedWorld {
+  tick: number;
+  timeMs: number;
+  seed: number;
+  rngState: number;
+  nextSpawnIndex: number;
+  bounds: Bounds;
+  obstacles?: Obstacle[];
+  actors: SerializedActor[];
+}
+
+export function serializeWorld(world: World): SerializedWorld {
+  const actors: SerializedActor[] = [];
+  for (const a of world.actors.values()) {
+    actors.push({ ...a, components: { ...a.components } });
+  }
+  return {
+    tick: world.tick,
+    timeMs: world.timeMs,
+    seed: world.seed,
+    rngState: world.rng.getState(),
+    nextSpawnIndex: world.nextSpawnIndex,
+    bounds: { ...world.bounds },
+    obstacles: world.obstacles ? world.obstacles.map((o) => ({ ...o })) : [],
+    actors,
+  };
+}
+
+export function deserializeWorld(sw: SerializedWorld): World {
+  const world: World = {
+    tick: sw.tick,
+    timeMs: sw.timeMs,
+    seed: sw.seed,
+    actors: new Map(),
+    rng: createRNG(sw.seed),
+    nextSpawnIndex: sw.nextSpawnIndex,
+    bounds: sw.bounds ? { ...sw.bounds } : { ...DEFAULT_WORLD_BOUNDS },
+    obstacles: sw.obstacles ? sw.obstacles.map((o) => ({ ...o })) : [],
+  };
+  world.rng.setState(sw.rngState);
+  for (const a of sw.actors) {
+    // Deep-ish copy of positional/vector fields to avoid aliasing the serialized data.
+    const actor: Actor = {
+      ...a,
+      pos: { ...a.pos },
+      vel: { ...a.vel },
+      facing: { ...a.facing },
+      stats: { ...a.stats },
+      immuneTo: [...a.immuneTo],
+      components: { ...a.components },
+    };
+    world.actors.set(actor.id, actor);
+  }
+  return world;
+}

@@ -1,0 +1,141 @@
+// engine/sim/simulation.ts
+// Deterministic fixed-step simulation loop. Same (world, dt, inputs) ⇒ same result.
+// Pause/resume, fixed-timestep accumulator, input queue, movement intents, status
+// timers + DoT ticks resolved through the SAME combat-event pipeline.
+
+import type { World } from './world.js';
+import type { Actor } from './actor.js';
+import type { CombatPipeline } from '../core/combat-contracts.js';
+import type { InputCommand } from './input.js';
+import { normalizeCommand } from './input.js';
+import { collectDotTicks, commitStatusTimers } from '../core/combat.js';
+import { resolveMove } from './collision.js';
+import { speedMultiplier } from '../core/status.js';
+import { clamp } from '../core/math.js';
+
+/** Base fixed timestep: 60 Hz simulation (rendering is decoupled and may run faster). */
+export const FIXED_STEP_MS = 1000 / 60;
+
+export interface Simulation {
+  readonly world: World;
+  readonly pipeline: CombatPipeline;
+  paused: boolean;
+  /** Wall-time accumulator for variable-rate callers (e.g. requestAnimationFrame). */
+  accumulatorMs: number;
+  /** Pending per-actor movement intents for the next fixed step. */
+  pendingMoves: Map<string, { moveX: number; moveY: number }>;
+  /** Pending discrete actions queued via enqueueCommand. */
+  pendingActions: Array<{ actorId: string; action: string }>;
+}
+
+export function createSimulation(world: World, pipeline: CombatPipeline): Simulation {
+  return {
+    world,
+    pipeline,
+    paused: false,
+    accumulatorMs: 0,
+    pendingMoves: new Map(),
+    pendingActions: [],
+  };
+}
+
+export function pause(sim: Simulation): void {
+  sim.paused = true;
+}
+
+export function resume(sim: Simulation): void {
+  sim.paused = false;
+}
+
+/**
+ * Queue commands for the next step(s). Movement is a persistent intent (last command
+ * wins); actions are discrete and consumed on the next step. Using the queue for
+ * movement makes frame-rate variance irrelevant: the same commands at any wall-clock
+ * cadence produce the same fixed-step sequence.
+ */
+export function enqueueCommands(sim: Simulation, commands: readonly InputCommand[]): void {
+  for (const c of commands) {
+    const n = normalizeCommand(c);
+    sim.pendingMoves.set(c.actorId, { moveX: n.moveX, moveY: n.moveY });
+    if (c.actions && c.actions.length) {
+      for (const a of c.actions) sim.pendingActions.push({ actorId: c.actorId, action: a });
+    }
+  }
+}
+
+/**
+ * Advance the simulation by exactly one fixed step.
+ * Order (deterministic): time → movement intents → movement → status timers/DoT →
+ * queued actions → tick counter.
+ */
+export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
+  if (sim.paused) return;
+  if (!(dtMs > 0)) throw new Error(`stepFixed: dtMs must be > 0, got ${dtMs}`);
+
+  const world = sim.world;
+
+  // 1. Clock
+  world.timeMs += dtMs;
+
+  // 2. Movement intents (nothing queued = no movement this step)
+  for (const [actorId, mv] of sim.pendingMoves) {
+    const actor = world.actors.get(actorId);
+    if (!actor || !actor.alive) continue;
+    if (mv.moveX === 0 && mv.moveY === 0) continue;
+    const dtSec = dtMs / 1000;
+    const effSpeed = actor.speed * speedMultiplier(actor); // statuses: slow / stun (0)
+    actor.vel.x = mv.moveX * effSpeed;
+    actor.vel.y = mv.moveY * effSpeed;
+    if (mv.moveX !== 0 || mv.moveY !== 0) {
+      const len = Math.hypot(mv.moveX, mv.moveY);
+      actor.facing = { x: mv.moveX / len, y: mv.moveY / len };
+    }
+    const target = { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec };
+    actor.pos = resolveMove(world, actor, target);
+  }
+  // Clear velocities for actors with no intent (they stop when the key is released)
+  for (const actor of world.actors.values()) {
+    if (!sim.pendingMoves.has(actor.id)) {
+      actor.vel.x = 0;
+      actor.vel.y = 0;
+    }
+  }
+
+  // 3. Status timers + DoT ticks through the SAME combat-event pipeline
+  for (const actor of world.actors.values()) {
+    if (!actor.alive) continue;
+    const ticks = collectDotTicks(actor, dtMs);
+    for (const t of ticks) sim.pipeline.resolveEvent(world, t);
+    commitStatusTimers(actor, dtMs);
+  }
+
+  // 4. Discrete actions (resolution hooks are content-level; the queue is engine-level)
+  sim.pendingActions.length = 0;
+
+  // 5. Tick counter
+  world.tick += 1;
+}
+
+/**
+ * Variable-rate entry point (render loop calls this): feeds `dtMs` of wall time into
+ * the fixed-step accumulator and executes however many whole steps are due. Returns
+ * the number of steps executed. Never executes partial steps — determinism first.
+ */
+export function advance(sim: Simulation, dtMs: number): number {
+  if (sim.paused) return 0;
+  if (!(dtMs > 0)) return 0;
+  sim.accumulatorMs = clamp(sim.accumulatorMs + dtMs, 0, FIXED_STEP_MS * 10); // cap catch-up
+  let steps = 0;
+  while (sim.accumulatorMs >= FIXED_STEP_MS) {
+    sim.accumulatorMs -= FIXED_STEP_MS;
+    stepFixed(sim, FIXED_STEP_MS);
+    steps += 1;
+  }
+  return steps;
+}
+
+/** Back-compat alias used by the plan: step(world, dt, inputs) — via a sim instance. */
+export function stepWithInputs(sim: Simulation, dtMs: number, inputs: readonly InputCommand[]): void {
+  enqueueCommands(sim, inputs);
+  stepFixed(sim, dtMs);
+}

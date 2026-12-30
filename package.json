@@ -1,0 +1,27 @@
+{
+  "name": "polydungeon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PolyDungeon \u2014 clean rewrite. Pure engine (TS, no DOM) + data-driven content.",
+  "scripts": {
+    "test": "node --import tsx --test tests/unit/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build:bundle": "esbuild game/main.ts --bundle --format=iife --minify --sourcemap --target=es2020 --outfile=game/bundle.js",
+    "build": "npm run build:bundle && node scripts/build-single.mjs",
+    "serve": "node scripts/serve.mjs",
+    "test:browser": "node tests/browser/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/three": "^0.188.0",
+    "acorn": "^8.19.2",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  }
+}

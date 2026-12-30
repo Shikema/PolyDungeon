@@ -1,0 +1,867 @@
+// engine/sim/boss.ts
+// Soulslike boss state machine. Loop: idle → telegraph → active (detonation) →
+// recovery (punish window) → idle. Data-driven patterns (BossPatternDef) describe
+// timings, danger geometry, safe segments, and phase constraints. Explicit PhaseId
+// identity — no implicit zero-based indexing.
+//
+// The machine resolves its attacks through the SAME combat-event path:
+//  - attack start   → bossAttack event (phase-gated by the pipeline)
+//  - detonation     → damage event (ordinary hit) OR execute event (explicit boss-AoE
+//                     execution, only when the pattern opts in and the target stayed
+//                     in the danger area).
+
+import type { World } from './world.js';
+import { getActor } from './world.js';
+import type { Actor } from './actor.js';
+import { isAlive } from './actor.js';
+import type { DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec } from '../core/definitions.js';
+import type { CombatPipeline } from '../core/combat-contracts.js';
+import type { PhaseId } from '../core/types.js';
+import { nextPhase } from '../core/types.js';
+import type { Vec2 } from '../core/math.js';
+import { dist } from '../core/math.js';
+import { bossAttackEvent, damageEvent, executeEvent } from '../core/events.js';
+import { spawnSummons, clearSummons } from './summons.js';
+import { buildAiSituation, choosePattern, createAiMemory, dropPendingFollowUp, rememberCast, samplePlanFrozen, type AiMemory, type AiProfile } from './ai.js';
+import { speedMultiplier } from '../core/status.js';
+import { applyPull, clearPulls } from './pulls.js';
+import { segmentBlocked } from './collision.js';
+
+export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
+
+export interface BossAttackState {
+  patternId: string;
+  stage: BossAttackStage;
+  /** Time spent in the current stage. */
+  stageElapsedMs: number;
+  /** Attack origin: the boss position at telegraph start. Zones are relative to it. */
+  origin: Vec2;
+  /** True once the active-window detonation has been resolved. */
+  detonated: boolean;
+  /** Damage ticks already applied inside the current beat's active window. */
+  ticksDone: number;
+  /**
+   * Safe zones resolved from the current beat's `safeSpawn` rule at beat entry
+   * (random spawn near the player). Relative to `origin`, no aim rotation.
+   */
+  spawnedSafe: ZoneShape[] | null;
+  /** Rolled active-window duration for the current beat (null until rolled). */
+  activeMsRolled: number | null;
+  /** Aim rotation in degrees added to all pattern zones (0 when the pattern is fixed). */
+  aimDeg: number;
+  /** Which beat of a multi-stage pattern is current (0 for single-shot patterns). */
+  stageIndex: number;
+}
+
+/** One resolved beat (single-shot patterns resolve to exactly one beat). */
+export interface PatternBeat {
+  telegraphMs: number;
+  activeMs: number;
+  dangerArea: ZoneShape;
+  safeSegments?: ZoneShape[];
+  execution?: boolean;
+  abilityId?: string;
+  hint?: string;
+  /** Continuous damage inside the active window (tick period, ms). */
+  damageTickMs?: number;
+  /** When the spin runs: 'telegraph' (charge, then one hit) or 'active' (charge, then spin + tick damage). */
+  spinDuring?: 'telegraph' | 'active';
+  /** Random safe circle spawned near the player at beat entry. */
+  safeSpawn?: SafeSpawnRule;
+  /** Summons spawned when the beat's telegraph starts. */
+  summon?: SummonSpec[];
+  /** Caster is invulnerable for the whole beat (telegraph + active). */
+  invulnerableWhileCasting?: boolean;
+  /** Random active-window duration rolled per beat entry (median = (min+max)/2). */
+  randomActiveMs?: { min: number; max: number };
+  /** Effective active duration for THIS beat (rolled for randomActiveMs, else activeMs). */
+  activeRolledMs?: number;
+  /** Forced displacement on the active window (hook/drag). */
+  pull?: PullSpec;
+}
+
+/**
+ * Resolve a pattern into its ordered beats. Single-shot patterns (no `stages`) are a
+ * one-beat list built from the top-level fields.
+ */
+export function patternBeats(pattern: BossPatternDef): PatternBeat[] {
+  if (pattern.stages && pattern.stages.length > 0) {
+    return pattern.stages.map((st: BossPatternStage) => ({
+      telegraphMs: st.telegraphMs,
+      activeMs: st.activeMs,
+      dangerArea: st.dangerArea,
+      safeSegments: st.safeSegments,
+      execution: st.execution,
+      abilityId: st.abilityId,
+      hint: st.hint,
+      damageTickMs: st.damageTickMs,
+      spinDuring: st.spinDuring,
+      safeSpawn: st.safeSpawn,
+      summon: st.summon,
+      invulnerableWhileCasting: st.invulnerableWhileCasting,
+      randomActiveMs: st.randomActiveMs,
+      pull: st.pull,
+    }));
+  }
+  if (pattern.dangerArea === undefined || pattern.telegraphMs === undefined || pattern.activeMs === undefined) {
+    return [];
+  }
+  return [
+    {
+      telegraphMs: pattern.telegraphMs,
+      activeMs: pattern.activeMs,
+      dangerArea: pattern.dangerArea,
+      safeSegments: pattern.safeSegments,
+      execution: pattern.execution,
+      abilityId: pattern.abilityId,
+      hint: pattern.hint,
+      damageTickMs: pattern.damageTickMs,
+      spinDuring: pattern.spinDuring,
+      safeSpawn: pattern.safeSpawn,
+      summon: pattern.summon,
+      invulnerableWhileCasting: pattern.invulnerableWhileCasting,
+      randomActiveMs: pattern.randomActiveMs,
+      pull: pattern.pull,
+    },
+  ];
+}
+
+/** Content-provided phase trigger: when hp <= hpBelow * maxHp, request transition. */
+export interface PhaseTrigger {
+  hpBelow: number; // 0..1
+  to: PhaseId;
+}
+
+export interface BossController {
+  bossId: string;
+  /** The phase the boss starts in (used by resetBossFight). */
+  initialPhase: PhaseId;
+  /** Explicit current phase (kept in sync with the boss actor's `phase`). */
+  current: PhaseId;
+  attack: BossAttackState | null;
+  /** Deferred transition (requested while an attack was in progress). */
+  pendingPhase: PhaseId | null;
+  /** Legacy round-robin cursor (kept for compatibility; pattern ORDER is random now). */
+  patternCursor: number;
+  /** Test/debug hook: when set, the next pattern started is THIS id (bypassing the roll). */
+  forceNextPattern: string | null;
+  /** The last pattern started (used by the AI to avoid immediate repeats). */
+  lastPatternId: string | null;
+  /** AI decision memory (recent casts, cooldowns, novelty, chain flags). */
+  aiMemory: AiMemory;
+  /** Brain profile: 'full' = bosses/elites (intents + chains), 'basic' = simple enemies. */
+  aiProfile: AiProfile;
+  /** Last AI decision (best pattern + scores + intent/chain flags) — tests/debug. */
+  lastDecision?: {
+    patternId: string;
+    score: number;
+    ranked: Array<{ id: string; score: number }>;
+    intent?: string;
+    viaChain?: boolean;
+  } | null;
+  /**
+   * Per-phase tempo multiplier applied to EVERY pattern's recoveryMs (content asks
+   * for "pattern switching speeds up" in later phases). Missing phase → 1.
+   */
+  recoveryScaleByPhase: Partial<Record<PhaseId, number>>;
+  phaseTriggers: PhaseTrigger[];
+  defs: DefinitionSet;
+}
+
+export interface CreateBossControllerOptions {
+  bossId: string;
+  defs: DefinitionSet;
+  phaseTriggers?: PhaseTrigger[];
+  /** Per-phase recovery multiplier (e.g. { phase_3: 0.6 } = faster pattern switching). */
+  recoveryScaleByPhase?: Partial<Record<PhaseId, number>>;
+  /** Brain profile (default 'full'). */
+  aiProfile?: AiProfile;
+}
+
+export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
+  const boss = getActor(world, opts.bossId);
+  if (boss.kind !== 'boss') {
+    throw new Error(`createBossController: '${opts.bossId}' is not a boss actor (kind=${boss.kind})`);
+  }
+  if (boss.phase === undefined) {
+    throw new Error(`createBossController: boss '${opts.bossId}' must declare an explicit phase`);
+  }
+  return {
+    bossId: opts.bossId,
+    initialPhase: boss.phase,
+    current: boss.phase,
+    attack: null,
+    pendingPhase: null,
+    patternCursor: 0,
+    forceNextPattern: null,
+    lastPatternId: null,
+    aiMemory: createAiMemory(),
+    aiProfile: opts.aiProfile ?? 'full',
+    lastDecision: null,
+    recoveryScaleByPhase: opts.recoveryScaleByPhase ? { ...opts.recoveryScaleByPhase } : {},
+    phaseTriggers: opts.phaseTriggers ? [...opts.phaseTriggers] : [],
+    defs: opts.defs,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Geometry: is a point inside a zone shape (relative to the attack origin)?
+// ---------------------------------------------------------------------------
+
+export function pointInZone(p: Vec2, origin: Vec2, zone: ZoneShape): boolean {
+  const rot = zone.rotationDeg ?? 0;
+  const a = (rot * Math.PI) / 180;
+  const cs = Math.cos(a);
+  const sn = Math.sin(a);
+  // The zone's offset is expressed in the attack's LOCAL frame (before rotation), so
+  // rotating the attack swings the whole zone around the origin (an aimed lane stays
+  // anchored to the boss).
+  const ox = zone.offset?.x ?? 0;
+  const oy = zone.offset?.y ?? 0;
+  const cx = origin.x + ox * cs - oy * sn;
+  const cy = origin.y + ox * sn + oy * cs;
+  const wx = p.x - cx;
+  const wy = p.y - cy;
+  // Point in the zone's local frame (inverse rotation).
+  const dx = wx * cs + wy * sn;
+  const dy = -wx * sn + wy * cs;
+  switch (zone.shape) {
+    case 'circle':
+      return Math.hypot(dx, dy) <= zone.radius;
+    case 'aabb':
+      return Math.abs(dx) <= zone.w / 2 && Math.abs(dy) <= zone.h / 2;
+    case 'cone': {
+      const d = Math.hypot(dx, dy);
+      if (d > zone.radius) return false;
+      if (d === 0) return true;
+      let ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+      while (ang > 180) ang -= 360;
+      while (ang < -180) ang += 360;
+      return Math.abs(ang) <= zone.angleDeg / 2;
+    }
+    case 'ring': {
+      const d = Math.hypot(dx, dy);
+      return d >= zone.innerRadius && d <= zone.outerRadius;
+    }
+    case 'line': {
+      // Capsule: origin → (length, 0), half-width width/2
+      const x = Math.max(0, Math.min(zone.length, dx));
+      return Math.hypot(dx - x, dy) <= zone.width / 2;
+    }
+    case 'cross': {
+      // Plus sign centered on the zone center: bar along x OR bar along y.
+      const hl = zone.length / 2;
+      const hw = zone.width / 2;
+      return (Math.abs(dy) <= hw && Math.abs(dx) <= hl) || (Math.abs(dx) <= hw && Math.abs(dy) <= hl);
+    }
+    case 'bar': {
+      // One strip through the zone center along the local +x axis.
+      return Math.abs(dx) <= zone.length / 2 && Math.abs(dy) <= zone.width / 2;
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * The same zone with an extra aim rotation (the attack is aimed when it starts; the
+ * pattern data stays untouched).
+ */
+export function aimedZone<T extends ZoneShape>(zone: T, aimDeg: number): T {
+  if (aimDeg === 0) return zone;
+  return { ...zone, rotationDeg: (zone.rotationDeg ?? 0) + aimDeg };
+}
+
+/**
+ * Effective rotation of a zone after `elapsedMs` of its telegraph: static rotationDeg
+ * plus the spin (spinDegPerSec, positive = clockwise in screen coords) plus the aim.
+ */
+export function zoneRotationAt(zone: ZoneShape, elapsedMs: number, aimDeg = 0): number {
+  return (zone.rotationDeg ?? 0) + aimDeg + ((zone.spinDegPerSec ?? 0) * elapsedMs) / 1000;
+}
+
+/**
+ * "In danger" = inside the pattern's danger area AND not inside any of its safe
+ * segments. Safety is pattern-specific: a safe segment is safe relative to THIS
+ * attack, never a permanent invulnerability zone. `aimDeg` rotates the whole attack
+ * (see BossPatternDef.aimAtPlayer).
+ */
+export function isInDanger(
+  pos: Vec2,
+  origin: Vec2,
+  pattern: BossPatternDef,
+  aimDeg = 0,
+  beatIndex = 0,
+  beatElapsedMs = 0,
+  extraSafe: ZoneShape[] = [],
+): boolean {
+  const beats = patternBeats(pattern);
+  const beat = beats[Math.max(0, Math.min(beats.length - 1, beatIndex))];
+  if (!beat) return false;
+  const danger = { ...beat.dangerArea, rotationDeg: zoneRotationAt(beat.dangerArea, beatElapsedMs, aimDeg) };
+  if (!pointInZone(pos, origin, danger)) return false;
+  for (const safe of beat.safeSegments ?? []) {
+    const safeZone = { ...safe, rotationDeg: zoneRotationAt(safe, beatElapsedMs, aimDeg) };
+    if (pointInZone(pos, origin, safeZone)) return false;
+  }
+  // Spawned safe zones (safeSpawn rule) live in the origin frame WITHOUT aim rotation.
+  for (const safe of extraSafe) {
+    if (pointInZone(pos, origin, safe)) return false;
+  }
+  return true;
+}
+
+/**
+ * Rotation time (ms) a beat uses at the given stage: charge-spin beats (default
+ * `spinDuring: 'telegraph'`) rotate while charging and are frozen at the telegraph end
+ * angle during the active window; persistent spinning zones (`spinDuring: 'active'`)
+ * charge still and rotate LIVE through the whole active window.
+ */
+export function beatSpinElapsed(
+  beat: PatternBeat,
+  stage: 'telegraph' | 'active',
+  stageElapsedMs: number,
+): number {
+  if (beat.spinDuring === 'active') return stage === 'active' ? stageElapsedMs : 0;
+  return stage === 'active' ? beat.telegraphMs : stageElapsedMs;
+}
+
+/** Elapsed used for a hit check inside the active window (detonation / damage tick). */
+function hitElapsed(beat: PatternBeat, elapsedInActive: number): number {
+  return beatSpinElapsed(beat, 'active', elapsedInActive);
+}
+
+/**
+ * Resolve a beat's `safeSpawn` rule into a world-anchored safe circle: the circle
+ * spawns NEAR the first living player-team actor (distance in [minDist, maxDist]),
+ * and only inside the intersection of the attack's danger circle around the origin
+ * and the playfield bounds around the origin. Deterministic per world RNG.
+ * Returns zones relative to `origin` (no aim rotation), or null.
+ */
+export function resolveSafeSpawn(world: World, origin: Vec2, beat: PatternBeat): ZoneShape[] | null {
+  const rule: SafeSpawnRule | undefined = beat.safeSpawn;
+  if (!rule) return null;
+  let px = origin.x;
+  let py = origin.y;
+  let foundPlayer = false;
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.team !== 'player') continue;
+    px = actor.pos.x;
+    py = actor.pos.y;
+    foundPlayer = true;
+    break;
+  }
+  if (!foundPlayer) return null;
+
+  const dangerR = beat.dangerArea.shape === 'circle' ? beat.dangerArea.radius : undefined;
+  const hw = rule.bounds ? rule.bounds.w / 2 : Number.POSITIVE_INFINITY;
+  const hh = rule.bounds ? rule.bounds.h / 2 : Number.POSITIVE_INFINITY;
+  const lim = dangerR !== undefined ? dangerR - rule.radius : Number.POSITIVE_INFINITY;
+
+  const fits = (cx: number, cy: number): boolean => {
+    const rx = cx - origin.x;
+    const ry = cy - origin.y;
+    if (Math.abs(rx) + rule.radius > hw + 1e-9) return false;
+    if (Math.abs(ry) + rule.radius > hh + 1e-9) return false;
+    if (Math.hypot(rx, ry) > lim + 1e-9) return false;
+    const dp = Math.hypot(cx - px, cy - py);
+    return dp >= rule.minDist - 1e-9 && dp <= rule.maxDist + 1e-9;
+  };
+
+  let cx = px;
+  let cy = py;
+  let ok = false;
+  for (let i = 0; i < 96 && !ok; i++) {
+    const ang = world.rng.range(0, Math.PI * 2);
+    const d = world.rng.range(rule.minDist, rule.maxDist);
+    const tx = px + Math.cos(ang) * d;
+    const ty = py + Math.sin(ang) * d;
+    if (fits(tx, ty)) {
+      cx = tx;
+      cy = ty;
+      ok = true;
+    }
+  }
+  if (!ok) {
+    // Deterministic fallback: step from the player toward the origin (always inside
+    // the danger circle), clamp into the bounds, pull inside the danger radius.
+    const dx = origin.x - px;
+    const dy = origin.y - py;
+    const len = Math.hypot(dx, dy) || 1;
+    cx = px + (dx / len) * rule.minDist;
+    cy = py + (dy / len) * rule.minDist;
+  }
+  // Clamp: bounds (|| ≤ hw/hh − radius) then the danger circle (dist ≤ dangerR − radius).
+  const bx = hw - rule.radius;
+  const by = hh - rule.radius;
+  cx = Math.max(origin.x - bx, Math.min(origin.x + bx, cx));
+  cy = Math.max(origin.y - by, Math.min(origin.y + by, cy));
+  if (dangerR !== undefined) {
+    const rx = cx - origin.x;
+    const ry = cy - origin.y;
+    const d = Math.hypot(rx, ry);
+    if (d > lim && d > 0) {
+      cx = origin.x + (rx * lim) / d;
+      cy = origin.y + (ry * lim) / d;
+    }
+  }
+  return [{ shape: 'circle', radius: rule.radius, offset: { x: cx - origin.x, y: cy - origin.y } }];
+}
+
+/** Aim angle (degrees) from an origin toward the first living player-team actor. */
+function aimAtFirstPlayer(world: World, origin: Vec2): number {
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.team !== 'player') continue;
+    return (Math.atan2(actor.pos.y - origin.y, actor.pos.x - origin.x) * 180) / Math.PI;
+  }
+  return 0;
+}
+
+/**
+ * Reset a boss fight to its starting state (used by arena triggers: leaving the arena
+ * disengages the boss and restores it). Pure: mutates only the controller + the actor.
+ */
+export function resetBossFight(world: World, controller: BossController): void {
+  const boss = world.actors.get(controller.bossId);
+  controller.current = controller.initialPhase;
+  controller.attack = null;
+  controller.pendingPhase = null;
+  controller.patternCursor = 0;
+  controller.lastPatternId = null;
+  controller.aiMemory = createAiMemory();
+  controller.lastDecision = null;
+  if (boss) {
+    boss.hp = boss.maxHp;
+    boss.phase = controller.initialPhase;
+    boss.invulnerable = false;
+  }
+  // Summons belong to the fight: the leash reset removes them (fight restart).
+  clearSummons(world, controller.bossId);
+  // Active pulls (hooks) are cancelled too.
+  clearPulls(world, controller.bossId);
+}
+
+export function patternOf(defs: DefinitionSet, patternId: string): BossPatternDef {
+  return defs.bossPatterns.get(patternId);
+}
+
+// ---------------------------------------------------------------------------
+// Phase transitions — explicit, no skipping, no duplicating, no cancelling a live
+// attack state (deferred instead until the attack finishes).
+// ---------------------------------------------------------------------------
+
+export interface TransitionResult {
+  ok: boolean;
+  deferred?: boolean;
+  reason?: string;
+}
+
+/**
+ * Request a transition to `to`.
+ * Rules:
+ *  - only the NEXT explicit phase is allowed (no skipping, no going back);
+ *  - transitioning to the current phase is rejected (no duplicate transitions);
+ *  - if an attack state is in progress (telegraph/active/recovery), the transition is
+ *    DEFERRED until the attack returns to idle — the attack state is neither skipped
+ *    nor duplicated;
+ *  - when idle, the transition applies immediately.
+ */
+export function requestPhaseTransition(world: World, controller: BossController, to: PhaseId): TransitionResult {
+  if (to === controller.current) {
+    return { ok: false, reason: `already in '${to}' (duplicate transition rejected)` };
+  }
+  const expected = nextPhase(controller.current);
+  if (expected === null || to !== expected) {
+    return { ok: false, reason: `cannot skip phases: only '${expected ?? 'none'}' is allowed from '${controller.current}'` };
+  }
+  if (controller.attack !== null) {
+    // Defer: the current attack state must complete first.
+    controller.pendingPhase = to;
+    return { ok: true, deferred: true, reason: `deferred until the current attack completes` };
+  }
+  applyPhase(world, controller, to);
+  return { ok: true, deferred: false };
+}
+
+function applyPhase(world: World, controller: BossController, to: PhaseId): void {
+  controller.current = to;
+  controller.pendingPhase = null;
+  const boss = world.actors.get(controller.bossId);
+  if (boss) boss.phase = to;
+}
+
+/** Is the boss currently inside its recovery/punish window? */
+export function isPunishWindow(controller: BossController): boolean {
+  return controller.attack !== null && controller.attack.stage === 'recovery';
+}
+
+/** Current stage of the boss attack (or null when idle). */
+export function bossStage(controller: BossController): BossAttackStage | null {
+  return controller.attack ? controller.attack.stage : null;
+}
+
+// ---------------------------------------------------------------------------
+// Tick — deterministic, consumes `dtMs` across stage boundaries
+// ---------------------------------------------------------------------------
+
+function patternsForPhase(defs: DefinitionSet, phase: PhaseId): BossPatternDef[] {
+  return defs.bossPatterns.all().filter((p) => p.phases.includes(phase));
+}
+
+/**
+ * Caster invulnerability: while the current beat declares `invulnerableWhileCasting`
+ * and the attack is in telegraph or active (NOT in recovery — the punish window stays
+ * open), the boss actor is flagged invulnerable. All damage/execution paths respect it.
+ */
+function syncCasterInvulnerability(boss: Actor, controller: BossController): void {
+  const state = controller.attack;
+  if (state === null || state.stage === 'recovery') {
+    if (boss.invulnerable) boss.invulnerable = false;
+    return;
+  }
+  const beats = patternBeats(patternOf(controller.defs, state.patternId));
+  const beat = beats[Math.max(0, Math.min(beats.length - 1, state.stageIndex))];
+  boss.invulnerable = beat?.invulnerableWhileCasting === true;
+}
+
+/**
+ * Pick the next pattern for the current phase: the AI DECIDES by the situation
+ * (player distance, recent usage, adds) — see engine/sim/ai.ts. Deterministic: the
+ * only randomness is a seeded jitter roll for tie-breaking.
+ */
+function pickPattern(
+  world: World,
+  controller: BossController,
+  candidates: BossPatternDef[],
+  origin?: { x: number; y: number },
+): BossPatternDef {
+  if (controller.forceNextPattern !== null) {
+    const forced = controller.forceNextPattern;
+    controller.forceNextPattern = null;
+    const found = candidates.find((c) => c.id === forced) ?? controller.defs.bossPatterns.tryGet(forced);
+    if (found) return found;
+  }
+  const boss = world.actors.get(controller.bossId);
+  const at = origin ?? (boss ? boss.pos : { x: 0, y: 0 });
+  // Adds owned by the boss (living summons) — the AI avoids stacking summons.
+  let adds = 0;
+  if (world.summons) {
+    for (const inst of world.summons.byId.values()) {
+      if (inst.ownerId === controller.bossId) adds += 1;
+    }
+  }
+  const sit = buildAiSituation(world, at, controller.aiMemory, adds, world.rng.next(), controller.current);
+  const decision = choosePattern(candidates, sit, {
+    profile: controller.aiProfile,
+    lookup: (id) => controller.defs.bossPatterns.tryGet(id),
+  });
+  if (!decision) return candidates[world.rng.int(candidates.length)];
+  controller.lastDecision = {
+    patternId: decision.pattern.id,
+    score: decision.score,
+    ranked: decision.ranked,
+    ...(decision.intent !== undefined ? { intent: decision.intent } : {}),
+    ...(decision.viaChain === true ? { viaChain: true } : {}),
+  };
+  return decision.pattern;
+}
+
+/**
+ * Advance the boss controller by `dtMs`.
+ * Order inside one tick: phase triggers → apply pending transition (only when idle) →
+ * advance/start the attack state machine. All damage/execution goes through the
+ * pipeline (single combat-event path).
+ */
+export function tickBoss(world: World, controller: BossController, dtMs: number, pipeline: CombatPipeline): void {
+  const boss = world.actors.get(controller.bossId);
+  if (!boss || !isAlive(boss)) {
+    controller.attack = null;
+    if (boss && boss.invulnerable) boss.invulnerable = false;
+    return;
+  }
+
+  // 0. Chain sampler: remember whether the player was unable to move at ANY moment
+  //    since the last cast (freeze/stun) — `onlyIfFrozen` follow-ups read this; an
+  //    armed plan also samples its own frozen flag while it waits.
+  samplePlanFrozen(world, controller.aiMemory);
+  if (!controller.aiMemory.frozenSinceLastCast) {
+    for (const a of world.actors.values()) {
+      if (!a.alive || a.team !== 'player') continue;
+      if (speedMultiplier(a) === 0) controller.aiMemory.frozenSinceLastCast = true;
+      break;
+    }
+  }
+
+  // 1. Content-provided phase triggers (hp-based), expressed as explicit transition requests.
+  for (const trig of controller.phaseTriggers) {
+    if (trig.to === controller.current) continue;
+    if (boss.hp <= trig.hpBelow * boss.maxHp) {
+      requestPhaseTransition(world, controller, trig.to);
+    }
+  }
+
+  // 2. Idle: apply a deferred transition, otherwise start the next pattern.
+  //    A started attack consumes the remainder of this tick (no time is lost).
+  if (controller.attack === null) {
+    if (controller.pendingPhase !== null) {
+      applyPhase(world, controller, controller.pendingPhase);
+    }
+    const candidates = patternsForPhase(controller.defs, controller.current);
+    if (candidates.length === 0) return; // phase has no patterns yet: stay idle
+    // RANDOM order (seeded world RNG): variety grows with the phase because more
+    // patterns list that phase (phase_1: aimed casts + AoE, phase_2: + spins,
+    // phase_3: + enrage).
+    const bossOrigin = { x: boss.pos.x, y: boss.pos.y };
+    const pattern = pickPattern(world, controller, candidates, bossOrigin);
+    controller.patternCursor += 1;
+    controller.lastPatternId = pattern.id;
+    // A consumed chain plan is dropped before the new cast re-arms (its own followUp).
+    if (controller.lastDecision?.viaChain === true) dropPendingFollowUp(controller.aiMemory);
+    rememberCast(controller.aiMemory, pattern.id, world.timeMs, pattern.ai?.followUp);
+
+    // Attack start flows through the SAME event path (phase-gated acceptance).
+    const res = pipeline.resolveEvent(
+      world,
+      bossAttackEvent({ sourceId: controller.bossId, patternId: pattern.id, phase: controller.current }),
+    );
+    if (!(res.kind === 'bossAttack' && res.accepted)) return;
+    const origin = { x: boss.pos.x, y: boss.pos.y };
+    if (patternBeats(pattern).length === 0) return; // malformed pattern: stay idle
+    controller.attack = {
+      patternId: pattern.id,
+      stage: 'telegraph',
+      stageElapsedMs: 0,
+      origin,
+      detonated: false,
+      ticksDone: 0,
+      spawnedSafe: null,
+      activeMsRolled: null,
+      aimDeg: pattern.aimAtPlayer ? aimAtFirstPlayer(world, origin) : 0,
+      stageIndex: 0,
+    };
+  }
+
+  // 3. Advance the current attack across stage boundaries within this tick.
+  //    Multi-stage patterns run telegraph → active for every beat in order; the
+  //    recovery (punish window) opens once, after the LAST beat.
+  let remaining = dtMs;
+  while (remaining > 0 && controller.attack !== null) {
+    const state = controller.attack;
+    const pattern = patternOf(controller.defs, state.patternId);
+    const beats = patternBeats(pattern);
+    if (beats.length === 0) {
+      controller.attack = null;
+      break;
+    }
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, state.stageIndex))];
+    const activeMs = state.activeMsRolled ?? beat.activeMs;
+    const stageDuration =
+      state.stage === 'telegraph'
+        ? beat.telegraphMs
+        : state.stage === 'active'
+          ? activeMs
+          : pattern.recoveryMs * (controller.recoveryScaleByPhase[controller.current] ?? 1);
+
+    // Beat entry: resolve the random safe spawn once (first tick of the telegraph)
+    // and roll the active-window duration (randomActiveMs → uniform [min, max]).
+    if (state.stage === 'telegraph' && state.spawnedSafe === null) {
+      state.spawnedSafe = resolveSafeSpawn(world, state.origin, beat) ?? [];
+      state.activeMsRolled =
+        beat.randomActiveMs !== undefined
+          ? world.rng.range(beat.randomActiveMs.min, beat.randomActiveMs.max)
+          : beat.activeMs;
+      // Summons (minions / deployables / hazards) appear when the telegraph starts.
+      if (beat.summon && beat.summon.length > 0) {
+        spawnSummons(world, controller.defs, pipeline, state.origin, controller.bossId, beat.summon);
+      }
+    }
+
+    // Entering the active window triggers the detonation ONCE per beat — skipped for
+    // persistent (ticking) zones: those damage on every tick through the whole window.
+    if (state.stage === 'active' && !state.detonated) {
+      if (beat.damageTickMs === undefined) {
+        detonate(world, controller, boss, pattern, state, pipeline);
+      }
+      // Forced displacement (hook/drag): runs once at the active window on every
+      // player-team actor inside the danger area, within maxRange, with LINE OF SIGHT
+      // when the spec requires it (a wall between the caster and the target blocks it).
+      if (beat.pull !== undefined) {
+        applyBeatPull(world, controller, boss, pattern, state, beat, beat.pull);
+      }
+      state.detonated = true;
+    }
+
+    // Persistent damaging zones: tick damage inside the active window.
+    if (state.stage === 'active' && beat.damageTickMs !== undefined) {
+      const tickMs = beat.damageTickMs;
+      const due = Math.min(
+        Math.floor(state.stageElapsedMs / tickMs) + 1,
+        Math.ceil(((state.activeMsRolled ?? beat.activeMs) / tickMs)),
+      );
+      while (state.ticksDone < due) {
+        tickDamage(world, controller, boss, pattern, state, beat, pipeline, state.ticksDone * tickMs);
+        state.ticksDone += 1;
+      }
+    }
+
+    const timeToNext = stageDuration - state.stageElapsedMs;
+    if (remaining < timeToNext) {
+      state.stageElapsedMs += remaining;
+      remaining = 0;
+    } else {
+      remaining -= timeToNext;
+      state.stageElapsedMs = 0;
+      if (state.stage === 'telegraph') {
+        state.stage = 'active';
+      } else if (state.stage === 'active') {
+        if (state.stageIndex + 1 < beats.length) {
+          // Next beat of the same pattern: a new telegraph starts right away.
+          state.stageIndex += 1;
+          state.stage = 'telegraph';
+          state.detonated = false;
+          state.ticksDone = 0;
+          state.spawnedSafe = null;
+        } else {
+          state.stage = 'recovery';
+        }
+      } else {
+        // Recovery complete → idle. Attack state is fully consumed (no duplication).
+        controller.attack = null;
+      }
+    }
+  }
+  syncCasterInvulnerability(boss, controller);
+}
+
+/**
+ * Apply a beat's `pull` spec on the active window: every living player-team actor
+ * inside the danger area (aimed/rotated like the damage check) within `maxRange` of
+ * the caster is dragged toward it. With `requireLineOfSight !== false` a blocking
+ * obstacle on the caster→target segment protects the target. Returns true if any
+ * target was actually pulled (drives the controller's chain flag).
+ */
+function applyBeatPull(
+  world: World,
+  controller: BossController,
+  boss: Actor,
+  pattern: BossPatternDef,
+  state: BossAttackState,
+  beat: PatternBeat,
+  pull: PullSpec,
+): boolean {
+  const elapsed = hitElapsed(beat, 0);
+  const extraSafe = state.spawnedSafe ?? [];
+  let pulled = false;
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.team !== 'player') continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    if (dist(actor.pos, state.origin) > pull.maxRange + 1e-9) continue;
+    if (pull.requireLineOfSight !== false && segmentBlocked(world.obstacles, state.origin, actor.pos, 0)) continue;
+    const st = applyPull(world, {
+      sourceId: controller.bossId,
+      targetId: actor.id,
+      stopDistance: pull.stopDistance,
+      pullMs: pull.pullMs,
+    });
+    if (st) pulled = true;
+  }
+  if (pulled) controller.aiMemory.pulledLastCast = true;
+  return pulled;
+}
+
+/**
+ * Active-window detonation: every living actor on the player team standing in the
+ * danger area is affected. Execution (if the pattern opts in) is a SEPARATE effect
+ * routed through the `execute` event; ordinary hits go through the `damage` event.
+ * Escaped targets (outside the zone) receive nothing.
+ */
+function detonate(
+  world: World,
+  controller: BossController,
+  boss: Actor,
+  pattern: BossPatternDef,
+  state: BossAttackState,
+  pipeline: CombatPipeline,
+): void {
+  const beats = patternBeats(pattern);
+  const beat = beats[Math.max(0, Math.min(beats.length - 1, state.stageIndex))];
+  if (!beat) return;
+  const extraSafe = state.spawnedSafe ?? [];
+  const elapsed = hitElapsed(beat, 0);
+
+  if (beat.execution) {
+    for (const actor of world.actors.values()) {
+      if (!actor.alive || actor.team !== 'player') continue;
+      const inDanger = isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe);
+      // The execute event carries the full context; the pipeline re-validates it
+      // (boss source, explicit phase match, inDangerZone flag).
+      pipeline.resolveEvent(
+        world,
+        executeEvent({
+          sourceId: controller.bossId,
+          targetId: actor.id,
+          patternId: pattern.id,
+          phase: controller.current,
+          inDangerZone: inDanger,
+          abilityId: beat.abilityId,
+        }),
+      );
+    }
+    return;
+  }
+
+  if (beat.abilityId === undefined) return;
+  const ability = controller.defs.abilities.get(beat.abilityId);
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.team !== 'player') continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    pipeline.resolveEvent(
+      world,
+      damageEvent({
+        sourceId: controller.bossId,
+        targetId: actor.id,
+        damageType: ability.damageType,
+        element: ability.element,
+        amount: ability.baseAmount,
+        abilityId: ability.id,
+      }),
+    );
+  }
+}
+
+/**
+ * One damage tick of a PERSISTENT zone (beats with `damageTickMs`): every living
+ * player-team actor standing in the danger area (and not in a safe segment / the
+ * spawned safe circle) at `elapsedInActive` ms into the active window is hit.
+ */
+function tickDamage(
+  world: World,
+  controller: BossController,
+  boss: Actor,
+  pattern: BossPatternDef,
+  state: BossAttackState,
+  beat: PatternBeat,
+  pipeline: CombatPipeline,
+  elapsedInActive: number,
+): void {
+  if (beat.execution) return; // execution beats are resolved once at detonation
+  if (beat.abilityId === undefined) return;
+  const ability = controller.defs.abilities.get(beat.abilityId);
+  const elapsed = hitElapsed(beat, elapsedInActive);
+  const extraSafe = state.spawnedSafe ?? [];
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.team !== 'player') continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    pipeline.resolveEvent(
+      world,
+      damageEvent({
+        sourceId: controller.bossId,
+        targetId: actor.id,
+        damageType: ability.damageType,
+        element: ability.element,
+        amount: ability.baseAmount,
+        abilityId: ability.id,
+      }),
+    );
+  }
+}

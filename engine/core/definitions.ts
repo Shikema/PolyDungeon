@@ -1,0 +1,844 @@
+// engine/core/definitions.ts
+// Data-driven DEFINITIONS (never live state). Registries hold these; validators check
+// shape and cross-references. Content (enemies, bosses, abilities) is added later as data
+// that references these ids.
+
+import type { ActorKind, DamageType, Element, PhaseId, StatusKind, Team } from './types.js';
+import { isDamageType, isElement, PHASE_ORDER } from './types.js';
+import { Registry } from './registry.js';
+
+// ---------------------------------------------------------------------------
+// Status definitions
+// ---------------------------------------------------------------------------
+
+export interface StatusTickDef {
+  everyMs: number; // > 0
+  amount: number; // >= 0
+  damageType: DamageType;
+}
+
+/**
+ * Numeric modifiers carried by a status while it is active. Modifiers apply ONCE per
+ * active status (not per stack — stacks only affect DoT scaling and caps) and multiply
+ * together across different active statuses. All values are data; no live balance here.
+ */
+export interface StatusModifiers {
+  /** Multiplies movement speed. 0 = cannot move (stun). */
+  speedMult?: number;
+  /** Multiplies incoming damage to the carrier. 1.25 = +25% vulnerability. */
+  damageTakenMult?: number;
+  /** Multiplies outgoing damage from the carrier. 0.8 = -20% weakness. */
+  damageDealtMult?: number;
+}
+
+export interface StatusDef {
+  id: string;
+  kind: StatusKind;
+  durationMs: number; // > 0
+  /** Present = periodic damage. DoT ticks flow through the dotTick event path. */
+  tick?: StatusTickDef;
+  /** undefined = uncapped. LIVE CAPS ARE UNDECIDED; see config.INACTIVE_PROPOSAL only. */
+  maxStacks?: number;
+  /** Optional stat modifiers active while the status lasts. */
+  modifiers?: StatusModifiers;
+  /**
+   * If true, modifiers scale linearly with stacks: value' = 1 + (value - 1) * stacks.
+   * (e.g. slow 0.85: 1 stack → 0.85, 2 → 0.70). Default: modifier applies once.
+   */
+  perStack?: boolean;
+  /**
+   * Freeze-into-stun threshold: when the stack count reaches this number the buildup
+   * is CONSUMED (stacks reset) and `freezeStatusId` is applied — a full stun. Absent =
+   * the status never freezes.
+   */
+  stunAtStacks?: number;
+  /**
+   * Status applied when `stunAtStacks` is reached (usually a stun with speedMult 0).
+   * Required when stunAtStacks is set.
+   */
+  freezeStatusId?: string;
+}
+
+export function validateStatusDef(def: unknown): string[] {
+  const errs: string[] = [];
+  if (typeof def !== 'object' || def === null) return ['expected object'];
+  const d = def as Record<string, unknown>;
+  if (typeof d.id !== 'string' || d.id.length === 0) errs.push('id must be a non-empty string');
+  if (typeof d.kind !== 'string' || d.kind.length === 0) errs.push('kind must be a non-empty string');
+  if (typeof d.durationMs !== 'number' || !(d.durationMs > 0)) errs.push('durationMs must be > 0');
+  if (d.maxStacks !== undefined) {
+    if (typeof d.maxStacks !== 'number' || !Number.isInteger(d.maxStacks) || d.maxStacks < 1) {
+      errs.push('maxStacks must be a positive integer when present');
+    }
+  }
+  if (d.perStack !== undefined && typeof d.perStack !== 'boolean') {
+    errs.push('perStack must be boolean when present');
+  }
+  if (d.stunAtStacks !== undefined) {
+    if (typeof d.stunAtStacks !== 'number' || !Number.isInteger(d.stunAtStacks) || d.stunAtStacks < 1) {
+      errs.push('stunAtStacks must be a positive integer when present');
+    }
+  }
+  if (d.freezeStatusId !== undefined && (typeof d.freezeStatusId !== 'string' || d.freezeStatusId.length === 0)) {
+    errs.push('freezeStatusId must be a non-empty string when present');
+  }
+  if (d.stunAtStacks !== undefined && d.freezeStatusId === undefined) {
+    errs.push('freezeStatusId is required when stunAtStacks is set');
+  }
+  if (d.freezeStatusId !== undefined && d.stunAtStacks === undefined) {
+    errs.push('freezeStatusId requires stunAtStacks');
+  }
+  if (d.modifiers !== undefined) {
+    const m = d.modifiers as Record<string, unknown>;
+    if (typeof m !== 'object' || m === null) {
+      errs.push('modifiers must be an object');
+    } else {
+      if (m.speedMult !== undefined && (typeof m.speedMult !== 'number' || !Number.isFinite(m.speedMult) || m.speedMult < 0)) {
+        errs.push('modifiers.speedMult must be a finite number >= 0');
+      }
+      if (m.damageTakenMult !== undefined && (typeof m.damageTakenMult !== 'number' || !Number.isFinite(m.damageTakenMult) || m.damageTakenMult <= 0)) {
+        errs.push('modifiers.damageTakenMult must be a finite number > 0');
+      }
+      if (m.damageDealtMult !== undefined && (typeof m.damageDealtMult !== 'number' || !Number.isFinite(m.damageDealtMult) || m.damageDealtMult <= 0)) {
+        errs.push('modifiers.damageDealtMult must be a finite number > 0');
+      }
+    }
+  }
+  if (d.tick !== undefined) {
+    const t = d.tick as Record<string, unknown>;
+    if (typeof t !== 'object' || t === null) {
+      errs.push('tick must be an object');
+    } else {
+      if (typeof t.everyMs !== 'number' || !(t.everyMs > 0)) errs.push('tick.everyMs must be > 0');
+      if (typeof t.amount !== 'number' || !(t.amount >= 0)) errs.push('tick.amount must be >= 0');
+      if (typeof t.damageType !== 'string' || !isDamageType(t.damageType)) {
+        errs.push(`tick.damageType must be a DamageType, got ${String(t.damageType)}`);
+      }
+    }
+  }
+  return errs;
+}
+
+// ---------------------------------------------------------------------------
+// Ability definitions
+// ---------------------------------------------------------------------------
+
+export interface AbilityDef {
+  id: string;
+  damageType: DamageType;
+  element?: Element;
+  baseAmount: number;
+  cooldownMs?: number;
+  /**
+   * Execution is EXPLICIT and separate from ordinary damage — it is never an automatic
+   * property of a damage type or of a hit. Absent = false.
+   */
+  isExecution?: boolean;
+  /**
+   * Status application is EXPLICIT. Element metadata never silently applies a status;
+   * only ids listed here (resolved via the status registry) may be applied.
+   */
+  appliesStatusIds?: string[];
+}
+
+export function validateAbilityDef(def: unknown): string[] {
+  const errs: string[] = [];
+  if (typeof def !== 'object' || def === null) return ['expected object'];
+  const d = def as Record<string, unknown>;
+  if (typeof d.id !== 'string' || d.id.length === 0) errs.push('id must be a non-empty string');
+  if (typeof d.damageType !== 'string' || !isDamageType(d.damageType)) {
+    errs.push(`damageType must be a DamageType, got ${String(d.damageType)}`);
+  }
+  if (d.element !== undefined && (typeof d.element !== 'string' || !isElement(d.element))) {
+    errs.push(`element must be an Element, got ${String(d.element)}`);
+  }
+  if (typeof d.baseAmount !== 'number' || !Number.isFinite(d.baseAmount) || d.baseAmount < 0) {
+    errs.push('baseAmount must be a finite number >= 0');
+  }
+  if (d.cooldownMs !== undefined && (typeof d.cooldownMs !== 'number' || !(d.cooldownMs >= 0))) {
+    errs.push('cooldownMs must be >= 0 when present');
+  }
+  if (d.isExecution !== undefined && typeof d.isExecution !== 'boolean') {
+    errs.push('isExecution must be boolean when present');
+  }
+  if (d.appliesStatusIds !== undefined) {
+    if (!Array.isArray(d.appliesStatusIds) || d.appliesStatusIds.some((s) => typeof s !== 'string' || s.length === 0)) {
+      errs.push('appliesStatusIds must be an array of non-empty strings');
+    }
+  }
+  return errs;
+}
+
+// ---------------------------------------------------------------------------
+// Summons (minions / deployables / hazards) — data for engine/sim/summons.ts
+// ---------------------------------------------------------------------------
+
+/**
+ * Summon lifecycle data (attached to the ACTOR def of a minion/hazard/deployable):
+ * how it behaves once spawned. Timings are design data; behavior lives in the engine.
+ */
+export interface SummonBehavior {
+  /** Hazard: ms between the arm event and the first damaging pulse. */
+  armMs?: number;
+  /** Hazard/deployable: ms between effect pulses. */
+  pulseMs?: number;
+  /** Hazard/deployable: total lifetime in ms after (arm / spawn). Absent = until owner dies. */
+  lifespanMs?: number;
+  /** Ability id used for damage pulses / minion melee (through the damage-event path). */
+  abilityId?: string;
+  /** Deployable: status applied to player-team actors in range on each pulse. */
+  statusId?: string;
+  /** Effect radius (pulse range / melee reach). Defaults to the actor radius. */
+  effectRange?: number;
+  /** Minion: ms between melee attacks. Defaults to pulseMs or 800. */
+  attackEveryMs?: number;
+}
+
+/**
+ * Pattern summon spec: N actors of `defId` spawned around the attack origin when the
+ * beat's telegraph starts. The def's `kind` picks the event path
+ * (minionSpawn / deployablePlace / hazardArm).
+ */
+export interface SummonSpec {
+  defId: string;
+  count: number;
+  /** Ring radius around the attack origin (default 5). */
+  radius?: number;
+  /** Random jitter added to the ring radius (default 1.5). */
+  jitter?: number;
+  /** 'ring' = evenly spaced angles + jitter (default); 'random' = random angles. */
+  placement?: 'ring' | 'random';
+}
+
+// ---------------------------------------------------------------------------
+// Actor definitions (data for enemies/bosses; live state lives in engine/sim/actor)
+// ---------------------------------------------------------------------------
+
+export interface ActorDef {
+  id: string;
+  kind: ActorKind;
+  team: Team;
+  maxHp: number; // > 0
+  radius: number; // > 0
+  speed: number; // >= 0
+  abilityIds?: string[];
+  /** Damage types this actor is immune to. Ordinary immunity remains effective. */
+  immuneTo?: DamageType[];
+  /** Explicit initial phase id. REQUIRED for kind 'boss'. */
+  phase?: PhaseId;
+  /** Lifecycle data for minions / deployables / hazards (see SummonBehavior). */
+  summonBehavior?: SummonBehavior;
+}
+
+const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'minion', 'deployable', 'hazard'];
+const TEAMS: readonly Team[] = ['player', 'enemy', 'neutral'];
+
+export function validateActorDef(def: unknown): string[] {
+  const errs: string[] = [];
+  if (typeof def !== 'object' || def === null) return ['expected object'];
+  const d = def as Record<string, unknown>;
+  if (typeof d.id !== 'string' || d.id.length === 0) errs.push('id must be a non-empty string');
+  if (typeof d.kind !== 'string' || !ACTOR_KINDS.includes(d.kind as ActorKind)) {
+    errs.push(`kind must be one of ${ACTOR_KINDS.join('|')}, got ${String(d.kind)}`);
+  }
+  if (typeof d.team !== 'string' || !TEAMS.includes(d.team as Team)) {
+    errs.push(`team must be one of ${TEAMS.join('|')}, got ${String(d.team)}`);
+  }
+  if (typeof d.maxHp !== 'number' || !(d.maxHp > 0)) errs.push('maxHp must be > 0');
+  if (typeof d.radius !== 'number' || !(d.radius > 0)) errs.push('radius must be > 0');
+  if (typeof d.speed !== 'number' || !(d.speed >= 0)) errs.push('speed must be >= 0');
+  if (d.abilityIds !== undefined) {
+    if (!Array.isArray(d.abilityIds) || d.abilityIds.some((s) => typeof s !== 'string' || s.length === 0)) {
+      errs.push('abilityIds must be an array of non-empty strings');
+    }
+  }
+  if (d.immuneTo !== undefined) {
+    if (!Array.isArray(d.immuneTo) || d.immuneTo.some((t) => typeof t !== 'string' || !isDamageType(t))) {
+      errs.push('immuneTo must be an array of DamageType');
+    }
+  }
+  if (d.phase !== undefined && (typeof d.phase !== 'string' || !PHASE_ORDER.includes(d.phase as PhaseId))) {
+    errs.push(`phase must be one of ${PHASE_ORDER.join('|')}, got ${String(d.phase)}`);
+  }
+  if (d.kind === 'boss' && d.phase === undefined) {
+    errs.push('boss actors must declare an explicit initial phase (PhaseId)');
+  }
+  if (d.summonBehavior !== undefined) {
+    const sb = d.summonBehavior as Record<string, unknown>;
+    if (typeof sb !== 'object' || sb === null) {
+      errs.push('summonBehavior must be an object when present');
+    } else {
+      for (const k of ['armMs', 'pulseMs', 'lifespanMs', 'effectRange', 'attackEveryMs'] as const) {
+        if (sb[k] !== undefined && (typeof sb[k] !== 'number' || !((sb[k] as number) > 0))) {
+          errs.push(`summonBehavior.${k} must be > 0 when present`);
+        }
+      }
+      if (sb.abilityId !== undefined && (typeof sb.abilityId !== 'string' || sb.abilityId.length === 0)) {
+        errs.push('summonBehavior.abilityId must be a non-empty string when present');
+      }
+      if (sb.statusId !== undefined && (typeof sb.statusId !== 'string' || sb.statusId.length === 0)) {
+        errs.push('summonBehavior.statusId must be a non-empty string when present');
+      }
+    }
+  }
+  return errs;
+}
+
+// ---------------------------------------------------------------------------
+// Boss AI hints (read by engine/sim/ai.ts; content authors them per pattern)
+// ---------------------------------------------------------------------------
+
+/** Preferred player-distance band for a pattern (world units). */
+export interface AiRange {
+  min?: number;
+  max?: number;
+}
+
+/** Situation-dependent attractiveness of a pattern (see engine/sim/ai.ts). */
+export interface BossPatternAi {
+  range?: AiRange;
+  /** Base attractiveness (default 1). */
+  weight?: number;
+  farBonus?: number;
+  farAt?: number;
+  closeBonus?: number;
+  closeAt?: number;
+  addsPenalty?: number;
+  addsAt?: number;
+  allowRepeat?: boolean;
+  /** Per-pattern AI cooldown in ms: after a cast the boss will not pick it again for this long. */
+  cooldownMs?: number;
+  /**
+   * Intent affinities: how well this pattern serves each AI intent (e.g. { engage: 1.2,
+   * zone: 0.4 }). The decision engine adds intentScore × affinity to the pattern score.
+   */
+  intents?: Record<string, number>;
+  /**
+   * Decision CHAIN: after this pattern resolves, the next cast is planned as this
+   * pattern (if it is still phase-legal and off cooldown and its conditions hold).
+   * Full-profile brains only.
+   */
+  followUp?: AiFollowUp;
+}
+
+/** Planned follow-up cast (decision chain step). */
+export interface AiFollowUp {
+  patternId: string;
+  /** Only when the player was successfully pulled by this cast (hook combos). */
+  onlyIfPulled?: boolean;
+  /** Only when the player is frozen/stunned when the plan resolves. */
+  onlyIfFrozen?: boolean;
+  /**
+   * How long the plan stays armed (ms). Absent = decision-scoped: it must fire on the
+   * very next decision or it is dropped. Give it a TTL for plans that need time to
+   * ripen (e.g. a totem that has to stack a freeze first).
+   */
+  ttlMs?: number;
+}
+
+/**
+ * Forced-displacement spec ("hook"): on the beat's active window, player-team actors
+ * inside the danger area are dragged toward the caster.
+ */
+export interface PullSpec {
+  /** Only targets within this distance from the origin can be caught. */
+  maxRange: number;
+  /** If true (default), a target behind a blocking obstacle is NOT caught. */
+  requireLineOfSight?: boolean;
+  /** Duration of the drag in ms. */
+  pullMs: number;
+  /** The target stops this far from the caster (centre to centre). */
+  stopDistance: number;
+}
+
+// ---------------------------------------------------------------------------
+// Boss pattern definitions (Soulslike, data-driven)
+// ---------------------------------------------------------------------------
+
+export type ZoneShape = (
+  | { shape: 'circle'; radius: number }
+  | { shape: 'aabb'; w: number; h: number }
+  /** Sector with apex at the origin, facing +x before rotation. angleDeg = full opening. */
+  | { shape: 'cone'; radius: number; angleDeg: number }
+  /** Donut centered on the origin. */
+  | { shape: 'ring'; innerRadius: number; outerRadius: number }
+  /** Capsule from the origin along +x. */
+  | { shape: 'line'; length: number; width: number }
+  /**
+   * Two perpendicular bars crossing at the zone center (a plus sign): bar 1 along +x,
+   * bar 2 along +y, both `length` long and `width` thick. rotationDeg 0 → "+",
+   * rotationDeg 45 → "X". Used for alternating +/X lane patterns.
+   */
+  | { shape: 'cross'; length: number; width: number }
+  /**
+   * One bar through the zone center along +x: `length` long, `width` thick (a strip).
+   * Spin it with spinDegPerSec for rotating-beam patterns.
+   */
+  | { shape: 'bar'; length: number; width: number }
+) & {
+  /** Optional offset from the attack origin (safe segments are pattern-specific geometry). */
+  offset?: { x: number; y: number };
+  /** Rotation around the zone center in degrees (world coords, +y is screen-down). */
+  rotationDeg?: number;
+  /**
+   * Angular velocity in degrees per second, applied while the beat's telegraph runs
+   * (rotation = rotationDeg + spinDegPerSec * elapsedSeconds). Positive = clockwise in
+   * screen coords (+x toward +y). Used for rotating strip / cross patterns.
+   */
+  spinDegPerSec?: number;
+};
+
+/**
+ * Random safe-zone spawn rule: the safe circle appears somewhere NEAR the player,
+ * inside the intersection of the attack's danger circle around the origin and the
+ * playfield bounds around the origin. Resolved once per beat entry with the world's
+ * seeded RNG (deterministic for replays/tests).
+ */
+export interface SafeSpawnRule {
+  /** Radius of the spawned safe circle. */
+  radius: number;
+  /** Minimum center-to-center distance from the (first living) player. */
+  minDist: number;
+  /** Maximum center-to-center distance from the player ("slightly beside them"). */
+  maxDist: number;
+  /** Playfield rectangle centered on the attack origin the WHOLE circle must fit in. */
+  bounds?: { w: number; h: number };
+}
+
+/**
+ * One beat of a multi-stage pattern: telegraph (windup) → active (detonation).
+ * Geometry is relative to the attack origin (the boss position at the pattern start).
+ */
+export interface BossPatternStage {
+  telegraphMs: number; // > 0
+  activeMs: number; // > 0
+  dangerArea: ZoneShape;
+  safeSegments?: ZoneShape[];
+  execution?: boolean;
+  abilityId?: string;
+  /** Optional per-stage cue shown while THIS beat telegraphs. */
+  hint?: string;
+  /**
+   * Continuous damage: when set, the active window is a PERSISTENT damaging zone that
+   * hurts every `damageTickMs` (instead of a single detonation at the window start).
+   */
+  damageTickMs?: number;
+  /**
+   * When the spin runs: 'telegraph' (default — the zone spins while charging and hits
+   * once at detonation) or 'active' (the zone charges STILL, then spins and keeps
+   * damaging through the whole active window).
+   */
+  spinDuring?: 'telegraph' | 'active';
+  /** Random safe circle spawned near the player when this beat starts. */
+  safeSpawn?: SafeSpawnRule;
+  /** Summons spawned when this beat's telegraph starts (minions/deployables/hazards). */
+  summon?: SummonSpec[];
+  /**
+   * The caster is INVULNERABLE for the whole duration of this beat (telegraph +
+   * active): all damage is blocked and executions are rejected. The controller
+   * sets/clears actor.invulnerable automatically (also on leash reset / death).
+   */
+  invulnerableWhileCasting?: boolean;
+  /**
+   * Random active-window duration: rolled per beat entry, uniform in [min, max].
+   * The effective median is (min + max) / 2. Replaces `activeMs` when present.
+   */
+  randomActiveMs?: { min: number; max: number };
+  /** Forced displacement on the active window (hook/drag). See PullSpec. */
+  pull?: PullSpec;
+}
+
+/**
+ * A boss attack pattern describes: readable telegraph (telegraphMs) → danger area →
+ * optional safe segments relative to THIS attack → active hit window (activeMs) →
+ * recovery/opening (recoveryMs) that creates the punish window. Phase constraints are
+ * explicit PhaseId values — no zero-based implicit indexing.
+ *
+ * All timings are design data supplied by content; no live numbers are assumed here.
+ */
+export interface BossPatternDef {
+  id: string;
+  /** Explicit phases in which this pattern may be selected. Non-empty. */
+  phases: PhaseId[];
+  /** Readable windup before the active hit. > 0 (required for single-shot patterns) */
+  telegraphMs?: number;
+  /** Active hit window. > 0 (required for single-shot patterns) */
+  activeMs?: number;
+  /** Recovery / opening after the hit — the punish window. > 0 */
+  recoveryMs: number;
+  /** Pattern-specific danger geometry (required for single-shot patterns). */
+  dangerArea?: ZoneShape;
+  /** Safe areas relative to this attack; safety is pattern-specific, never permanent. */
+  safeSegments?: ZoneShape[];
+  /** Continuous damage (single-shot patterns): see BossPatternStage.damageTickMs. */
+  damageTickMs?: number;
+  /** Spin timing (single-shot patterns): see BossPatternStage.spinDuring. */
+  spinDuring?: 'telegraph' | 'active';
+  /** Random safe circle near the player (single-shot patterns): see SafeSpawnRule. */
+  safeSpawn?: SafeSpawnRule;
+  /** Summons spawned at telegraph start (single-shot patterns): see SummonSpec. */
+  summon?: SummonSpec[];
+  /** Caster invulnerability while this beat casts (single-shot patterns). */
+  invulnerableWhileCasting?: boolean;
+  /** Random active-window duration (single-shot patterns): see BossPatternStage.randomActiveMs. */
+  randomActiveMs?: { min: number; max: number };
+  /** Forced displacement on the active window (single-shot patterns): see PullSpec. */
+  pull?: PullSpec;
+  /**
+   * Multi-stage pattern: an ordered list of `telegraph → active` beats. Each stage has
+   * its own telegraph, geometry and hit. When present, it REPLACES the single-shot
+   * fields above (telegraphMs / activeMs / dangerArea / safeSegments / execution /
+   * abilityId are ignored for this pattern). The final recovery (recoveryMs) opens the
+   * punish window once, after the last stage.
+   */
+  stages?: BossPatternStage[];
+  /**
+   * If true, standing in the danger area at detonation may apply the explicit lethal
+   * execution rule. Optional and separate from ordinary damage. Absent = false.
+   */
+  execution?: boolean;
+  /** Optional ability reference for the active hit. */
+  abilityId?: string;
+  /**
+   * Aim the whole attack at the nearest living player-team actor when the telegraph
+   * starts: the zones are rotated by (aim angle). Shapes face +x before rotation.
+   */
+  aimAtPlayer?: boolean;
+  /**
+   * AI hints: how attractive this pattern is in a given situation (player distance,
+   * recent usage, adds). Absent = neutral (score 1).  See engine/sim/ai.ts.
+   */
+  ai?: BossPatternAi;
+  /** Player-facing cue shown while this pattern telegraphs (content data, not UI). */
+  hint?: string;
+}
+
+export function validateBossPatternDef(def: unknown): string[] {
+  const errs: string[] = [];
+  if (typeof def !== 'object' || def === null) return ['expected object'];
+  const d = def as Record<string, unknown>;
+  if (typeof d.id !== 'string' || d.id.length === 0) errs.push('id must be a non-empty string');
+  if (!Array.isArray(d.phases) || d.phases.length === 0) {
+    errs.push('phases must be a non-empty array of explicit PhaseId values');
+  } else {
+    for (const p of d.phases) {
+      if (typeof p !== 'string' || !PHASE_ORDER.includes(p as PhaseId)) {
+        errs.push(`phases contains unknown phase id ${String(p)}`);
+      }
+    }
+  }
+  if (typeof d.recoveryMs !== 'number' || !(d.recoveryMs > 0)) errs.push('recoveryMs must be > 0');
+  const hasStages = d.stages !== undefined;
+  if (!hasStages) {
+    for (const k of ['telegraphMs', 'activeMs'] as const) {
+      if (typeof d[k] !== 'number' || !(d[k] as number > 0)) errs.push(`${k} must be > 0 (or provide stages)`);
+    }
+  }
+  const zone = (z: unknown, path: string): void => {
+    if (typeof z !== 'object' || z === null) {
+      errs.push(`${path} must be an object`);
+      return;
+    }
+    const zz = z as Record<string, unknown>;
+    if (zz.offset !== undefined) {
+      const o = zz.offset as Record<string, unknown>;
+      if (typeof o !== 'object' || o === null || typeof o.x !== 'number' || typeof o.y !== 'number' || !Number.isFinite(o.x) || !Number.isFinite(o.y)) {
+        errs.push(`${path}.offset must be {x,y} finite numbers`);
+      }
+    }
+    if (zz.rotationDeg !== undefined && (typeof zz.rotationDeg !== 'number' || !Number.isFinite(zz.rotationDeg))) {
+      errs.push(`${path}.rotationDeg must be a finite number when present`);
+    }
+    if (zz.spinDegPerSec !== undefined && (typeof zz.spinDegPerSec !== 'number' || !Number.isFinite(zz.spinDegPerSec))) {
+      errs.push(`${path}.spinDegPerSec must be a finite number when present`);
+    }
+    if (zz.shape === 'circle') {
+      if (typeof zz.radius !== 'number' || !(zz.radius > 0)) errs.push(`${path}.radius must be > 0`);
+    } else if (zz.shape === 'aabb') {
+      if (typeof zz.w !== 'number' || !(zz.w > 0)) errs.push(`${path}.w must be > 0`);
+      if (typeof zz.h !== 'number' || !(zz.h > 0)) errs.push(`${path}.h must be > 0`);
+    } else if (zz.shape === 'cone') {
+      if (typeof zz.radius !== 'number' || !(zz.radius > 0)) errs.push(`${path}.radius must be > 0`);
+      if (typeof zz.angleDeg !== 'number' || !(zz.angleDeg > 0) || !(zz.angleDeg <= 360)) {
+        errs.push(`${path}.angleDeg must be in (0, 360]`);
+      }
+    } else if (zz.shape === 'ring') {
+      const inner = zz.innerRadius;
+      const outer = zz.outerRadius;
+      if (typeof inner !== 'number' || !(inner > 0)) errs.push(`${path}.innerRadius must be > 0`);
+      if (typeof outer !== 'number' || (typeof inner === 'number' && !(outer > inner))) {
+        errs.push(`${path}.outerRadius must be > innerRadius`);
+      }
+    } else if (zz.shape === 'line') {
+      if (typeof zz.length !== 'number' || !(zz.length > 0)) errs.push(`${path}.length must be > 0`);
+      if (typeof zz.width !== 'number' || !(zz.width > 0)) errs.push(`${path}.width must be > 0`);
+    } else if (zz.shape === 'cross') {
+      if (typeof zz.length !== 'number' || !(zz.length > 0)) errs.push(`${path}.length must be > 0`);
+      if (typeof zz.width !== 'number' || !(zz.width > 0)) errs.push(`${path}.width must be > 0`);
+    } else if (zz.shape === 'bar') {
+      if (typeof zz.length !== 'number' || !(zz.length > 0)) errs.push(`${path}.length must be > 0`);
+      if (typeof zz.width !== 'number' || !(zz.width > 0)) errs.push(`${path}.width must be > 0`);
+    } else {
+      errs.push(`${path}.shape must be 'circle' | 'aabb' | 'cone' | 'ring' | 'line' | 'cross' | 'bar'`);
+    }
+  };
+
+  /** Validate continuous-damage and spin-timing fields (stage or single-shot). */
+  const tickFields = (obj: Record<string, unknown>, path: string): void => {
+    if (obj.damageTickMs !== undefined) {
+      if (typeof obj.damageTickMs !== 'number' || !(obj.damageTickMs > 0)) {
+        errs.push(`${path}.damageTickMs must be > 0 when present`);
+      }
+    }
+    if (obj.spinDuring !== undefined && obj.spinDuring !== 'telegraph' && obj.spinDuring !== 'active') {
+      errs.push(`${path}.spinDuring must be 'telegraph' | 'active' when present`);
+    }
+    if (obj.invulnerableWhileCasting !== undefined && typeof obj.invulnerableWhileCasting !== 'boolean') {
+      errs.push(`${path}.invulnerableWhileCasting must be boolean when present`);
+    }
+    if (obj.summon !== undefined) {
+      if (!Array.isArray(obj.summon)) {
+        errs.push(`${path}.summon must be an array when present`);
+      } else {
+        obj.summon.forEach((sm, i) => {
+          const s2 = sm as Record<string, unknown>;
+          if (typeof s2 !== 'object' || s2 === null) {
+            errs.push(`${path}.summon[${i}] must be an object`);
+            return;
+          }
+          if (typeof s2.defId !== 'string' || s2.defId.length === 0) errs.push(`${path}.summon[${i}].defId must be a non-empty string`);
+          if (typeof s2.count !== 'number' || !Number.isInteger(s2.count) || s2.count < 1) {
+            errs.push(`${path}.summon[${i}].count must be a positive integer`);
+          }
+          for (const k of ['radius', 'jitter'] as const) {
+            if (s2[k] !== undefined && (typeof s2[k] !== 'number' || !((s2[k] as number) >= 0))) {
+              errs.push(`${path}.summon[${i}].${k} must be >= 0 when present`);
+            }
+          }
+          if (s2.placement !== undefined && s2.placement !== 'ring' && s2.placement !== 'random') {
+            errs.push(`${path}.summon[${i}].placement must be 'ring' | 'random' when present`);
+          }
+        });
+      }
+    }
+    if (obj.randomActiveMs !== undefined) {
+      const ra = obj.randomActiveMs as Record<string, unknown>;
+      if (typeof ra !== 'object' || ra === null) {
+        errs.push(`${path}.randomActiveMs must be an object when present`);
+      } else {
+        if (typeof ra.min !== 'number' || !(ra.min > 0)) errs.push(`${path}.randomActiveMs.min must be > 0`);
+        if (typeof ra.max !== 'number' || !(ra.max > 0)) errs.push(`${path}.randomActiveMs.max must be > 0`);
+        if (typeof ra.min === 'number' && typeof ra.max === 'number' && !(ra.max >= ra.min)) {
+          errs.push(`${path}.randomActiveMs.max must be >= min`);
+        }
+      }
+    }
+    if (obj.pull !== undefined) {
+      const pl = obj.pull as Record<string, unknown>;
+      if (typeof pl !== 'object' || pl === null) errs.push(`${path}.pull must be an object when present`);
+      else {
+        if (typeof pl.maxRange !== 'number' || !(pl.maxRange > 0)) errs.push(`${path}.pull.maxRange must be > 0`);
+        if (typeof pl.pullMs !== 'number' || !(pl.pullMs > 0)) errs.push(`${path}.pull.pullMs must be > 0`);
+        if (typeof pl.stopDistance !== 'number' || !(pl.stopDistance >= 0)) errs.push(`${path}.pull.stopDistance must be >= 0`);
+        if (pl.requireLineOfSight !== undefined && typeof pl.requireLineOfSight !== 'boolean') {
+          errs.push(`${path}.pull.requireLineOfSight must be boolean when present`);
+        }
+      }
+    }
+    if (obj.safeSpawn !== undefined) {
+      const ss = obj.safeSpawn as Record<string, unknown>;
+      if (typeof ss !== 'object' || ss === null) {
+        errs.push(`${path}.safeSpawn must be an object when present`);
+        return;
+      }
+      for (const k of ['radius', 'minDist', 'maxDist'] as const) {
+        if (typeof ss[k] !== 'number' || !(ss[k] as number >= 0)) errs.push(`${path}.safeSpawn.${k} must be >= 0`);
+      }
+      if (typeof ss.radius === 'number' && !(ss.radius > 0)) errs.push(`${path}.safeSpawn.radius must be > 0`);
+      if (typeof ss.minDist === 'number' && typeof ss.maxDist === 'number' && !(ss.maxDist >= ss.minDist)) {
+        errs.push(`${path}.safeSpawn.maxDist must be >= minDist`);
+      }
+      if (ss.bounds !== undefined) {
+        const b = ss.bounds as Record<string, unknown>;
+        if (typeof b !== 'object' || b === null || typeof b.w !== 'number' || typeof b.h !== 'number' || !(b.w > 0) || !(b.h > 0)) {
+          errs.push(`${path}.safeSpawn.bounds must be {w,h} with positive numbers`);
+        }
+      }
+    }
+  };
+  if (hasStages) {
+    if (!Array.isArray(d.stages) || d.stages.length === 0) {
+      errs.push('stages must be a non-empty array when present');
+    } else {
+      d.stages.forEach((st, i) => {
+        if (typeof st !== 'object' || st === null) {
+          errs.push(`stages[${i}] must be an object`);
+          return;
+        }
+        const sst = st as Record<string, unknown>;
+        for (const k of ['telegraphMs', 'activeMs'] as const) {
+          if (typeof sst[k] !== 'number' || !(sst[k] as number > 0)) errs.push(`stages[${i}].${k} must be > 0`);
+        }
+        zone(sst.dangerArea, `stages[${i}].dangerArea`);
+        if (sst.safeSegments !== undefined) {
+          if (!Array.isArray(sst.safeSegments)) errs.push(`stages[${i}].safeSegments must be an array when present`);
+          else sst.safeSegments.forEach((sg, j) => zone(sg, `stages[${i}].safeSegments[${j}]`));
+        }
+        if (sst.execution !== undefined && typeof sst.execution !== 'boolean') {
+          errs.push(`stages[${i}].execution must be boolean when present`);
+        }
+        if (sst.abilityId !== undefined && (typeof sst.abilityId !== 'string' || sst.abilityId.length === 0)) {
+          errs.push(`stages[${i}].abilityId must be a non-empty string when present`);
+        }
+        if (sst.hint !== undefined && (typeof sst.hint !== 'string' || sst.hint.length === 0)) {
+          errs.push(`stages[${i}].hint must be a non-empty string when present`);
+        }
+        tickFields(sst, `stages[${i}]`);
+      });
+    }
+    // A stage pattern's recovery is still required (the punish window); single-shot
+    // timing fields are ignored but not validated when stages are present.
+  } else {
+    zone(d.dangerArea, 'dangerArea');
+    tickFields(d, 'pattern');
+    if (d.safeSegments !== undefined) {
+      if (!Array.isArray(d.safeSegments)) errs.push('safeSegments must be an array when present');
+      else d.safeSegments.forEach((s, i) => zone(s, `safeSegments[${i}]`));
+    }
+    if (d.execution !== undefined && typeof d.execution !== 'boolean') {
+      errs.push('execution must be boolean when present');
+    }
+    if (d.abilityId !== undefined && (typeof d.abilityId !== 'string' || d.abilityId.length === 0)) {
+      errs.push('abilityId must be a non-empty string when present');
+    }
+  }
+  if (d.aimAtPlayer !== undefined && typeof d.aimAtPlayer !== 'boolean') {
+    errs.push('aimAtPlayer must be boolean when present');
+  }
+  if (d.ai !== undefined) {
+    const ai = d.ai as Record<string, unknown>;
+    if (typeof ai !== 'object' || ai === null) errs.push('ai must be an object when present');
+    else {
+      for (const k of ['weight', 'farBonus', 'farAt', 'closeBonus', 'closeAt', 'addsPenalty', 'addsAt', 'cooldownMs'] as const) {
+        if (ai[k] !== undefined && (typeof ai[k] !== 'number' || !Number.isFinite(ai[k] as number))) {
+          errs.push(`ai.${k} must be a finite number when present`);
+        }
+      }
+      if (ai.allowRepeat !== undefined && typeof ai.allowRepeat !== 'boolean') errs.push('ai.allowRepeat must be boolean when present');
+      if (ai.cooldownMs !== undefined && (typeof ai.cooldownMs !== 'number' || !(ai.cooldownMs >= 0))) errs.push('ai.cooldownMs must be a number >= 0');
+      if (ai.intents !== undefined) {
+        const it = ai.intents as Record<string, unknown>;
+        if (typeof it !== 'object' || it === null) errs.push('ai.intents must be an object when present');
+        else {
+          for (const [k, v] of Object.entries(it)) {
+            if (typeof v !== 'number' || !Number.isFinite(v)) errs.push(`ai.intents.${k} must be a finite number`);
+          }
+        }
+      }
+      if (ai.followUp !== undefined) {
+        const fu = ai.followUp as Record<string, unknown>;
+        if (typeof fu !== 'object' || fu === null) errs.push('ai.followUp must be an object when present');
+        else {
+          if (typeof fu.patternId !== 'string' || fu.patternId.length === 0) errs.push('ai.followUp.patternId must be a non-empty string');
+          for (const k of ['onlyIfPulled', 'onlyIfFrozen'] as const) {
+            if (fu[k] !== undefined && typeof fu[k] !== 'boolean') errs.push(`ai.followUp.${k} must be boolean when present`);
+          }
+          if (fu.ttlMs !== undefined && (typeof fu.ttlMs !== 'number' || !(fu.ttlMs > 0))) errs.push('ai.followUp.ttlMs must be a number > 0');
+        }
+      }
+      if (ai.range !== undefined) {
+        const r = ai.range as Record<string, unknown>;
+        if (typeof r !== 'object' || r === null) errs.push('ai.range must be an object when present');
+        else {
+          for (const k of ['min', 'max'] as const) {
+            if (r[k] !== undefined && (typeof r[k] !== 'number' || !(r[k] as number >= 0))) errs.push(`ai.range.${k} must be a number >= 0`);
+          }
+          if (typeof r.min === 'number' && typeof r.max === 'number' && !(r.max >= r.min)) errs.push('ai.range.max must be >= min');
+        }
+      }
+    }
+  }
+  if (d.hint !== undefined && (typeof d.hint !== 'string' || d.hint.length === 0)) {
+    errs.push('hint must be a non-empty string when present');
+  }
+  return errs;
+}
+
+// ---------------------------------------------------------------------------
+// Definition set: registries + cross-reference validation
+// ---------------------------------------------------------------------------
+
+export interface DefinitionSet {
+  statuses: Registry<StatusDef>;
+  abilities: Registry<AbilityDef>;
+  actors: Registry<ActorDef>;
+  bossPatterns: Registry<BossPatternDef>;
+  /** Returns [] if every cross-reference resolves; otherwise a list of problems. */
+  validateReferences(): string[];
+}
+
+const wrap = (fn: (def: unknown) => string[]) =>
+  (def: unknown): string | null => {
+    const e = fn(def);
+    return e.length ? e.join('; ') : null;
+  };
+
+export function createDefinitionSet(): DefinitionSet {
+  const statuses = new Registry<StatusDef>(wrap(validateStatusDef));
+  const abilities = new Registry<AbilityDef>(wrap(validateAbilityDef));
+  const actors = new Registry<ActorDef>(wrap(validateActorDef));
+  const bossPatterns = new Registry<BossPatternDef>(wrap(validateBossPatternDef));
+
+  return {
+    statuses,
+    abilities,
+    actors,
+    bossPatterns,
+    validateReferences(): string[] {
+      const errs: string[] = [];
+      // ability → statuses
+      errs.push(
+        ...abilities.checkRefs((a) => a.appliesStatusIds ?? [], statuses as unknown as Registry<{ id: string }>),
+      );
+      // actor → abilities
+      errs.push(
+        ...actors.checkRefs((a) => a.abilityIds ?? [], abilities as unknown as Registry<{ id: string }>),
+      );
+      // boss pattern → abilities (single-shot + every stage)
+      errs.push(
+        ...bossPatterns.checkRefs((p) => {
+          const refs: string[] = [];
+          if (p.abilityId) refs.push(p.abilityId);
+          for (const st of p.stages ?? []) if (st.abilityId) refs.push(st.abilityId);
+          return refs;
+        }, abilities as unknown as Registry<{ id: string }>),
+      );
+      // boss pattern follow-up (decision chain) → boss patterns
+      errs.push(
+        ...bossPatterns.checkRefs((p) => (p.ai?.followUp ? [p.ai.followUp.patternId] : []), bossPatterns as unknown as Registry<{ id: string }>),
+      );
+      // boss pattern → summon actor defs (minions / deployables / hazards)
+      errs.push(
+        ...bossPatterns.checkRefs((p) => {
+          const refs: string[] = [];
+          for (const sm of p.summon ?? []) refs.push(sm.defId);
+          for (const st of p.stages ?? []) for (const sm of st.summon ?? []) refs.push(sm.defId);
+          return refs;
+        }, actors as unknown as Registry<{ id: string }>),
+      );
+      // actor summonBehavior.abilityId → abilities
+      errs.push(
+        ...actors.checkRefs((a) => (a.summonBehavior?.abilityId ? [a.summonBehavior.abilityId] : []), abilities as unknown as Registry<{ id: string }>),
+      );
+      // actor summonBehavior.statusId → statuses
+      errs.push(
+        ...actors.checkRefs((a) => (a.summonBehavior?.statusId ? [a.summonBehavior.statusId] : []), statuses as unknown as Registry<{ id: string }>),
+      );
+      // status → freeze status
+      errs.push(
+        ...statuses.checkRefs((s) => (s.freezeStatusId ? [s.freezeStatusId] : []), statuses as unknown as Registry<{ id: string }>),
+      );
+      return errs;
+    },
+  };
+}

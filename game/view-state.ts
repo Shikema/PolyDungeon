@@ -1,0 +1,58 @@
+// game/view-state.ts
+// The renderer's ONLY input: a map-agnostic view model. Renderers never see map
+// internals — they draw exactly what ViewState describes.
+
+import type { ZoneShape } from '../engine/core/definitions.js';
+
+export interface ViewZone {
+  shape: ZoneShape;
+  /** World-space center of the zone. */
+  offset?: { x: number; y: number };
+  color: 'danger' | 'safe' | 'status-slow' | 'status-burn' | 'ideas' | 'link';
+  label?: string;
+  /** Telegraph growth (0..1): radius is shown as fullR * growth. Only for circles. */
+  radius: number;
+  /** Uniform growth factor for non-circle shapes (telegraph). 1 = full size. */
+  scale?: number;
+  /** Draw the bright boundary/outline (default true). The growing fill core sets false. */
+  outline?: boolean;
+  opacity: number;
+}
+
+export interface ViewActor {
+  id: string;
+  kind: 'player' | 'boss' | 'dummy' | 'minion' | 'hazard' | 'deployable';
+  x: number;
+  y: number;
+  /** Half-size in world units (visual square). */
+  half: number;
+  color: number; // hex
+  alive: boolean;
+  /** Attack animation nudge 0..1 (optional scale bump). */
+  pulse?: number;
+}
+
+/** A blocking wall from the world's obstacle list (drawn as a dark block). */
+export interface ViewWall {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface ViewState {
+  arena: { w: number; h: number };
+  /** Camera focus (player position) — large maps follow it instead of fitting all. */
+  focus: { x: number; y: number };
+  /**
+   * Optional rectangle that must be fully visible (e.g. the boss court while the fight
+   * is armed). When present, renderers FIT this rect on screen instead of following
+   * the player with a small window.
+   */
+  focusRect?: { x: number; y: number; w: number; h: number };
+  timeMs: number;
+  actors: ViewActor[];
+  zones: ViewZone[];
+  walls: ViewWall[];
+  hud: { title: string; lines: Array<[string, string]>; msg: string };
+}
