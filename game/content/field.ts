@@ -10,6 +10,7 @@
 
 import type { AbilityDef, ActorDef, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
 import type { Obstacle } from '../../engine/sim/world.js';
+import { CURSE_BLESS_STATUSES } from './statuses.js';
 
 // ---------------------------------------------------------------------------
 // Arena + player
@@ -270,6 +271,7 @@ export const FIELD_STATUSES: StatusDef[] = [
   { id: 'burning', kind: 'burn', durationMs: 3000, tick: { everyMs: 1000, amount: 2, damageType: 'magical' } },
   // Perfect dodge (Q8): +30% speed and an instant attack-cooldown refund.
   { id: 'adrenaline', kind: 'buff', durationMs: 2000, modifiers: { speedMult: 1.3 } },
+  ...CURSE_BLESS_STATUSES,
 ];
 
 export const FIELD_ABILITIES: AbilityDef[] = [

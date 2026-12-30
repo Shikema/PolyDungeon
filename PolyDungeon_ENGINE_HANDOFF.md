@@ -1554,7 +1554,8 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
 
 - **Реализовано:** Q3 (composite `dangerAreas`, intersection-safe mode, `lane_ring` content),
   Q5 (phase-3 lava ring и leash reset), Q6 (charge spikes, temporary walls и knockback),
-  Q7 (arena modifier catalog, elemental surge, slippery floor и echo), perfect dodge по Q8.
+  Q7 (arena modifier catalog, elemental surge, slippery floor и echo), perfect dodge по Q8,
+  cursed/blessed (10 с, refresh-only, faction-checked explicit events) и отдельный manual test range.
 - **Частично / с явным объёмом:** stagger по Q8 отложен; Q9 реализован как opt-in LOS для ordinary
   boss damage (`detonate` и `tickDamage`, `bolt_hit`/`hook_hit`), а не как универсальный LOS для
   execution или всех damage sources.
@@ -1564,9 +1565,12 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
   армируется только после consumption текущего `viaChain`-шага. Это не group coordination/adaptive
   behavior и не big-bang Deep AI core. Текущий AI v2 (`AiSituation`/`AiMemory`, профили
   `basic`/`full`, скоринг и `followUp`) остаётся фундаментом для последовательных апгрейдов;
-  Q4 и последующий Q10 могут служить интеграционными проверками этих апгрейдов.
-- **Не реализовано:** Q4 статусные правила-поля, Q10 elite content на том же controller и Q11
-  rogue-награда после боя.
+  Q10 и последующие контентные milestones могут служить интеграционными проверками этих апгрейдов.
+  Recursive `followUp.next` есть в engine/unit tests, но текущий field content использует только
+  single-step plans.
+- **Не реализовано:** кровотечение из Q4, Q10 elite content на том же controller и Q11
+  rogue-награда после боя. Cursed/blessed из Q4 реализованы; Deep AI, group coordination и
+  adaptive AI по-прежнему не реализованы.
 
 **Ситуативные способности, которые ещё не реализованы как generic abilities:** конус-толчок/knockback;
 гравитационная воронка; блинк/обмен позициями; зеркальный двойник; замедление времени;

@@ -45,6 +45,17 @@ export interface StatusDef {
   tick?: StatusTickDef;
   /** undefined = uncapped. LIVE CAPS ARE UNDECIDED; see config.INACTIVE_PROPOSAL only. */
   maxStacks?: number;
+  /**
+   * Optional stack policy. `refresh` keeps one stack and renews the duration;
+   * `stack` (the default) preserves the existing stacking behavior.
+   */
+  stacking?: 'refresh' | 'stack';
+  /**
+   * Optional faction restriction for explicit status application. The source must
+   * be an actor present in the world (including a summon); opposing targets the
+   * other team, allied targets the source's own team. Other statuses are source-agnostic.
+   */
+  factionTarget?: 'opposing' | 'allied';
   /** Optional stat modifiers active while the status lasts. */
   modifiers?: StatusModifiers;
   /**
@@ -76,6 +87,12 @@ export function validateStatusDef(def: unknown): string[] {
     if (typeof d.maxStacks !== 'number' || !Number.isInteger(d.maxStacks) || d.maxStacks < 1) {
       errs.push('maxStacks must be a positive integer when present');
     }
+  }
+  if (d.stacking !== undefined && d.stacking !== 'refresh' && d.stacking !== 'stack') {
+    errs.push("stacking must be 'refresh' or 'stack' when present");
+  }
+  if (d.factionTarget !== undefined && d.factionTarget !== 'opposing' && d.factionTarget !== 'allied') {
+    errs.push("factionTarget must be 'opposing' or 'allied' when present");
   }
   if (d.perStack !== undefined && typeof d.perStack !== 'boolean') {
     errs.push('perStack must be boolean when present');

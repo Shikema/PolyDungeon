@@ -307,10 +307,25 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       if (!def) {
         return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `unknown status '${event.statusId}'`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
       }
+      // Faction-bound statuses are deliberately not zone/debug pseudo-source
+      // effects. A source must be an actor present in the world; summoned actors
+      // are actors too and therefore use the same explicit event path.
+      if (def.factionTarget) {
+        const source = findActor(world, event.sourceId);
+        if (!source) {
+          return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `status '${event.statusId}' requires an actor or summon source`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
+        }
+        const factionMatches = def.factionTarget === 'opposing'
+          ? target.team !== source.team
+          : target.team === source.team;
+        if (!factionMatches) {
+          return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `status '${event.statusId}' has an invalid faction target`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
+        }
+      }
       const existing = target.components.statuses?.find((s) => s.statusId === event.statusId);
       // Live status caps are UNDECIDED. Only an explicitly defined cap on the DEF is
       // honored here; no proposal value is applied as live balance.
-      if (def.maxStacks !== undefined && existing) {
+      if (def.maxStacks !== undefined && existing && def.stacking !== 'refresh') {
         const add = event.stacks ?? 1;
         if (existing.stacks + add > def.maxStacks) {
           return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'stack cap reached', sourceId: event.sourceId, abilityId: event.abilityId, attribution };
@@ -333,6 +348,7 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       }
       if (def.modifiers) res.modifiers = { ...def.modifiers };
       if (def.perStack) res.perStack = true;
+      if (def.stacking) res.stacking = def.stacking;
       if (def.stunAtStacks !== undefined) res.stunAtStacks = def.stunAtStacks;
       // Freeze-into-stun: this application would reach the threshold → consume later
       // in apply() and apply the freeze status through the same result path.
@@ -458,7 +474,7 @@ export function apply(result: CombatResult, world: World): void {
       const existing = target.components.statuses.find((s) => s.statusId === result.statusId);
       if (existing) {
         existing.remainingMs = Math.max(existing.remainingMs, result.durationMs ?? existing.remainingMs);
-        existing.stacks += 1;
+        if (result.stacking !== 'refresh') existing.stacks += 1;
         if (existing.remainingMs <= 0) existing.remainingMs = result.durationMs ?? existing.remainingMs;
         if (!existing.modifiers && result.modifiers) existing.modifiers = result.modifiers;
         if (result.perStack) existing.perStack = true;

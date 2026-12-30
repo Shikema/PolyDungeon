@@ -14,6 +14,8 @@ import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, damageEvent } from '../engine/core/events.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
+import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
+import { summonDebugActor } from './debug-content.js';
 
 const SAVE_KEY = 'polydungeon.session.v1';
 
@@ -185,9 +187,16 @@ function main(): void {
     { label: 'Hub training portal', x: -10, y: 0, sceneId: 'hub' },
     { label: 'Hub trial portal', x: 10, y: 0, sceneId: 'hub' },
     { label: 'Hub boss portal', x: 0, y: 0, sceneId: 'hub' },
+    { label: 'Hub manual portal', x: 0, y: -8, sceneId: 'hub' },
     { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
     { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
     { label: 'Dummy range', x: 0, y: 9, sceneId: 'training' },
+    { label: 'Manual test range', x: -20, y: 16, sceneId: 'manual' },
+    { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
+    { label: 'Manual chill', x: -12, y: 14, sceneId: 'manual' },
+    { label: 'Manual burn', x: 0, y: 14, sceneId: 'manual' },
+    { label: 'Manual frozen', x: 12, y: 14, sceneId: 'manual' },
+    { label: 'Manual damage/safe', x: 12, y: 2, sceneId: 'manual' },
     { label: 'Trial danger', x: 10, y: 0, sceneId: 'trial' },
     { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },
     { label: 'Boss arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'boss' },
@@ -218,11 +227,39 @@ function main(): void {
       session.runtime.state.portalConsumed = false;
     },
     getTeleports: () => teleports,
-    applyTestStatus: (statusId) => {
-      session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId: 'debug', targetId: 'player', statusId }));
+    getSummons: () => MANUAL_DEBUG_ACTOR_BUTTONS,
+    summon: (defId) => {
+      const result = summonDebugActor(session, defId);
+      if (!result.ok) showNotice(`Не удалось призвать: ${result.reason ?? 'unknown error'}`);
+      else showNotice(`Призван ${result.id}.`, 'info');
     },
-    applyTestDamage: (amount) => {
-      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount }));
+    applyTestStatus: (statusId, source = 'debug') => {
+      let sourceId: string = source;
+      let targetId = 'player';
+      if (statusId === 'cursed' || statusId === 'blessed') {
+        if (source === 'player') {
+          sourceId = 'player';
+          targetId = statusId === 'blessed'
+            ? 'player'
+            : session.targets.find((target) => target.alive && session.world.actors.get(target.id) === target)?.id ?? '';
+        } else if (source === 'enemy') {
+          const enemy = session.targets.find((target) => target.alive && target.team === 'enemy' && session.world.actors.get(target.id) === target);
+          if (!enemy) {
+            showNotice('Нет живого врага для debug-источника.', 'info');
+            return;
+          }
+          sourceId = enemy.id;
+          targetId = 'player';
+        }
+      }
+      if (!sourceId || !targetId) {
+        showNotice('Нет живой цели для debug-статуса.', 'info');
+        return;
+      }
+      session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId, targetId, statusId }));
+    },
+    applyTestDamage: (amount, damageType = 'physical') => {
+      session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType, amount }));
     },
     killPlayer: () => {
       session.pipe.resolveEvent(session.world, damageEvent({ sourceId: 'debug', targetId: 'player', damageType: 'physical', amount: 99999 }));

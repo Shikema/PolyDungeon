@@ -58,6 +58,8 @@ export interface StatusResult {
   modifiers?: StatusModifiers;
   /** Stack-scaling rule folded from the definition at preview time. */
   perStack?: boolean;
+  /** Stack policy folded from the definition at preview time. */
+  stacking?: 'refresh' | 'stack';
   /** Freeze threshold folded from the definition at preview time. */
   stunAtStacks?: number;
   /**

@@ -252,6 +252,51 @@ try {
   await page.waitForTimeout(400);
   ok((await currentScene(page)) === 'hub', 'boss return portal brings the player back to the hub');
 
+  // The separate manual range is reachable through its real hub portal. Pause
+  // before using debug combat buttons so the pure-damage assertion is exact.
+  await openDebug(page);
+  await debugClick(page, 'Hub manual portal');
+  await closeDebug(page);
+  await page.waitForTimeout(400);
+  ok((await currentScene(page)) === 'manual', 'hub opens the separate manual test range');
+  const manualBoot = await page.evaluate(() => ({
+    hud: document.querySelector('.hud')?.textContent ?? '',
+    targetDefs: window.__pd.session.targets.map((target) => target.defId),
+    zones: window.__pd.session.scenes.get('manual')?.def.zones?.map((zone) => zone.kind) ?? [],
+  }));
+  ok(manualBoot.hud.includes('Manual test range'), 'manual range HUD identifies the new location');
+  const expectedManualEnemies = ['training_dummy', 'dummy', 'trial_guard', 'trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler', 'warden'];
+  ok(expectedManualEnemies.every((defId) => manualBoot.targetDefs.includes(defId)), 'manual range places every existing ordinary enemy entity');
+  ok(manualBoot.zones.includes('status') && manualBoot.zones.includes('damage') && manualBoot.zones.includes('safe'), 'manual range includes status, damage and safe polygons');
+
+  await openDebug(page);
+  await debugClick(page, 'Pause');
+  await debugClick(page, 'Manual summon pad');
+  await debugClick(page, 'Summon Adjutant');
+  const summoned = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const instance = [...(session.world.summons?.byId.values() ?? [])].at(-1);
+    return instance ? { id: instance.id, kind: instance.kind, target: session.targets.some((target) => target.id === instance.id) } : null;
+  });
+  ok(summoned?.kind === 'minion' && summoned.target, 'debug button summons an existing adjutant and registers it as a target');
+  await debugClick(page, 'Apply cursed to target');
+  await debugClick(page, 'Apply blessed to self');
+  await debugClick(page, 'Enemy curses player');
+  const manualStatuses = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const playerStatuses = session.player.components.statuses?.map((status) => status.statusId) ?? [];
+    const cursedTargets = session.targets.filter((target) => target.components.statuses?.some((status) => status.statusId === 'cursed')).length;
+    return { playerStatuses, cursedTargets };
+  });
+  ok(manualStatuses.playerStatuses.includes('blessed') && manualStatuses.playerStatuses.includes('cursed'), 'debug buttons apply blessed and enemy-sourced cursed through explicit events');
+  ok(manualStatuses.cursedTargets > 0, 'player-sourced cursed applies to an opposing-faction target');
+  const hpBeforePure = await playerHp(page);
+  await debugClick(page, 'Damage self pure 25');
+  const hpAfterPure = await playerHp(page);
+  ok(hpBeforePure - hpAfterPure === 25, 'pure damage keeps its exemption while cursed/blessed are active');
+  await debugClick(page, 'Pause');
+  await closeDebug(page);
+
   // Browser persistence uses the same JSON snapshot as the unit tests, including
   // actors that are currently suspended in an unloaded chunk.
   const saveLoad = await page.evaluate(() => {

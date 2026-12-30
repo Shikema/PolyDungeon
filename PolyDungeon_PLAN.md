@@ -621,9 +621,13 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          требует нахождения игрока во всех safe segments, а legacy `dangerArea` сохраняет union-safe
          поведение. `lane_ring` в phase_2/3 — игровой пример; detonation, persistent ticks, pull,
          perfect dodge, safeSpawn и view-model поддерживают композит.
-     Q4. **Статусные правила-поля — не реализовано:** «проклятие» (получаешь ×1.3, наносишь ×1.2),
-         «кровотечение» (движение в красной зоне добавляет стак) — через существующий
-         statusApply + damageTaken/DealtMultiplier.
+     Q4. **Cursed/blessed — реализовано; кровотечение — не реализовано:** `cursed`
+         (наносишь ×0.8, получаешь ×1.3) и `blessed` (наносишь ×1.2, получаешь ×0.8)
+         длятся 10 с, повторное применение только обновляет duration. Они активируются
+         только explicit `statusApply` от actor/summon: cursed — opposing faction,
+         blessed — own faction. Pure damage остаётся exempt. Историческое значение
+         curse outgoing ×1.2 из старой версии Q4 больше не используется. «Кровотечение»
+         (движение в красной зоне добавляет стак) ещё не реализовано.
      Q5. **Живая арена — реализовано:** на phase_3 `stepField` спавнит `FIELD_LAVA_SPEC`
          (lava pool ring outside the safe rectangle), pools пульсируют уроном, а leash/reset
          удаляет кольцо и сбрасывает `fight.lavaLaid`.
@@ -658,10 +662,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
          `followUp.next`; следующий шаг армируется только после consumption текущего `viaChain`-шага.
          Это не group coordination/adaptive behavior и не big-bang Deep AI core. Текущий AI v2
          (`AiSituation`/`AiMemory`, профили `basic`/`full`, скоринг и `followUp`) остаётся фундаментом
-         для последовательных апгрейдов; Q4 и последующий Q10 могут служить интеграционными
-         проверками этих апгрейдов.
+         для последовательных апгрейдов; Q10 и последующие контентные milestones могут служить
+         интеграционными проверками этих апгрейдов.
 
-     Актуальная очередь: Q4, Q10, Q11; отдельный milestone — Deep AI core;
+     Актуальная очередь: Q10, Q11 (кровотечение из Q4 останется отдельной идеей); отдельный milestone — Deep AI core;
      bounded multi-step `followUp.next` increment реализован;
      stagger по Q8 остаётся отдельной отложенной задачей.
 

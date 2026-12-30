@@ -1,15 +1,27 @@
 // game/content/scenes.ts
-// The replacement map: a small hub with three portals, a mechanics range, a
-// crossfire trial and the restored legacy boss arena. All rules remain in engine/;
+// The replacement map: a small hub with four portals, a mechanics range, a
+// crossfire trial, a separate manual test range and the restored legacy boss arena.
+// All rules remain in engine/;
 // this file is content data only.
 
 import type { AbilityDef, ActorDef, StatusDef } from '../../engine/core/definitions.js';
 import { createEnemyAssembly } from '../../engine/core/assembly.js';
 import type { SceneCatalog, SceneDef } from '../../engine/core/scene.js';
-import { BOSS_ARENA_SPAWN, BOSS_COURT, FIELD_ARENA, bossCourtObstacles } from './field.js';
+import {
+  BOSS_ARENA_SPAWN,
+  BOSS_COURT,
+  FIELD_ARENA,
+  FIELD_ABILITIES,
+  FIELD_BOSS,
+  FIELD_DUMMY,
+  FIELD_SUMMONS,
+  bossCourtObstacles,
+} from './field.js';
 import { WORLD_BIPED, WORLD_CRAWLER, WORLD_FLYER, WORLD_QUADRUPED } from './skeletons.js';
+import { CURSE_BLESS_STATUSES } from './statuses.js';
 
 export const BOSS_SCENE_ID = 'boss';
+export const MANUAL_SCENE_ID = 'manual';
 
 export const WORLD_PLAYER: ActorDef = {
   id: 'world_hero',
@@ -77,6 +89,11 @@ export const WORLD_ACTOR_DEFS: ActorDef[] = [
   WORLD_QUADRUPED,
   WORLD_FLYER,
   WORLD_CRAWLER,
+  // Reuse the existing boss and summon entities in the manual test range. The
+  // legacy boss scene still uses its own FieldSession definitions/controller.
+  FIELD_BOSS,
+  FIELD_DUMMY,
+  ...FIELD_SUMMONS,
 ];
 
 export const WORLD_STATUSES: StatusDef[] = [
@@ -96,6 +113,7 @@ export const WORLD_STATUSES: StatusDef[] = [
     durationMs: 3000,
     tick: { everyMs: 1000, amount: 2, damageType: 'magical' },
   },
+  ...CURSE_BLESS_STATUSES,
 ];
 
 export const WORLD_PLAYER_ATTACK_RANGE = 1.7;
@@ -113,6 +131,9 @@ export const WORLD_ABILITIES: AbilityDef[] = [
     animationId: 'slash',
     autoCast: true,
   },
+  // The manual range reuses the existing summon behaviors. Keep the world slash
+  // definition authoritative and register the other legacy ability ids once.
+  ...FIELD_ABILITIES.filter((ability) => ability.id !== 'slash'),
 ];
 
 const hub: SceneDef = {
@@ -129,6 +150,7 @@ const hub: SceneDef = {
     { id: 'hub_training_sign', text: 'TRAINING', pos: { x: -10, y: -4 }, color: '#93c5fd', size: 0.9 },
     { id: 'hub_trial_sign', text: 'CROSSFIRE', pos: { x: 10, y: -4 }, color: '#93c5fd', size: 0.9 },
     { id: 'hub_boss_sign', text: 'BOSS ARENA', pos: { x: 0, y: -4 }, color: '#c4b5fd', size: 0.9 },
+    { id: 'hub_manual_sign', text: 'MANUAL TEST', pos: { x: 0, y: -12 }, color: '#fbbf24', size: 0.9 },
   ],
   portals: [
     {
@@ -151,6 +173,13 @@ const hub: SceneDef = {
       area: { shape: 'rect', x: 0, y: 0, w: 4, h: 4 },
       toSceneId: BOSS_SCENE_ID,
       spawn: { ...BOSS_ARENA_SPAWN },
+    },
+    {
+      id: 'hub_to_manual',
+      label: 'Manual test range',
+      area: { shape: 'rect', x: 0, y: -8, w: 4, h: 4 },
+      toSceneId: MANUAL_SCENE_ID,
+      spawn: { x: -25, y: 19 },
     },
   ],
 };
@@ -245,6 +274,93 @@ const trial: SceneDef = {
   ],
 };
 
+const manual: SceneDef = {
+  id: MANUAL_SCENE_ID,
+  label: 'Manual test range',
+  bounds: { minX: -30, minY: -24, maxX: 30, maxY: 24 },
+  spawn: { x: -25, y: 19 },
+  zones: [
+    {
+      id: 'manual_chill',
+      label: 'Chill · stacks freeze at 5',
+      area: { shape: 'rect', x: -12, y: 14, w: 10, h: 8 },
+      kind: 'status',
+      statusId: 'chilled',
+      removesStatusIds: ['burning'],
+      applyEveryMs: 700,
+    },
+    {
+      id: 'manual_burn',
+      label: 'Burn · damage over time',
+      area: { shape: 'rect', x: 0, y: 14, w: 10, h: 8 },
+      kind: 'status',
+      statusId: 'burning',
+      removesStatusIds: ['chilled', 'frozen'],
+      applyEveryMs: 700,
+    },
+    {
+      id: 'manual_frozen',
+      label: 'Frozen · stun',
+      area: { shape: 'rect', x: 12, y: 14, w: 10, h: 8 },
+      kind: 'status',
+      statusId: 'frozen',
+      removesStatusIds: ['chilled', 'burning'],
+      applyEveryMs: 1200,
+    },
+    {
+      id: 'manual_damage',
+      label: 'Damage polygon',
+      area: { shape: 'circle', x: 12, y: 2, radius: 5 },
+      kind: 'damage',
+      damage: { amount: 5, damageType: 'physical' },
+      applyEveryMs: 600,
+    },
+    {
+      id: 'manual_safe',
+      label: 'Safe core · damage suppressed',
+      area: { shape: 'circle', x: 12, y: 2, radius: 2 },
+      kind: 'safe',
+    },
+    { id: 'manual_practice_safe', label: 'Safe practice island', area: { shape: 'circle', x: -23, y: 10, radius: 3 }, kind: 'safe' },
+    { id: 'manual_dummies', label: 'Existing enemy roster', area: { shape: 'rect', x: 0, y: 2, w: 16, h: 12 }, kind: 'info' },
+    { id: 'manual_summons', label: 'Debug summon pad · existing summons', area: { shape: 'rect', x: -18, y: -10, w: 16, h: 10 }, kind: 'info' },
+    { id: 'manual_boss_entity', label: 'Boss entity · AI in boss arena', area: { shape: 'circle', x: 22, y: -10, radius: 5 }, kind: 'info' },
+  ],
+  labels: [
+    { id: 'manual_title', text: 'MANUAL TEST RANGE', pos: { x: 0, y: -22 }, color: '#fbbf24', size: 1.2 },
+    { id: 'manual_status_sign', text: 'CHILL · BURN · FROZEN', pos: { x: 0, y: 21 }, color: '#93c5fd', size: 0.8 },
+    { id: 'manual_roster_sign', text: 'EXISTING ENEMIES · AUTO-ATTACK', pos: { x: 0, y: -5 }, color: '#94a3b8', size: 0.7 },
+    { id: 'manual_summon_sign', text: 'DEBUG SUMMONS', pos: { x: -18, y: -17 }, color: '#fbbf24', size: 0.8 },
+    { id: 'manual_boss_sign', text: 'STATIC BOSS ENTITY · AI IN BOSS ARENA', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
+    { id: 'manual_cover_sign', text: 'COVER', pos: { x: -12, y: 5 }, color: '#94a3b8', size: 0.7 },
+  ],
+  portals: [
+    {
+      id: 'manual_to_hub',
+      label: 'Back to hub',
+      area: { shape: 'rect', x: -25, y: 19, w: 4, h: 4 },
+      toSceneId: 'hub',
+      spawn: { x: 0, y: -5 },
+    },
+  ],
+  obstacles: [
+    { id: 'manual_cover_west', minX: -14, minY: -2, maxX: -10, maxY: 2 },
+    { id: 'manual_cover_south', minX: -1, minY: -9, maxX: 1, maxY: -7 },
+  ],
+  actors: [
+    { id: 'manual_dummy_0', defId: 'training_dummy', pos: { x: -5, y: 0 } },
+    { id: 'manual_legacy_dummy_0', defId: 'dummy', pos: { x: -5, y: -3 } },
+    { id: 'manual_guard_0', defId: 'trial_guard', pos: { x: 0, y: 0 } },
+    { id: 'manual_biped_0', defId: 'trial_biped', pos: { x: 5, y: 0 } },
+    { id: 'manual_quadruped_0', defId: 'trial_quadruped', pos: { x: -5, y: 5 } },
+    { id: 'manual_flyer_0', defId: 'trial_flyer', pos: { x: 0, y: 5 } },
+    { id: 'manual_crawler_0', defId: 'trial_crawler', pos: { x: 5, y: 5 } },
+    // This is an entity-placement test only. It has no boss controller in a regular
+    // scene; the real deterministic boss AI remains in the legacy boss scene.
+    { id: 'manual_boss_0', defId: 'warden', pos: { x: 22, y: -10 } },
+  ],
+};
+
 const boss: SceneDef = {
   id: BOSS_SCENE_ID,
   label: 'Legacy boss arena',
@@ -272,5 +388,5 @@ const boss: SceneDef = {
 
 export const WORLD_SCENE_CATALOG: SceneCatalog = {
   initialSceneId: 'hub',
-  scenes: [hub, training, trial, boss],
+  scenes: [hub, training, trial, manual, boss],
 };

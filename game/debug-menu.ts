@@ -14,6 +14,11 @@ export interface TeleportTarget {
   sceneId?: string;
 }
 
+export interface DebugSummonTarget {
+  label: string;
+  defId: string;
+}
+
 export interface DebugMenuOptions {
   restart: () => void;
   isPaused: () => boolean;
@@ -25,8 +30,11 @@ export interface DebugMenuOptions {
   /** Named teleport targets (map-specific, provided by the entry point). */
   getTeleports: () => TeleportTarget[];
   /** Apply test actions through the combat pipeline (status/damage). */
-  applyTestStatus: (statusId: string) => void;
-  applyTestDamage: (amount: number) => void;
+  applyTestStatus: (statusId: string, source?: 'player' | 'enemy' | 'debug') => void;
+  applyTestDamage: (amount: number, damageType?: 'physical' | 'pure') => void;
+  /** Existing enemy/summon definitions available in the manual test range. */
+  getSummons?: () => DebugSummonTarget[];
+  summon?: (defId: string) => void;
   killPlayer: () => void;
   killTargets: () => void;
   /** Current view (for live coordinates in the menu). */
@@ -131,7 +139,17 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   for (const st of STATUSES) {
     btn(testSec, `Apply ${st}`, () => opts.applyTestStatus(st));
   }
+  btn(testSec, 'Apply cursed to target', () => opts.applyTestStatus('cursed', 'player'));
+  btn(testSec, 'Apply blessed to self', () => opts.applyTestStatus('blessed', 'player'));
+  btn(testSec, 'Enemy curses player', () => opts.applyTestStatus('cursed', 'enemy'));
   btn(testSec, 'Damage self 25', () => opts.applyTestDamage(25));
+  btn(testSec, 'Damage self pure 25', () => opts.applyTestDamage(25, 'pure'));
+  if (opts.getSummons && opts.summon) {
+    const summonSec = section('Debug summons');
+    for (const target of opts.getSummons()) {
+      btn(summonSec, target.label, () => opts.summon!(target.defId));
+    }
+  }
   btn(testSec, 'Kill self', () => opts.killPlayer());
   btn(testSec, 'Kill targets', () => opts.killTargets());
 

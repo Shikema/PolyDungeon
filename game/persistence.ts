@@ -39,7 +39,7 @@ import {
   type WorldSceneInstance,
   type WorldSession,
 } from './world.js';
-import { WORLD_SCENE_CATALOG } from './content/scenes.js';
+import { MANUAL_SCENE_ID, WORLD_SCENE_CATALOG } from './content/scenes.js';
 import type { FieldSession } from './field.js';
 
 function cloneJson<T>(value: T): T {
@@ -372,8 +372,13 @@ export function deserializeWorldSession(
   const player = deserializeActor(snapshot.player);
   const savedIds = new Set(Object.keys(snapshot.scenes));
   const catalogIds = new Set(catalog.scenes.map((scene) => scene.id));
-  for (const id of catalogIds) {
-    if (!savedIds.has(id)) throw new Error(`deserializeWorldSession: missing scene '${id}'`);
+  for (const def of catalog.scenes) {
+    // Version-1 saves predate the manual range. A fresh instance is safe for that
+    // one additive scene; all other missing scenes remain validation errors.
+    const mayUseFreshInstance = def.id === MANUAL_SCENE_ID && snapshot.currentSceneId !== MANUAL_SCENE_ID;
+    if (!savedIds.has(def.id) && !mayUseFreshInstance) {
+      throw new Error(`deserializeWorldSession: missing scene '${def.id}'`);
+    }
   }
   for (const id of savedIds) {
     if (!catalogIds.has(id)) throw new Error(`deserializeWorldSession: unknown scene '${id}'`);
@@ -382,8 +387,11 @@ export function deserializeWorldSession(
   for (const def of catalog.scenes) {
     const instance = session.scenes.get(def.id);
     const saved = snapshot.scenes[def.id];
-    if (!instance || !saved) throw new Error(`deserializeWorldSession: missing scene '${def.id}'`);
-    restoreSceneState(instance, saved);
+    const mayUseFreshInstance = def.id === MANUAL_SCENE_ID && snapshot.currentSceneId !== MANUAL_SCENE_ID;
+    if (!instance || (!saved && !mayUseFreshInstance)) {
+      throw new Error(`deserializeWorldSession: missing scene '${def.id}'`);
+    }
+    if (saved) restoreSceneState(instance, saved);
   }
 
   const active = session.scenes.get(snapshot.currentSceneId);
