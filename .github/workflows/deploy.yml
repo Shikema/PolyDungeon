@@ -1,0 +1,84 @@
+# PolyDungeon — CI: build + deploy to GitHub Pages
+#
+# Every push to `main` (or a manual run from the Actions tab):
+#   1. installs the exact dependency tree with `npm ci`;
+#   2. typechecks, runs the unit tests (168) and builds the single-file HTML
+#      (`npm run build` → release/polydungeon.html);
+#   3. publishes that HTML as index.html on GitHub Pages via the official
+#      actions/configure-pages + actions/upload-pages-artifact + actions/deploy-pages.
+#
+# Prerequisite in the repository settings (once):
+#   Settings → Pages → Build and deployment → Source: GitHub Actions
+#
+# The game is fully self-contained: the esbuild bundle is inlined into the HTML
+# (scripts/build-single.mjs) and three.js is bundled in, so there are NO external
+# assets to copy — the site artifact is just index.html.
+
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow one deployment at a time; never cancel a deployment that is in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (typecheck · test · bundle)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build single-file HTML (npm run build)
+        run: npm run build
+
+      - name: Collect site (index.html)
+        run: |
+          mkdir -p _site
+          cp release/polydungeon.html _site/index.html
+          ls -la _site
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

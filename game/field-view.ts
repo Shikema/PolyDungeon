@@ -1,0 +1,267 @@
+// game/field-view.ts
+// View model for the main map. The renderer consumes ONLY ViewState, so it never
+// depends on the concrete map. All fuzzy geometry (aim rotation, telegraph growth)
+// is resolved here into world-space zones.
+
+import { bossStage, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
+import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
+import type { FieldSession } from './field.js';
+import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
+import { FIELD_ARENA, FIELD_DUMMY_POSITIONS, BOSS_COURT, inRect } from './content/field.js';
+
+/** Rotate a local-frame vector by `deg` degrees (positive = +x toward +y). */
+function rotate(v: { x: number; y: number }, deg: number): { x: number; y: number } {
+  if (deg === 0) return v;
+  const a = (deg * Math.PI) / 180;
+  const cs = Math.cos(a);
+  const sn = Math.sin(a);
+  return { x: v.x * cs - v.y * sn, y: v.x * sn + v.y * cs };
+}
+
+/**
+ * Convert a pattern zone to a world-space ViewZone.
+ * The zone's `offset` is in the attack's local frame; the whole attack is rotated by
+ * `aimDeg` around `origin`. `growth` (0..1) expands the shape from the origin during
+ * telegraphs: for circles the current `radius` shrinks; other shapes carry a uniform
+ * `scale` and a proportionally scaled local offset, so a lane grows out of the boss.
+ */
+function toViewZone(
+  zone: ZoneShape,
+  origin: { x: number; y: number },
+  aimDeg: number,
+  growth: number,
+  color: ViewZone['color'],
+  opacity: number,
+  outline = true,
+  elapsedMs = 0,
+): ViewZone {
+  // Spin: rotating zones (bar/cross with spinDegPerSec) are rotated by the beat's
+  // elapsed telegraph time, so the renderer simply draws rotationDeg.
+  const totalRot = zoneRotationAt(zone, elapsedMs, aimDeg);
+  const local = { x: zone.offset?.x ?? 0, y: zone.offset?.y ?? 0 };
+  const g = Math.max(0.05, Math.min(1, growth));
+  // Local offset grows with the shape (circles keep a centered offset scaled by growth).
+  const grownLocal = rotate({ x: local.x * g, y: local.y * g }, totalRot);
+  const worldCenter = { x: origin.x + grownLocal.x, y: origin.y + grownLocal.y };
+
+  if (zone.shape === 'circle') {
+    const full = zone.radius;
+    return {
+      shape: { shape: 'circle', radius: full },
+      offset: worldCenter,
+      color,
+      radius: Math.max(0.35, full * g),
+      outline,
+      opacity,
+    };
+  }
+  if (zone.shape === 'ring') {
+    // A donut fills RADIALLY: the inner hole stays safe and fixed while the filled
+    // band grows outward from innerRadius to outerRadius.
+    const outer = zone.innerRadius + (zone.outerRadius - zone.innerRadius) * g;
+    return {
+      shape: { shape: 'ring', innerRadius: zone.innerRadius, outerRadius: outer, rotationDeg: totalRot },
+      offset: worldCenter,
+      color,
+      radius: 0,
+      outline,
+      opacity,
+    };
+  }
+  return {
+    shape: { ...zone, offset: undefined, rotationDeg: totalRot },
+    offset: worldCenter,
+    color,
+    radius: 0,
+    scale: g,
+    outline,
+    opacity,
+  };
+}
+
+export function fieldView(s: FieldSession): ViewState {
+  const t = s.world.timeMs;
+  const actors: ViewActor[] = [];
+
+  actors.push({
+    id: 'player',
+    kind: 'player',
+    x: s.player.pos.x,
+    y: s.player.pos.y,
+    half: 0.5,
+    color: 0x3b82f6,
+    alive: s.player.alive,
+  });
+
+  for (const d of s.targets) {
+    if (d === s.boss) continue;
+    actors.push({ id: d.id, kind: 'dummy', x: d.pos.x, y: d.pos.y, half: d.radius, color: 0x94a3b8, alive: d.alive });
+  }
+
+  // Summons (minions / hazards / deployables) — visible parts of the fight.
+  if (s.world.summons) {
+    for (const inst of s.world.summons.byId.values()) {
+      const a = s.world.actors.get(inst.id);
+      if (!a) continue;
+      const color = inst.kind === 'minion' ? 0xf97316 : inst.kind === 'hazard' ? 0x84cc16 : 0x38bdf8;
+      actors.push({ id: a.id, kind: inst.kind, x: a.pos.x, y: a.pos.y, half: a.radius, color, alive: a.alive });
+    }
+  }
+
+  const stage = bossStage(s.ctl);
+  let bossColor = 0xa855f7;
+  if (!s.fight.armed) bossColor = 0x6d5a8f; // dormant: dimmed purple
+  else if (s.boss.invulnerable === true) bossColor = 0xfbbf24; // golden: casting, untouchable
+  else if (stage === 'recovery') bossColor = 0x22c55e;
+  else if (stage === 'active') bossColor = 0xef4444;
+  actors.push({
+    id: 'boss',
+    kind: 'boss',
+    x: s.boss.pos.x,
+    y: s.boss.pos.y,
+    half: s.boss.radius,
+    color: bossColor,
+    alive: s.boss.alive,
+  });
+
+  const zones: ViewZone[] = [];
+
+  // Static field zones (test sites): thin colored frames with labels.
+  for (const z of s.zones) {
+    const shape: ZoneShape = { shape: 'aabb', w: z.rect.w, h: z.rect.h };
+    const offset = { x: z.rect.x, y: z.rect.y };
+    if (z.kind === 'status' && z.statusId === 'chilled') zones.push({ shape, offset, color: 'status-slow', radius: 0, opacity: 0.16, label: z.label });
+    else if (z.kind === 'status') zones.push({ shape, offset, color: 'status-burn', radius: 0, opacity: 0.16, label: z.label });
+    else if (z.kind === 'ideas') zones.push({ shape, offset, color: 'ideas', radius: 0, opacity: 0.12, label: z.label });
+    else if (z.kind === 'dummies') zones.push({ shape, offset, color: 'ideas', radius: 0, opacity: 0.1, label: z.label });
+  }
+
+  // Attack zones — only while the fight is armed (the boss ticks only then).
+  // MMO convention: the FULL footprint of the attack is outlined from the first frame
+  // of the cast (so you know where it lands), while the bright fill inside it grows
+  // with the cast progress and reaches full size exactly at detonation.
+  const atk = s.fight.armed ? s.ctl.attack : null;
+  if (atk) {
+    const pattern: BossPatternDef = s.defs.bossPatterns.get(atk.patternId);
+    const beats = patternBeats(pattern);
+    const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
+    const o = atk.origin;
+    if (beat && (atk.stage === 'telegraph' || atk.stage === 'active')) {
+      const progress =
+        atk.stage === 'telegraph' ? Math.min(1, Math.max(0, atk.stageElapsedMs / beat.telegraphMs)) : 1;
+      // Rotation time: charge-spin beats turn during the telegraph and freeze at the
+      // telegraph-end angle when detonating; persistent spin beats (`spinDuring:
+      // 'active'`) charge still and rotate LIVE through the active window.
+      const elapsed = beatSpinElapsed(beat, atk.stage, atk.stageElapsedMs);
+      // 1) Footprint: full-size outline + faint fill — visible from the first frame.
+      zones.push(toViewZone(beat.dangerArea, o, atk.aimDeg, 1, 'danger', atk.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+      // 2) Filling core: bright fill that GROWS with the cast (no extra outline).
+      const fillGrowth = atk.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
+      const fillOpacity =
+        atk.stage === 'telegraph' ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(t / 90)) : 0.62;
+      zones.push(toViewZone(beat.dangerArea, o, atk.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
+      for (const safe of beat.safeSegments ?? []) {
+        zones.push(toViewZone(safe, o, atk.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(t / 140), true, elapsed));
+      }
+      // Random safe circle spawned near the player (safeSpawn rule): origin-relative,
+      // not aim-rotated. Full size immediately at beat entry.
+      for (const safe of atk.spawnedSafe ?? []) {
+        zones.push(toViewZone(safe, o, 0, 1, 'safe', 0.34 + 0.08 * Math.sin(t / 140), true, 0));
+      }
+    } else if (atk.stage === 'recovery') {
+      const r = s.boss.radius * 2.4;
+      zones.push({ shape: { shape: 'circle', radius: r }, offset: { x: s.boss.pos.x, y: s.boss.pos.y }, color: 'safe', radius: r, opacity: 0.16 });
+    }
+  }
+
+  // Active pulls (hooks/drags): draw the tether from the caster to the dragged actor
+  // as a thin 'link' line zone (no gameplay meaning for the renderer beyond the color).
+  if (s.world.pulls && s.world.pulls.length > 0) {
+    for (const p of s.world.pulls) {
+      const src = s.world.actors.get(p.sourceId);
+      const dst = s.world.actors.get(p.targetId);
+      if (!src || !dst) continue;
+      const dx = dst.pos.x - src.pos.x;
+      const dy = dst.pos.y - src.pos.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.05) continue;
+      zones.push({
+        shape: { shape: 'line', length: len, width: 0.35, rotationDeg: (Math.atan2(dy, dx) * 180) / Math.PI },
+        offset: { x: src.pos.x, y: src.pos.y },
+        color: 'link',
+        radius: 0,
+        opacity: 0.8,
+      });
+    }
+  }
+
+  // Walls (static obstacles of the court).
+  const walls: ViewWall[] = (s.world.obstacles ?? []).map((o) => ({ minX: o.minX, minY: o.minY, maxX: o.maxX, maxY: o.maxY }));
+
+  // HUD
+  const pStatuses = s.player.components.statuses ?? [];
+  const statusNames = pStatuses.filter((x) => x.remainingMs > 0).map((x) => `${x.statusId}×${x.stacks}`);
+  const dummyAlive = s.targets.filter((d) => d !== s.boss && d.alive).length;
+
+  // The cue text belongs to the CURRENT telegraph only (content `hint`), or to the
+  // punish window. Dormant boss → no text at all.
+  let msg = '';
+  if (atk) {
+    if (atk.stage === 'telegraph') {
+      const pattern = s.defs.bossPatterns.get(atk.patternId);
+      const beats = patternBeats(pattern);
+      const beat = beats[Math.max(0, Math.min(beats.length - 1, atk.stageIndex))];
+      msg = beat?.hint ?? pattern.hint ?? '';
+    } else if (atk.stage === 'active') {
+      const pattern = s.defs.bossPatterns.get(atk.patternId);
+      const b = patternBeats(pattern)[Math.max(0, Math.min(patternBeats(pattern).length - 1, atk.stageIndex))];
+      msg = b?.damageTickMs !== undefined ? (b?.hint ?? pattern.hint ?? '') : '';
+    }
+    else if (atk.stage === 'recovery') msg = 'PUNISH WINDOW — attack!';
+  }
+
+  let zoneNote = '';
+  for (const z of s.zones) {
+    if (inRect(s.player.pos.x, s.player.pos.y, z.rect)) zoneNote = z.label;
+  }
+
+  const summonCount = s.world.summons ? s.world.summons.byId.size : 0;
+  // AI readout: what the boss decided last (pattern), why (dominant intent) and
+  // whether it was a planned chain step.
+  const dec = s.ctl.lastDecision ?? null;
+  const intentPart = dec && dec.intent && dec.intent !== dec.patternId ? ` · ${dec.intent}` : '';
+  const aiLine = dec ? `${dec.patternId}${intentPart}${dec.viaChain === true ? ' · chain' : ''}` : '—';
+  const fightLine = !s.boss.alive
+    ? 'defeated'
+    : s.fight.armed
+      ? `engaged (${s.ctl.current})${s.boss.invulnerable === true ? ' · invulnerable' : ''}${summonCount > 0 ? ` · adds ${summonCount}` : ''}`
+      : 'dormant';
+  // While the fight is armed, the whole court (with a small margin) must be visible:
+  // the safe circle of the enrage can be far from the player, so the camera fits the
+  // court instead of following the player with a narrow window.
+  const m = 1.6;
+  const focusRect = s.fight.armed
+    ? { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y, w: BOSS_COURT.w + m * 2, h: BOSS_COURT.h + m * 2 }
+    : undefined;
+  return {
+    arena: { w: FIELD_ARENA.maxX - FIELD_ARENA.minX, h: FIELD_ARENA.maxY - FIELD_ARENA.minY },
+    focus: { x: s.player.pos.x, y: s.player.pos.y },
+    focusRect,
+    timeMs: t,
+    actors,
+    zones,
+    walls,
+    hud: {
+      title: 'TEST FIELD',
+      lines: [
+        ['Dummies alive', `${dummyAlive} / ${FIELD_DUMMY_POSITIONS.length}`],
+        ['Boss', `${fightLine} · ${Math.max(0, Math.round(s.boss.hp))} / ${s.boss.maxHp}`],
+        ['Player HP', `${Math.max(0, Math.round(s.player.hp))}`],
+        ['Statuses', statusNames.length ? statusNames.join(' ') : '—'],
+        ['AI', s.fight.armed ? aiLine : '—'],
+        ['Zone', zoneNote || '—'],
+      ],
+      msg,
+    },
+  };
+}

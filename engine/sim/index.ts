@@ -1,0 +1,8 @@
+// engine/sim/index.ts — live-state models (no DOM).
+export * from './actor.js';
+export * from './world.js';
+export * from './input.js';
+export * from './collision.js';
+export * from './simulation.js';
+export * from './boss.js';
+export * from '../core/status.js';

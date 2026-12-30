@@ -1,0 +1,265 @@
+// game/render/renderer2d.ts
+// Canvas2D fallback renderer — top-down flat view driven by the same ViewState as the
+// 3D renderer. Used when WebGL2 is unavailable (old devices, restrictive iframes).
+
+import type { ViewState, ViewZone } from '../view-state.js';
+
+const COLORS: Record<string, string> = {
+  danger: '#ef4444',
+  safe: '#22c55e',
+  'status-slow': '#38bdf8',
+  'status-burn': '#f97316',
+  ideas: '#64748b',
+  link: '#93c5fd',
+};
+
+export interface Renderer2D {
+  resize(): void;
+  render(view: ViewState): void;
+  dispose(): void;
+}
+
+export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas2D context unavailable');
+
+  let cssW = 1;
+  let cssH = 1;
+  let dpr = 1;
+  let scale = 1;
+  let offX = 0;
+  let offY = 0;
+  let arenaW = 18;
+  let arenaH = 12;
+  let focus = { x: 0, y: 0 };
+  let isBig = false;
+  let rectFit: { x: number; y: number; w: number; h: number } | null = null;
+
+  const FIT_LIMIT_W = 24;
+  const FIT_LIMIT_H = 16;
+
+  function resizeTo(w: number, h: number): void {
+    arenaW = w;
+    arenaH = h;
+    isBig = w > FIT_LIMIT_W || h > FIT_LIMIT_H;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cssW = window.innerWidth;
+    cssH = window.innerHeight;
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    if (rectFit) {
+      // fit a specific rectangle (boss court during a fight)
+      scale = Math.min(cssW / (rectFit.w + 1), cssH / (rectFit.h + 1));
+      offX = cssW / 2 - rectFit.x * scale;
+      offY = cssH / 2 - rectFit.y * scale;
+    } else if (isBig) {
+      // fixed readable zoom; camera offset follows the focus
+      scale = Math.min(cssW / 34, cssH / 30) * 1.0;
+      offX = cssW / 2 - focus.x * scale;
+      offY = cssH / 2 - focus.y * scale;
+    } else {
+      scale = Math.min(cssW / (arenaW + 1), cssH / (arenaH + 1));
+      offX = cssW / 2;
+      offY = cssH / 2;
+    }
+  }
+
+  let lastArena = { w: 18, h: 12 };
+  function resize(): void {
+    resizeTo(lastArena.w, lastArena.h);
+  }
+
+  const wx = (x: number) => offX + x * scale;
+  const wy = (y: number) => offY + y * scale;
+
+  function renderZone(z: ViewZone, t: number): void {
+    const col = COLORS[z.color] ?? COLORS.ideas;
+    const ox = wx(z.offset?.x ?? 0);
+    const oy = wy(z.offset?.y ?? 0);
+    const rot = ((z.shape.rotationDeg ?? 0) * Math.PI) / 180;
+    ctx!.save();
+    ctx!.translate(ox, oy);
+    if (rot !== 0) ctx!.rotate(rot);
+    const growth = z.scale ?? 1;
+    if (growth !== 1) ctx!.scale(growth, growth);
+    ctx!.fillStyle = col;
+    ctx!.strokeStyle = col;
+    ctx!.lineWidth = 2.5;
+    let labelY = 0;
+    const sh = z.shape;
+    const drawOutline = z.outline !== false;
+    if (sh.shape === 'circle') {
+      const r = (z.radius > 0 ? z.radius : sh.radius) * scale;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.beginPath();
+      ctx!.arc(0, 0, r, 0, Math.PI * 2);
+      ctx!.fill();
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.95;
+        ctx!.stroke();
+      }
+      labelY = -r;
+    } else if (sh.shape === 'aabb') {
+      const w = sh.w * scale;
+      const h = sh.h * scale;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.fillRect(-w / 2, -h / 2, w, h);
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.8;
+        ctx!.strokeRect(-w / 2, -h / 2, w, h);
+      }
+      labelY = -h / 2;
+    } else if (sh.shape === 'cone') {
+      const r = (z.radius > 0 ? z.radius : sh.radius) * scale;
+      const half = (sh.angleDeg * Math.PI) / 360;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.beginPath();
+      ctx!.moveTo(0, 0);
+      ctx!.arc(0, 0, r, -half, half);
+      ctx!.closePath();
+      ctx!.fill();
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.95;
+        ctx!.stroke();
+      }
+      labelY = -r;
+    } else if (sh.shape === 'ring') {
+      const inner = sh.innerRadius * scale;
+      const outer = sh.outerRadius * scale;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.beginPath();
+      ctx!.arc(0, 0, outer, 0, Math.PI * 2);
+      ctx!.arc(0, 0, inner, 0, Math.PI * 2, true);
+      ctx!.fill('evenodd');
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.95;
+        ctx!.beginPath();
+        ctx!.arc(0, 0, outer, 0, Math.PI * 2);
+        ctx!.stroke();
+        ctx!.beginPath();
+        ctx!.arc(0, 0, inner, 0, Math.PI * 2);
+        ctx!.stroke();
+      }
+      labelY = -outer;
+    } else if (sh.shape === 'bar') {
+      const hl = (sh.length / 2) * scale;
+      const hw = (sh.width / 2) * scale;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.fillRect(-hl, -hw, hl * 2, hw * 2);
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.95;
+        ctx!.strokeRect(-hl, -hw, hl * 2, hw * 2);
+      }
+      labelY = -hw;
+    } else if (sh.shape === 'cross') {
+      const hl = (sh.length / 2) * scale;
+      const hw = (sh.width / 2) * scale;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.fillRect(-hl, -hw, hl * 2, hw * 2);
+      ctx!.fillRect(-hw, -hl, hw * 2, hl * 2);
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.95;
+        ctx!.beginPath();
+        const P: Array<[number, number]> = [
+          [hw, -hl], [hw, -hw], [hl, -hw], [hl, hw], [hw, hw], [hw, hl],
+          [-hw, hl], [-hw, hw], [-hl, hw], [-hl, -hw], [-hw, -hw], [-hw, -hl],
+        ];
+        ctx!.moveTo(P[0][0], P[0][1]);
+        for (let i = 1; i < P.length; i++) ctx!.lineTo(P[i][0], P[i][1]);
+        ctx!.closePath();
+        ctx!.stroke();
+      }
+      labelY = -hl;
+    } else if (sh.shape === 'line') {
+      const L = sh.length * scale;
+      const w = sh.width * scale;
+      const hw = w / 2;
+      ctx!.globalAlpha = z.opacity;
+      ctx!.beginPath();
+      // capsule: rect + rounded ends
+      ctx!.moveTo(0, -hw);
+      ctx!.lineTo(L, -hw);
+      ctx!.arc(L, 0, hw, -Math.PI / 2, Math.PI / 2);
+      ctx!.lineTo(0, hw);
+      ctx!.arc(0, 0, hw, Math.PI / 2, (Math.PI * 3) / 2);
+      ctx!.closePath();
+      ctx!.fill();
+      if (drawOutline) {
+        ctx!.globalAlpha = 0.95;
+        ctx!.stroke();
+      }
+      labelY = -hw - 2;
+    }
+    ctx!.globalAlpha = 1;
+    if (z.label) {
+      ctx!.fillStyle = col;
+      ctx!.font = '11px system-ui, sans-serif';
+      ctx!.textAlign = 'center';
+      ctx!.fillText(z.label, 0, labelY);
+    }
+    ctx!.restore();
+    void t;
+  }
+
+  function render(view: ViewState): void {
+    const fr = view.focusRect ?? null;
+    const rectChanged =
+      (fr?.x ?? null) !== (rectFit?.x ?? null) ||
+      (fr?.y ?? null) !== (rectFit?.y ?? null) ||
+      (fr?.w ?? null) !== (rectFit?.w ?? null) ||
+      (fr?.h ?? null) !== (rectFit?.h ?? null);
+    const focusChanged = isBig && !fr && (focus.x !== view.focus.x || focus.y !== view.focus.y);
+    if (view.arena.w !== lastArena.w || view.arena.h !== lastArena.h || focusChanged || rectChanged) {
+      lastArena = { ...view.arena };
+      focus = { ...view.focus };
+      rectFit = fr ? { ...fr } : null;
+      resizeTo(view.arena.w, view.arena.h);
+      if (isBig && !rectFit) {
+        // after focus change recompute offset
+        offX = cssW / 2 - focus.x * scale;
+        offY = cssH / 2 - focus.y * scale;
+      }
+    }
+    ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx!.fillStyle = '#0b0f1a';
+    ctx!.fillRect(0, 0, cssW, cssH);
+
+    // Arena floor
+    ctx!.fillStyle = '#161b2c';
+    ctx!.fillRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
+    ctx!.strokeStyle = '#334155';
+    ctx!.lineWidth = 2;
+    ctx!.strokeRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
+
+    // Walls (blocking geometry): dark solid blocks
+    for (const w of view.walls) {
+      ctx!.fillStyle = '#3b4661';
+      ctx!.fillRect(wx(w.minX), wy(w.minY), (w.maxX - w.minX) * scale, (w.maxY - w.minY) * scale);
+      ctx!.strokeStyle = '#55607d';
+      ctx!.lineWidth = 1;
+      ctx!.strokeRect(wx(w.minX), wy(w.minY), (w.maxX - w.minX) * scale, (w.maxY - w.minY) * scale);
+    }
+
+    // Zones: static fields → danger → safe (safe always drawn last: both colours read)
+    for (const z of view.zones) if (z.color !== 'danger' && z.color !== 'safe') renderZone(z, view.timeMs);
+    for (const z of view.zones) if (z.color === 'danger') renderZone(z, view.timeMs);
+    for (const z of view.zones) if (z.color === 'safe') renderZone(z, view.timeMs);
+
+    // Actors — colored squares (placeholder models)
+    for (const a of view.actors) {
+      const col = `#${a.alive ? a.color.toString(16).padStart(6, '0') : '475569'}`;
+      const s = a.half * 2 * scale * (a.alive ? 1 : 0.5);
+      ctx!.fillStyle = col;
+      ctx!.globalAlpha = a.alive ? 1 : 0.3;
+      ctx!.fillRect(wx(a.x) - s / 2, wy(a.y) - s / 2, s, s);
+      if (a.alive) {
+        ctx!.strokeStyle = 'rgba(255,255,255,0.65)';
+        ctx!.lineWidth = 2;
+        ctx!.strokeRect(wx(a.x) - s / 2, wy(a.y) - s / 2, s, s);
+      }
+      ctx!.globalAlpha = 1;
+    }
+  }
+
+  return { resize, render, dispose(): void {} };
+}

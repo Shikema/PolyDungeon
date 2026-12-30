@@ -1,0 +1,555 @@
+// game/render/renderer3d.ts
+// three.js 3D render adapter (WebGL2). Consumes ONLY a ViewState (map-agnostic) and
+// draws PLACEHOLDER CUBES of different colors (models are deferred). Zero combat logic.
+//
+// Readability: attack zones are MMO-style shapes — circles (danger expands with
+// telegraph progress, safe circles fixed), cones, rings, capsules (line/corridor) and
+// rectangles, all optionally rotated. Circle zones use their own pooled meshes; any
+// other shape is built into a cached unit geometry and drawn by a freeform pool.
+// Performance: one InstancedMesh for all actors → one draw call.
+
+import * as THREE from 'three';
+import type { ZoneShape } from '../../engine/core/definitions.js';
+import type { ViewState } from '../view-state.js';
+
+const COLOR_DANGER = 0xef4444;
+const COLOR_SAFE = 0x22c55e;
+const COLOR_SLOW = 0x38bdf8;
+const COLOR_BURN = 0xf97316;
+const COLOR_IDEAS = 0x64748b;
+
+/** Draw priority: static fields < danger footprint < danger fill < safe zones. */
+function zoneOrder(kind: string, outline: boolean | undefined): number {
+  if (kind === 'link') return 40;
+  if (kind === 'safe') return 30;
+  if (kind === 'danger') return outline === false ? 20 : 10;
+  return 0;
+}
+
+function zoneColor(kind: string): number {
+  switch (kind) {
+    case 'danger':
+      return COLOR_DANGER;
+    case 'safe':
+      return COLOR_SAFE;
+    case 'status-slow':
+      return COLOR_SLOW;
+    case 'status-burn':
+      return COLOR_BURN;
+    case 'ideas':
+      return COLOR_IDEAS;
+    case 'link':
+      return 0x93c5fd;
+    default:
+      return 0x64748b;
+  }
+}
+
+function makeCircleZone() {
+  const fillMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, depthWrite: false });
+  const group = new THREE.Group();
+  const fillGeo = new THREE.CircleGeometry(1, 64);
+  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+  fillMesh.rotation.x = -Math.PI / 2;
+  const ringGeo = new THREE.RingGeometry(1, 1.035, 64);
+  const ringMesh = new THREE.Mesh(ringGeo, fillMat);
+  ringMesh.rotation.x = -Math.PI / 2;
+  const pts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 96; i++) {
+    const a = (i / 96) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+  }
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+  group.add(fillMesh, ringMesh, line);
+  group.visible = false;
+  return { group, fillMesh, ringMesh, line };
+}
+
+/**
+ * Freeform zone slot: draws ANY non-circle ZoneShape from a cached geometry.
+ * Geometry is built in the XZ ground plane at true world size (x → right, z → down).
+ */
+function makeShapeZone() {
+  // DoubleSide: the custom fill triangulations (cone fan, ring strips, capsule) have
+  // mixed winding per segment — backface culling would drop half of the fill.
+  const fillMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide });
+  const edgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+  const group = new THREE.Group();
+  const fill = new THREE.Mesh(new THREE.BufferGeometry(), fillMat);
+  const edge = new THREE.LineSegments(new THREE.BufferGeometry(), edgeMat);
+  group.add(fill, edge);
+  group.visible = false;
+  return { group, fillMat, edgeMat, fill, edge, key: '' };
+}
+
+interface ShapeGeo {
+  fill: THREE.BufferGeometry;
+  edge: THREE.BufferGeometry;
+}
+
+function buildZoneGeometry(shape: ZoneShape): ShapeGeo {
+  const fillVerts: number[] = [];
+  const edgeVerts: number[] = [];
+  const pushTri = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number): void => {
+    fillVerts.push(ax, 0, az, bx, 0, bz, cx, 0, cz);
+  };
+  const pushEdge = (ax: number, az: number, bx: number, bz: number): void => {
+    edgeVerts.push(ax, 0, az, bx, 0, bz);
+  };
+  if (shape.shape === 'aabb') {
+    const hw = shape.w / 2;
+    const hh = shape.h / 2;
+    pushTri(-hw, -hh, hw, -hh, hw, hh);
+    pushTri(-hw, -hh, hw, hh, -hw, hh);
+    pushEdge(-hw, -hh, hw, -hh);
+    pushEdge(hw, -hh, hw, hh);
+    pushEdge(hw, hh, -hw, hh);
+    pushEdge(-hw, hh, -hw, -hh);
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fillVerts, 3));
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3));
+    return { fill: fg, edge: eg };
+  }
+  if (shape.shape === 'cone') {
+    const half = (shape.angleDeg * Math.PI) / 360;
+    const steps = Math.max(8, Math.ceil(shape.angleDeg / 4));
+    let prevX = Math.cos(-half) * shape.radius;
+    let prevZ = Math.sin(-half) * shape.radius;
+    for (let i = 1; i <= steps; i++) {
+      const a = -half + (i / steps) * half * 2;
+      const x = Math.cos(a) * shape.radius;
+      const z = Math.sin(a) * shape.radius;
+      pushTri(0, 0, prevX, prevZ, x, z);
+      pushEdge(prevX, prevZ, x, z);
+      prevX = x;
+      prevZ = z;
+    }
+    pushEdge(0, 0, Math.cos(-half) * shape.radius, Math.sin(-half) * shape.radius);
+    pushEdge(0, 0, Math.cos(half) * shape.radius, Math.sin(half) * shape.radius);
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fillVerts, 3));
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3));
+    return { fill: fg, edge: eg };
+  }
+  if (shape.shape === 'ring') {
+    const segs = 72;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const i0x = Math.cos(a0) * shape.innerRadius;
+      const i0z = Math.sin(a0) * shape.innerRadius;
+      const i1x = Math.cos(a1) * shape.innerRadius;
+      const i1z = Math.sin(a1) * shape.innerRadius;
+      const o0x = Math.cos(a0) * shape.outerRadius;
+      const o0z = Math.sin(a0) * shape.outerRadius;
+      const o1x = Math.cos(a1) * shape.outerRadius;
+      const o1z = Math.sin(a1) * shape.outerRadius;
+      pushTri(i0x, i0z, o0x, o0z, o1x, o1z);
+      pushTri(i0x, i0z, o1x, o1z, i1x, i1z);
+      pushEdge(i0x, i0z, i1x, i1z);
+      pushEdge(o0x, o0z, o1x, o1z);
+    }
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fillVerts, 3));
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3));
+    return { fill: fg, edge: eg };
+  }
+  if (shape.shape === 'bar') {
+    // One strip through the center along +x, filled as a single quad.
+    const hl = shape.length / 2;
+    const hw = shape.width / 2;
+    pushTri(-hl, -hw, hl, -hw, hl, hw);
+    pushTri(-hl, -hw, hl, hw, -hl, hw);
+    pushEdge(-hl, -hw, hl, -hw);
+    pushEdge(hl, -hw, hl, hw);
+    pushEdge(hl, hw, -hl, hw);
+    pushEdge(-hl, hw, -hl, -hw);
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fillVerts, 3));
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3));
+    return { fill: fg, edge: eg };
+  }
+  if (shape.shape === 'cross') {
+    // Plus sign: two perpendicular bars through the center. Filled as two quads; the
+    // outline is the 12-edge perimeter of the plus polygon (no inner lines).
+    const hl = shape.length / 2;
+    const hw = shape.width / 2;
+    // horizontal bar (x ∈ [-hl, hl], z ∈ [-hw, hw])
+    pushTri(-hl, -hw, hl, -hw, hl, hw);
+    pushTri(-hl, -hw, hl, hw, -hl, hw);
+    // vertical bar (x ∈ [-hw, hw], z ∈ [-hl, hl])
+    pushTri(-hw, -hl, hw, -hl, hw, hl);
+    pushTri(-hw, -hl, hw, hl, -hw, hl);
+    const per: Array<[number, number]> = [
+      [hw, -hl], [hw, -hw], [hl, -hw], [hl, hw], [hw, hw], [hw, hl],
+      [-hw, hl], [-hw, hw], [-hl, hw], [-hl, -hw], [-hw, -hw], [-hw, -hl],
+    ];
+    for (let i = 0; i < per.length; i++) {
+      const [ax, az] = per[i];
+      const [bx, bz] = per[(i + 1) % per.length];
+      pushEdge(ax, az, bx, bz);
+    }
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.Float32BufferAttribute(fillVerts, 3));
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3));
+    return { fill: fg, edge: eg };
+  }
+  // capsule along +x: half-width = width / 2 (shape is narrowed to 'line' here)
+  if (shape.shape !== 'line') return { fill: new THREE.BufferGeometry(), edge: new THREE.BufferGeometry() };
+  const hw = shape.width / 2;
+  const L = shape.length;
+  const capSegs = 10;
+  // rounded rectangle strip: sample left cap, then right cap
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i <= capSegs; i++) {
+    const a = Math.PI / 2 + (i / capSegs) * Math.PI; // bottom→top around left cap
+    pts.push([Math.cos(a) * hw, Math.sin(a) * hw]);
+  }
+  for (let i = 0; i <= capSegs; i++) {
+    const a = -Math.PI / 2 + (i / capSegs) * Math.PI; // bottom→top around right cap
+    pts.push([L + Math.cos(a) * hw, Math.sin(a) * hw]);
+  }
+  // triangle fan from center of the capsule
+  const cxm = L / 2;
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, z0] = pts[i];
+    const [x1, z1] = pts[(i + 1) % pts.length];
+    pushTri(cxm, 0, x0, z0, x1, z1);
+    pushEdge(x0, z0, x1, z1);
+  }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute('position', new THREE.Float32BufferAttribute(fillVerts, 3));
+  const eg = new THREE.BufferGeometry();
+  eg.setAttribute('position', new THREE.Float32BufferAttribute(edgeVerts, 3));
+  return { fill: fg, edge: eg };
+}
+
+function shapeKey(z: ZoneShape): string {
+  switch (z.shape) {
+    case 'aabb':
+      return `aabb:${z.w}x${z.h}`;
+    case 'cone':
+      return `cone:${z.radius}:${z.angleDeg}`;
+    case 'ring':
+      return `ring:${z.innerRadius}:${z.outerRadius}`;
+    case 'line':
+      return `line:${z.length}:${z.width}`;
+    case 'cross':
+      return `cross:${z.length}:${z.width}`;
+    case 'bar':
+      return `bar:${z.length}:${z.width}`;
+    default:
+      return 'circle';
+  }
+}
+
+export interface Renderer3D {
+  resize(): void;
+  render(view: ViewState): void;
+  dispose(): void;
+}
+
+const ZONE_POOL = 12; // max simultaneous circles
+const RECT_POOL = 16; // max simultaneous non-circle shapes (static zones + danger + fills)
+
+export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b0f1a);
+
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
+  camera.position.set(0, 13, 8.5);
+  camera.lookAt(0, 0, 0);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(6, 12, 4);
+  scene.add(sun);
+
+  // Apron: a big dark plane under the arena. The follow-camera on large maps can look
+  // past the arena edge — an apron keeps the horizon consistent instead of raw void.
+  const apron = new THREE.Mesh(
+    new THREE.PlaneGeometry(800, 800),
+    new THREE.MeshBasicMaterial({ color: 0x0e1424 }),
+  );
+  apron.rotation.x = -Math.PI / 2;
+  apron.position.y = -0.02;
+  scene.add(apron);
+
+  let floor: THREE.Mesh | null = null;
+  let floorSize = { w: 18, h: 12 };
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x161b2c, roughness: 0.95 });
+
+  function ensureFloor(w: number, h: number): void {
+    if (floor && floorSize.w === w && floorSize.h === h) return;
+    if (floor) {
+      scene.remove(floor);
+      floor.geometry.dispose();
+    }
+    floor = new THREE.Mesh(new THREE.PlaneGeometry(w, h), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+    floorSize = { w, h };
+  }
+
+  // Actors: one InstancedMesh (single draw call)
+  const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+  const cubeMat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
+  let capacity = 16;
+  let cubeMesh = new THREE.InstancedMesh(cubeGeo, cubeMat, capacity);
+  cubeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  // CRITICAL: an InstancedMesh caches its bounding sphere once (computed from the
+  // instance matrices on first render). Instance matrices are not part of matrixWorld,
+  // so when the camera follows the player far away from that cached sphere, THREE
+  // frustum-culls the WHOLE mesh — every actor vanishes. The instance data changes
+  // every frame, so culling must stay off.
+  cubeMesh.frustumCulled = false;
+  scene.add(cubeMesh);
+  const tmpMatrix = new THREE.Matrix4();
+  const tmpColor = new THREE.Color();
+
+  function ensureCapacity(n: number): void {
+    if (n <= capacity) return;
+    while (capacity < n) capacity *= 2;
+    const next = new THREE.InstancedMesh(cubeGeo, cubeMat, capacity);
+    next.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    next.frustumCulled = false;
+    scene.remove(cubeMesh);
+    cubeMesh.dispose();
+    cubeMesh = next;
+    scene.add(cubeMesh);
+  }
+
+  // Zone pools
+  const circles = Array.from({ length: ZONE_POOL }, (_, i) => {
+    const z = makeCircleZone();
+    z.fillMesh.position.y = 0.02 + i * 0.004;
+    z.ringMesh.position.y = 0.021 + i * 0.004;
+    z.line.position.y = 0.026 + i * 0.004;
+    z.fillMesh.renderOrder = i;
+    z.line.renderOrder = i + 0.5;
+    scene.add(z.group);
+    return z;
+  });
+  const shapeGeos = new Map<string, ShapeGeo>();
+  function shapeGeoFor(z: ZoneShape): ShapeGeo {
+    const key = shapeKey(z);
+    let g = shapeGeos.get(key);
+    if (!g) {
+      // Bounded cache: dynamic fills (e.g. a ring growing every frame) would otherwise
+      // grow this map without limit.
+      if (shapeGeos.size > 96) {
+        for (const old of shapeGeos.values()) {
+          old.fill.dispose();
+          old.edge.dispose();
+        }
+        shapeGeos.clear();
+      }
+      g = buildZoneGeometry(z);
+      shapeGeos.set(key, g);
+    }
+    return g;
+  }
+  const rects = Array.from({ length: RECT_POOL }, (_, i) => {
+    const z = makeShapeZone();
+    z.group.position.y = 0.016 + i * 0.002;
+    scene.add(z.group);
+    return z;
+  });
+
+  // Walls: one InstancedMesh (blocks), rebuilt each frame when the count changes.
+  const wallGeo = new THREE.BoxGeometry(1, 1, 1);
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x3b4661, roughness: 0.9 });
+  let wallCap = 8;
+  let wallMesh = new THREE.InstancedMesh(wallGeo, wallMat, wallCap);
+  wallMesh.frustumCulled = false;
+  wallMesh.count = 0;
+  scene.add(wallMesh);
+  const wallHeight = 1.4;
+
+  function ensureWallCapacity(n: number): void {
+    if (n <= wallCap) return;
+    while (wallCap < n) wallCap *= 2;
+    const next = new THREE.InstancedMesh(wallGeo, wallMat, wallCap);
+    next.frustumCulled = false;
+    next.count = 0;
+    scene.remove(wallMesh);
+    wallMesh.dispose();
+    wallMesh = next;
+    scene.add(wallMesh);
+  }
+
+  let fittedArena = { w: 18, h: 12 };
+  let follow: { x: number; y: number } | null = null;
+  /** When set, the camera fits this rectangle on screen (e.g. the boss court). */
+  let fitRect: { x: number; y: number; w: number; h: number } | null = null;
+
+  // Arenas up to ~24x16 fit the screen entirely (home view). Larger arenas (e.g. the
+  // 100x100 field) switch to a follow-camera at a fixed readable height; an active
+  // boss fight sets view.focusRect so the whole court is fitted instead.
+  const FIT_LIMIT_W = 24;
+  const FIT_LIMIT_H = 16;
+
+  function fitCamera(): void {
+    const aspect = camera.aspect;
+    const portraitOut = Math.max(1, 1.45 / aspect);
+    if (fitRect) {
+      // Fit a specific rectangle (the boss court during a fight): the whole fight
+      // area — including off-player safe zones — stays on screen.
+      const rectScale = Math.max(1, fitRect.w / 18, fitRect.h / 12);
+      const zoom = rectScale * portraitOut;
+      camera.position.set(fitRect.x, 13 * zoom, fitRect.y + 8.5 * zoom);
+      camera.lookAt(fitRect.x, 0, fitRect.y);
+    } else if (fittedArena.w <= FIT_LIMIT_W && fittedArena.h <= FIT_LIMIT_H) {
+      const arenaScale = Math.max(1, fittedArena.w / 18, fittedArena.h / 12);
+      const zoom = arenaScale * portraitOut;
+      camera.position.set(0, 13 * zoom, 8.5 * zoom);
+      camera.lookAt(0, 0, 0);
+    } else {
+      // Follow mode: readable fixed zoom (a big viewport of the map), centered on focus.
+      const zoom = 1.15 * portraitOut;
+      const fx = follow ? follow.x : 0;
+      const fy = follow ? follow.y : 0;
+      camera.position.set(fx, 13 * zoom, fy + 8.5 * zoom);
+      camera.lookAt(fx, 0, fy);
+    }
+    camera.updateProjectionMatrix();
+  }
+
+  function resize(): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    fitCamera();
+  }
+
+  function render(view: ViewState): void {
+    ensureFloor(view.arena.w, view.arena.h);
+    const bigMap = view.arena.w > FIT_LIMIT_W || view.arena.h > FIT_LIMIT_H;
+    const fr = view.focusRect ?? null;
+    const rectChanged =
+      (fr?.x ?? null) !== (fitRect?.x ?? null) ||
+      (fr?.y ?? null) !== (fitRect?.y ?? null) ||
+      (fr?.w ?? null) !== (fitRect?.w ?? null) ||
+      (fr?.h ?? null) !== (fitRect?.h ?? null);
+    if (
+      fittedArena.w !== view.arena.w ||
+      fittedArena.h !== view.arena.h ||
+      rectChanged ||
+      (bigMap && !fr && (!follow || follow.x !== view.focus.x || follow.y !== view.focus.y))
+    ) {
+      fittedArena = { w: view.arena.w, h: view.arena.h };
+      fitRect = fr ? { ...fr } : null;
+      follow = bigMap && !fr ? { ...view.focus } : null;
+      fitCamera();
+    }
+
+    // ---- Actors ----
+    ensureCapacity(Math.max(1, view.actors.length));
+    let i = 0;
+    for (const a of view.actors) {
+      const isBoss = a.kind === 'boss';
+      const height = a.alive ? (isBoss ? 1.6 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7) : 0.08;
+      tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
+      tmpMatrix.setPosition(a.x, height / 2, a.y);
+      cubeMesh.setMatrixAt(i, tmpMatrix);
+      cubeMesh.setColorAt(i, tmpColor.setHex(a.alive ? a.color : 0x475569));
+      i++;
+    }
+    cubeMesh.count = i;
+    cubeMesh.instanceMatrix.needsUpdate = true;
+    if (cubeMesh.instanceColor) cubeMesh.instanceColor.needsUpdate = true;
+
+    // ---- Walls (blocking rects → tall dark blocks) ----
+    ensureWallCapacity(Math.max(1, view.walls.length));
+    let wi = 0;
+    for (const w of view.walls) {
+      const cw = w.maxX - w.minX;
+      const ch = w.maxY - w.minY;
+      tmpMatrix.makeScale(cw, wallHeight, ch);
+      tmpMatrix.setPosition((w.minX + w.maxX) / 2, wallHeight / 2, (w.minY + w.maxY) / 2);
+      wallMesh.setMatrixAt(wi++, tmpMatrix);
+    }
+    wallMesh.count = wi;
+    wallMesh.instanceMatrix.needsUpdate = true;
+
+    // ---- Zones: circles first (danger / safe), then other shapes (cones/rings/lines/rects) ----
+    let ci = 0;
+    let ri = 0;
+    for (const z of view.zones) {
+      if (z.shape.shape === 'circle') {
+        if (ci >= circles.length) continue;
+        const cz = circles[ci++];
+        const col = zoneColor(z.color);
+        cz.group.visible = true;
+        cz.group.renderOrder = zoneOrder(z.color, z.outline);
+        // Safe zones sit visually above danger fills so both colours read at once.
+        cz.group.position.set(z.offset?.x ?? 0, z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0, z.offset?.y ?? 0);
+        const r = z.radius > 0 ? z.radius : z.shape.radius;
+        cz.group.scale.set(r, 1, r);
+        (cz.fillMesh.material as THREE.MeshBasicMaterial).color.setHex(col);
+        (cz.fillMesh.material as THREE.MeshBasicMaterial).opacity = z.opacity;
+        (cz.line.material as THREE.LineBasicMaterial).color.setHex(col);
+        (cz.line.material as THREE.LineBasicMaterial).opacity = 0.9;
+        cz.line.visible = z.outline !== false;
+        cz.ringMesh.visible = z.outline !== false;
+      } else {
+        if (ri >= rects.length) continue;
+        const rz = rects[ri++];
+        const col = zoneColor(z.color);
+        const key = shapeKey(z.shape);
+        if (rz.key !== key) {
+          const g = shapeGeoFor(z.shape);
+          rz.fill.geometry = g.fill;
+          rz.edge.geometry = g.edge;
+          rz.key = key;
+        }
+        rz.group.visible = true;
+        rz.group.renderOrder = zoneOrder(z.color, z.outline);
+        rz.group.position.set(z.offset?.x ?? 0, z.color === 'safe' ? 0.05 : z.color === 'danger' ? (z.outline === false ? 0.03 : 0.011) : 0.016, z.offset?.y ?? 0);
+        rz.group.rotation.y = -((z.shape.rotationDeg ?? 0) * Math.PI) / 180;
+        // Telegraph growth: non-circle shapes expand from their anchor point. The
+        // view has already scaled the zone's local offset, so we scale the geometry
+        // around its own origin only for shapes anchored at the origin (cones, caps).
+        const scl = z.scale ?? 1;
+        rz.group.scale.set(scl, 1, scl);
+        rz.fillMat.color.setHex(col);
+        rz.fillMat.opacity = z.opacity;
+        rz.edgeMat.color.setHex(col);
+        rz.edge.visible = z.outline !== false;
+      }
+    }
+    for (; ci < circles.length; ci++) circles[ci].group.visible = false;
+    for (; ri < rects.length; ri++) rects[ri].group.visible = false;
+
+    renderer.render(scene, camera);
+  }
+
+  return {
+    resize,
+    render,
+    dispose(): void {
+      for (const g of shapeGeos.values()) {
+        g.fill.dispose();
+        g.edge.dispose();
+      }
+      shapeGeos.clear();
+      apron.geometry.dispose();
+      (apron.material as THREE.Material).dispose();
+      wallGeo.dispose();
+      wallMat.dispose();
+      cubeGeo.dispose();
+      cubeMat.dispose();
+      renderer.dispose();
+    },
+  };
+}

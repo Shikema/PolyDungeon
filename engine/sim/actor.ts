@@ -1,0 +1,127 @@
+// engine/sim/actor.ts
+// Generic live actor model: gameplay STATE ONLY. No DOM, no canvas, no rendering, no
+// class/economy/boss-content hard-wiring. Optional capabilities arrive via components.
+
+import type { ActorDef, StatusModifiers } from '../core/definitions.js';
+import type { ActorKind, DamageType, PhaseId, Team } from '../core/types.js';
+import type { Vec2 } from '../core/math.js';
+
+/** Live stat block. Rates/scaling formulas are UNDECIDED — no balance constants here. */
+export interface Stats {
+  attack: number;
+  defense: number;
+}
+
+export interface StatusInstance {
+  statusId: string;
+  sourceId: string;
+  remainingMs: number;
+  stacks: number;
+  /** Time accumulated toward the next DoT tick. */
+  tickAccumMs: number;
+  tickIndex: number;
+  abilityId?: string;
+  /** DoT data folded from the status definition by the pipeline (apply stays result-driven). */
+  tickEveryMs?: number;
+  tickAmount?: number;
+  tickDamageType?: DamageType;
+  /** Modifiers folded from the status definition at preview time. */
+  modifiers?: StatusModifiers;
+  /** Stack-scaling rule folded from the definition. */
+  perStack?: boolean;
+  /** Freeze threshold folded from the definition (N stacks → stun). */
+  stunAtStacks?: number;
+}
+
+/**
+ * Optional components. A generic actor MAY carry any of these; none are required, and
+ * minions/deployables/hazards are represented by attached components rather than being
+ * forced fields of a monolithic actor.
+ */
+export interface ActorComponents {
+  statuses?: StatusInstance[];
+  ai?: { controllerId: string };
+  minion?: { ownerId: string; defId: string };
+  deployable?: { ownerId: string; defId: string; expiresAtMs?: number };
+  hazard?: { ownerId: string; defId: string; armedAtMs?: number };
+}
+
+export interface Actor {
+  id: string;
+  defId: string;
+  kind: ActorKind;
+  team: Team;
+  pos: Vec2;
+  vel: Vec2;
+  hp: number;
+  maxHp: number;
+  stats: Stats;
+  facing: Vec2;
+  radius: number;
+  speed: number;
+  alive: boolean;
+  immuneTo: DamageType[];
+  /**
+   * Runtime invulnerability (NOT a def): while true, every incoming damage event is
+   * fully blocked and an execution is rejected. Set/cleared by the engine (the boss
+   * controller grants it to the caster while an `invulnerableWhileCasting` beat runs).
+   */
+  invulnerable?: boolean;
+  /** Explicit boss phase identity; set for bosses (from ActorDef.phase), absent otherwise. */
+  phase?: PhaseId;
+  components: ActorComponents;
+}
+
+export interface CreateActorOptions {
+  id: string;
+  def: ActorDef;
+  pos?: Vec2;
+  /** Optional stat override for tests/content; defaults to 0 (formulas undecided). */
+  stats?: Partial<Stats>;
+}
+
+export function createActor(opts: CreateActorOptions): Actor {
+  const { id, def, pos, stats } = opts;
+  return {
+    id,
+    defId: def.id,
+    kind: def.kind,
+    team: def.team,
+    pos: pos ? { x: pos.x, y: pos.y } : { x: 0, y: 0 },
+    vel: { x: 0, y: 0 },
+    hp: def.maxHp,
+    maxHp: def.maxHp,
+    stats: { attack: stats?.attack ?? 0, defense: stats?.defense ?? 0 },
+    facing: { x: 0, y: 1 },
+    radius: def.radius,
+    speed: def.speed,
+    alive: true,
+    immuneTo: def.immuneTo ? [...def.immuneTo] : [],
+    phase: def.phase,
+    components: {},
+  };
+}
+
+/** Attach an optional component; throws on double-attach of the same slot. */
+export function attach<K extends keyof ActorComponents>(
+  actor: Actor,
+  key: K,
+  value: NonNullable<ActorComponents[K]>,
+): void {
+  if (actor.components[key] !== undefined) {
+    throw new Error(`attach: component '${String(key)}' already present on '${actor.id}'`);
+  }
+  actor.components[key] = value;
+}
+
+export function detach<K extends keyof ActorComponents>(actor: Actor, key: K): void {
+  delete actor.components[key];
+}
+
+export function hasComponent<K extends keyof ActorComponents>(actor: Actor, key: K): boolean {
+  return actor.components[key] !== undefined;
+}
+
+export function isAlive(actor: Actor): boolean {
+  return actor.alive && actor.hp > 0;
+}

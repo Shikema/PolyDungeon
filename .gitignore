@@ -1,0 +1,37 @@
+# ---------------------------------------------------------------------------
+# PolyDungeon — .gitignore
+# Build artifacts are NOT committed: CI (GitHub Actions) runs `npm run build`
+# and deploys release/polydungeon.html to GitHub Pages.
+# ---------------------------------------------------------------------------
+
+# Dependencies
+node_modules/
+
+# Local build artifacts (esbuild bundle + single-file HTML from build-single.mjs)
+game/bundle.js
+game/bundle.js.map
+release/
+dist/
+_site/
+polydungeon.html
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test / tooling output
+coverage/
+playwright-report/
+test-results/
+.scratch/
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.idea/
+.vscode/
