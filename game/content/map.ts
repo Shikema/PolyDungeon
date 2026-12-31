@@ -146,23 +146,37 @@ export const MAP_CELLS_PER_CHUNK = 4;
 export const MAP_CELL_SIZE = MAP_CHUNK_SIZE / MAP_CELLS_PER_CHUNK;
 export const MAP_CHUNK_COLS = 20;
 export const MAP_CHUNK_ROWS = 20;
+export const RUN_ROOM_CHUNK_COLS = 9;
+export const RUN_ROOM_CHUNK_ROWS = 9;
+
+interface ChunkMapLayout {
+  cols?: number;
+  rows?: number;
+  minX?: number;
+  minY?: number;
+  id?: string;
+  waterChunk?: { cx: number; cy: number; cellX: number; cellY: number };
+}
 
 /**
- * A real 20×20 chunk grid. Each chunk owns 4×4 independent MapRuntime segments;
- * the water pit is one authored cell, not a visual overlay. The central authored
- * gameplay coordinates stay valid while the outer world becomes substantially larger.
+ * Build a chunk grid whose chunks own 4×4 independent MapRuntime segments. The
+ * canonical test range stays 20×20; run rooms use the compact layout below.
  */
-function makeChunkMapDefinition(): MapDefinition {
+function makeChunkMapDefinition(includeWaterPit = true, layout: ChunkMapLayout = {}): MapDefinition {
+  const cols = layout.cols ?? MAP_CHUNK_COLS;
+  const rows = layout.rows ?? MAP_CHUNK_ROWS;
+  const minX = layout.minX ?? -80;
+  const minY = layout.minY ?? -80;
+  const waterChunk = layout.waterChunk ?? { cx: 10, cy: 10, cellX: 0, cellY: 0 };
   const segments: MapSegmentDef[] = [];
-  const minX = -80;
-  const minY = -80;
-  for (let cy = 0; cy < MAP_CHUNK_ROWS; cy++) {
-    for (let cx = 0; cx < MAP_CHUNK_COLS; cx++) {
+  for (let cy = 0; cy < rows; cy++) {
+    for (let cx = 0; cx < cols; cx++) {
       for (let cellY = 0; cellY < MAP_CELLS_PER_CHUNK; cellY++) {
         for (let cellX = 0; cellX < MAP_CELLS_PER_CHUNK; cellX++) {
           const x = minX + cx * MAP_CHUNK_SIZE + cellX * MAP_CELL_SIZE;
           const y = minY + cy * MAP_CHUNK_SIZE + cellY * MAP_CELL_SIZE;
-          const water = cx === 10 && cy === 10 && cellX === 0 && cellY === 0;
+          const water = includeWaterPit && cx === waterChunk.cx && cy === waterChunk.cy
+            && cellX === waterChunk.cellX && cellY === waterChunk.cellY;
           segments.push({
             id: water ? 'test_water_pit' : `cell_${cx}_${cy}_${cellX}_${cellY}`,
             rect: rect(x, y, x + MAP_CELL_SIZE, y + MAP_CELL_SIZE),
@@ -178,8 +192,8 @@ function makeChunkMapDefinition(): MapDefinition {
     }
   }
   return {
-    id: 'polydungeon_2_5d_chunks',
-    bounds: rect(minX, minY, minX + MAP_CHUNK_COLS * MAP_CHUNK_SIZE, minY + MAP_CHUNK_ROWS * MAP_CHUNK_SIZE),
+    id: layout.id ?? 'polydungeon_2_5d_chunks',
+    bounds: rect(minX, minY, minX + cols * MAP_CHUNK_SIZE, minY + rows * MAP_CHUNK_SIZE),
     cellSize: MAP_CELL_SIZE,
     chunkSize: MAP_CHUNK_SIZE,
     cellsPerChunk: MAP_CELLS_PER_CHUNK,
@@ -197,6 +211,29 @@ function makeChunkMapDefinition(): MapDefinition {
 
 export const MAP_DEFINITION: MapDefinition = makeChunkMapDefinition();
 
+// Nine chunks per edge keep encounters and doors close without changing the
+// canonical test-range grid. The central authored coordinates and pit stay put.
+const RUN_ROOM_LAYOUT: ChunkMapLayout = {
+  cols: RUN_ROOM_CHUNK_COLS,
+  rows: RUN_ROOM_CHUNK_ROWS,
+  minX: -36,
+  minY: -36,
+  waterChunk: { cx: 4, cy: 4, cellX: 2, cellY: 2 },
+};
+
+export const RUN_ROOM_MAP_DEFINITION: MapDefinition = makeChunkMapDefinition(true, {
+  ...RUN_ROOM_LAYOUT,
+  id: 'polydungeon_run_room_chunks',
+});
+
+/** Seeded rooms use the compact grid without the test range's authored pit. */
+export const SEEDED_ROOM_MAP_DEFINITION: MapDefinition = makeChunkMapDefinition(false, {
+  ...RUN_ROOM_LAYOUT,
+  id: 'polydungeon_seeded_room_chunks',
+});
+
+/** Cell-centred, clear of the authored pit and the southern cover obstacle. */
+export const RUN_ROOM_SPAWN: Vec2 = { x: 1, y: -5 };
 export const MAP_SPAWN: Vec2 = { x: -25, y: 19 };
 
 export const MAP_ZONES: MapGameplayZoneDef[] = [

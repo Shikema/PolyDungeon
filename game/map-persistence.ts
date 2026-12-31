@@ -34,6 +34,7 @@ import {
 } from './map-session.js';
 import { createBossArena, createEliteArena, type FieldSession } from './field.js';
 import { MAP_CONTENT, type MapContent } from './content/map.js';
+import { ROOM_PRESETS, roomContent } from './content/rooms.js';
 import { ROOM_ACTOR_DEFS } from './content/room-defs.js';
 import { normalizeRunState, type RunState } from './run-state.js';
 
@@ -121,6 +122,8 @@ export interface SavedMainState {
   map: SerializedMap;
   /** Chunk ownership/loading is derived from the map definition and saved separately. */
   chunkTerrain?: SerializedChunkTerrain;
+  /** Camera-driven neighbourhood; optional for early v2 snapshots. */
+  chunkLoadRadius?: number;
   targetIds: string[];
   aiControllers: Array<{ actorId: string; controller: SavedBossController }>;
   zoneRuntime: MapZoneRuntime[];
@@ -169,6 +172,7 @@ function saveMain(session: MapSession): SavedMainState {
     world: serializeWorldState(worldWithoutPlayer(main.world, session.player.id)),
     map: serializeMapTerrain(main.map),
     ...(main.chunkTerrain ? { chunkTerrain: serializeChunkTerrain(main.chunkTerrain) } : {}),
+    ...(session.chunkLoadRadius !== undefined ? { chunkLoadRadius: session.chunkLoadRadius } : {}),
     targetIds: main.targets.map((actor) => actor.id),
     aiControllers: [...main.aiControllers.entries()].map(([actorId, controller]) => ({
       actorId,
@@ -269,10 +273,32 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
     throw new Error(`deserializeMapSession: unsupported snapshot version '${String(snapshot.version)}'; v1 scene saves require a new game`);
   }
   const savedDefinition = snapshot.main.map?.definition;
-  const baseContent = snapshot.content ?? (savedDefinition ? { ...MAP_CONTENT, definition: savedDefinition } : MAP_CONTENT);
+  const run = snapshot.run;
+  let baseContent: MapContent;
+  if (snapshot.content) {
+    baseContent = snapshot.content;
+  } else if (run) {
+    // Early run snapshots did not include scene-local content. Rebuild the authored
+    // room instead of resurrecting MAP_CONTENT's test-range labels, zones or pit.
+    const preset = ROOM_PRESETS.find((candidate) => candidate.id === run.currentPresetId);
+    const fallback = preset
+      ? roomContent(preset, run.currentRoomId)
+      : {
+          ...MAP_CONTENT,
+          zones: [],
+          labels: [],
+          obstacles: [],
+          actorDefs: ROOM_ACTOR_DEFS,
+        };
+    baseContent = { ...fallback, definition: savedDefinition ?? fallback.definition };
+  } else if (savedDefinition) {
+    baseContent = { ...MAP_CONTENT, definition: savedDefinition };
+  } else {
+    baseContent = MAP_CONTENT;
+  }
   // Early run snapshots did not necessarily include scene-local definitions. Add the
   // authored room registry without duplicating definitions in current snapshots.
-  const content = snapshot.run && !baseContent.actorDefs
+  const content = run && !baseContent.actorDefs
     ? { ...baseContent, actorDefs: ROOM_ACTOR_DEFS }
     : baseContent;
   const session = createMapSession(content);
@@ -289,6 +315,13 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
       : undefined;
   session.main.chunkTerrain = chunkTerrain;
   session.chunkTerrain = chunkTerrain;
+  const savedChunkLoadRadius = snapshot.main.chunkLoadRadius;
+  if (savedChunkLoadRadius !== undefined) {
+    if (!Number.isFinite(savedChunkLoadRadius) || savedChunkLoadRadius < 0) {
+      throw new Error('deserializeMapSession: invalid chunk load radius');
+    }
+    session.chunkLoadRadius = Math.floor(savedChunkLoadRadius);
+  }
 
   session.main.world = mainWorld;
   session.main.map = mainMap;

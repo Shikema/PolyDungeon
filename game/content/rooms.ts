@@ -1,6 +1,6 @@
 // Authored room presets and deterministic room-instance layout data.
-// The presets reuse the canonical map, actors, AI and combat definitions; they do
-// not introduce a second gameplay engine.
+// The presets reuse canonical actors, AI, combat definitions and chunk physics on
+// the compact run grid; they do not introduce a second gameplay engine.
 
 import type { Vec2 } from '../../engine/core/math.js';
 import type { MapRect } from '../../engine/core/map.js';
@@ -9,11 +9,12 @@ import type { RunDoor, RunDoorDirection } from '../run-state.js';
 import { ROOM_ACTOR_DEFS } from './room-defs.js';
 import {
   MAP_CONTENT,
-  MAP_DEFINITION,
   MAP_LABELS,
   MAP_OBSTACLES,
-  MAP_SPAWN,
   MAP_ZONES,
+  RUN_ROOM_MAP_DEFINITION,
+  RUN_ROOM_SPAWN,
+  SEEDED_ROOM_MAP_DEFINITION,
   type MapContent,
 } from './map.js';
 
@@ -74,16 +75,20 @@ export function makeRunDoors(bounds: MapRect): RunDoor[] {
   }));
 }
 
-/** Room content retains the canonical chunk definition and spawn; only authored presentation/encounter data changes. */
+/**
+ * The initial tutorial retains its authored presentation and encounter data on
+ * the compact run grid. Later rooms deliberately do not inherit its labels,
+ * gameplay zones, cover or water pit: a door transition replaces the world rather
+ * than leaving the previous map underneath this one.
+ */
 export function roomContent(preset: RoomPreset, roomId: string): MapContent {
   const tutorial = preset.kind === 'tutorial';
   return {
-    ...MAP_CONTENT,
-    definition: MAP_DEFINITION,
-    spawn: { ...MAP_SPAWN },
+    definition: tutorial ? RUN_ROOM_MAP_DEFINITION : SEEDED_ROOM_MAP_DEFINITION,
+    spawn: { ...RUN_ROOM_SPAWN },
     zones: tutorial ? MAP_ZONES.map((zone) => ({ ...zone })) : [],
     labels: [
-      ...MAP_LABELS.map((label) => ({ ...label })),
+      ...(tutorial ? MAP_LABELS.map((label) => ({ ...label })) : []),
       {
         id: `room_title_${roomId}`,
         text: `${preset.title} · ${roomId}`,
@@ -92,9 +97,9 @@ export function roomContent(preset: RoomPreset, roomId: string): MapContent {
         size: 0.75,
       },
     ],
-    obstacles: MAP_OBSTACLES.map((obstacle) => ({ ...obstacle })),
-    rangedAutoAttack: true,
-    debugSummons: true,
+    obstacles: tutorial ? MAP_OBSTACLES.map((obstacle) => ({ ...obstacle })) : [],
+    rangedAutoAttack: MAP_CONTENT.rangedAutoAttack,
+    debugSummons: MAP_CONTENT.debugSummons,
     actorDefs: ROOM_ACTOR_DEFS,
   };
 }

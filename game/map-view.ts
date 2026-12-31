@@ -95,15 +95,12 @@ function terrainViews(segments: Iterable<MapSegmentState>, includeMoving = true)
 
 function visibleMapSegments(session: MapSession): MapSegmentState[] {
   if (!session.chunkTerrain) return [...session.map.segments.values()];
-  const visible = new Set(loadedChunkCells(session.chunkTerrain).map((cell) => cell.id));
-  const authoredPits = new Set(session.map.definition.segments
-    .filter((segment) => segment.kind === 'pit')
-    .map((segment) => segment.id));
-  // Keep authored pit metadata available to view consumers/tests even when its
-  // chunk is outside the render radius. Dynamically created hidden pits stay out
-  // of the view, avoiding unbounded hidden-zone work as the player deforms terrain.
-  return [...session.map.segments.values()]
-    .filter((segment) => visible.has(segment.id) || authoredPits.has(segment.id));
+  // View zones and terrain meshes must describe the same loaded cells. In
+  // particular, an authored pit outside the camera neighbourhood must not leave
+  // stale metadata or a visual island after its chunk has been unloaded.
+  return loadedChunkCells(session.chunkTerrain)
+    .map((cell) => session.map.segments.get(cell.id))
+    .filter((segment): segment is MapSegmentState => segment !== undefined);
 }
 
 function terrainCellViews(session: MapSession): ViewTerrainCell[] | undefined {

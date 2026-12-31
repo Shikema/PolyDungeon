@@ -9,12 +9,14 @@ import {
   createMapSession,
   enterMapArena,
   leaveMapArena,
+  setMapSessionChunkLoadRadius,
   stepMapSession,
   teleportMapSession,
   type MapSession,
 } from './map-session.js';
 import { loadMapSessionJSON, mapSessionToJSON } from './map-persistence.js';
 import { mapSessionView } from './map-view.js';
+import { mapLoadRadiusForCamera } from './chunk-loading.js';
 import { createRenderer3D, type RendererQualityProfile } from './render/renderer3d.js';
 import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
@@ -298,6 +300,18 @@ function main(): void {
     return mapSessionView(session);
   }
 
+  function updateChunkCoverage(): void {
+    const terrain = session.main.chunkTerrain;
+    if (!terrain || session.activeArenaId || session.stress) return;
+    const aspect = window.innerWidth > 0 && window.innerHeight > 0
+      ? window.innerWidth / window.innerHeight
+      : 1;
+    setMapSessionChunkLoadRadius(
+      session,
+      mapLoadRadiusForCamera(renderer.getCameraDistance(), aspect, terrain.manager.size),
+    );
+  }
+
   function activePatternController(): BossController | undefined {
     return activeMapPatternController(session);
   }
@@ -514,6 +528,7 @@ function main(): void {
     let viewMs = 0;
     let renderMs = 0;
     try {
+      updateChunkCoverage();
       const viewStarted = performance.now();
       const view = currentView();
       viewMs = performance.now() - viewStarted;
@@ -621,5 +636,6 @@ function main(): void {
   };
 
   renderer.resize();
+  updateChunkCoverage();
   requestAnimationFrame(frame);
 }

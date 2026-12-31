@@ -90,8 +90,36 @@ try {
     cells: window.__pd.session.map.segments.size,
     visible: window.__pd.getView().terrain?.length ?? 0,
   }));
-  ok(chunkBoot.chunks === 400 && chunkBoot.cells === 6400 && chunkBoot.visible > 0,
-    'browser boots 400 chunks with 6,400 canonical cells and a visible terrain batch');
+  ok(chunkBoot.chunks === 81 && chunkBoot.cells === 1296 && chunkBoot.visible > 0,
+    'browser boots a 9×9 run room with 1,296 canonical cells and a visible terrain batch');
+
+  const coverageBefore = await page.evaluate(() => {
+    const pd = window.__pd;
+    const radius = pd.session.chunkLoadRadius;
+    pd.setCameraDistance(3);
+    return { radius };
+  });
+  await page.waitForFunction((radius) => window.__pd.session.chunkLoadRadius > radius, coverageBefore.radius);
+  const coverageZoom = await page.evaluate(() => {
+    const pd = window.__pd;
+    const session = pd.session;
+    const loadedChunks = new Set([...session.chunkTerrain.manager.chunks.values()]
+      .filter((chunk) => chunk.loaded).map((chunk) => chunk.id));
+    const loadedCells = [...session.chunkTerrain.cells.values()]
+      .filter((cell) => loadedChunks.has(cell.chunkId)).length;
+    const visible = pd.getView().terrain ?? [];
+    return {
+      radius: session.chunkLoadRadius,
+      loadedCells,
+      visible: visible.length,
+      stale: visible.filter((cell) => !loadedChunks.has(cell.chunkId)).length,
+    };
+  });
+  ok(coverageZoom.radius > coverageBefore.radius && coverageZoom.visible === coverageZoom.loadedCells
+    && coverageZoom.stale === 0,
+  'browser camera zoom loads enough chunks and terrain view never includes unloaded cells');
+  await page.evaluate(() => window.__pd.setCameraDistance(0.9));
+  await page.waitForFunction((radius) => window.__pd.session.chunkLoadRadius === radius, coverageBefore.radius);
 
   const terrainBefore = await page.evaluate(() => {
     const session = window.__pd.session;
@@ -354,10 +382,12 @@ try {
     const player = session.player;
     const oldRoom = session.run.currentRoomId;
     const oldWorld = session.world;
+    const oldLabels = pd.getView().labels?.map((label) => label.text) ?? [];
     window.__runOldWorld = oldWorld;
     window.__runPlayer = player;
     const chosen = pd.chooseDoor('right');
     const next = pd.session;
+    const nextView = pd.getView();
     return {
       chosen,
       oldRoom,
@@ -368,6 +398,11 @@ try {
       oldActors: oldWorld.actors.size,
       samePlayer: next.player === player,
       canonicalPlayer: next.map.actors.get(next.player.id) === next.player,
+      inheritedLabels: nextView.labels?.filter((label) => oldLabels.includes(label.text)).length ?? 0,
+      pits: nextView.zones.filter((zone) => zone.color === 'pit').length,
+      walls: nextView.walls.length,
+      contentZones: next.content.zones.length,
+      contentObstacles: next.content.obstacles.length,
     };
   });
   ok(runTransition.chosen && runTransition.newRoom !== runTransition.oldRoom
@@ -375,6 +410,9 @@ try {
     && runTransition.locks.length === 4 && runTransition.oldActors === 0
     && runTransition.samePlayer && runTransition.canonicalPlayer,
   'browser door choice creates a unique room and unloads the previous room');
+  ok(runTransition.inheritedLabels === 0 && runTransition.pits === 0 && runTransition.walls === 0
+    && runTransition.contentZones === 0 && runTransition.contentObstacles === 0,
+  'browser door choice removes inherited map labels, pits, walls and content');
 
   const runSaveLoad = await page.evaluate(() => {
     const pd = window.__pd;

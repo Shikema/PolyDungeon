@@ -14,12 +14,14 @@ import { ensureSummonRegistry } from '../engine/sim/summons.js';
 import {
   addCanonicalMapActor,
   createMapSession,
+  MAP_LOAD_RADIUS,
   registerMapTarget,
+  setMapSessionChunkLoadRadius,
   stepMapSession,
   type MapPosition,
   type MapSession,
 } from './map-session.js';
-import { MAP_DEFINITION } from './content/map.js';
+import { RUN_ROOM_MAP_DEFINITION } from './content/map.js';
 import {
   ROOM_PRESETS,
   TUTORIAL_PRESET,
@@ -63,7 +65,7 @@ function emptyDoorOccupancy(doors: readonly RunDoor[]): Record<string, boolean> 
 
 function initialRunState(seed: number): RunState {
   const rng = createRNG(seed);
-  const doors = makeRunDoors(MAP_DEFINITION.bounds);
+  const doors = makeRunDoors(RUN_ROOM_MAP_DEFINITION.bounds);
   const id = roomId(seed, 0, TUTORIAL_PRESET.id);
   return normalizeRunState({
     version: 1,
@@ -150,6 +152,7 @@ function adoptRoomSession(session: MapSession, next: MapSession, run: RunState):
   const player = session.player;
   const arenas = session.arenas;
   const attackCooldownMs = session.attackCooldownMs;
+  const chunkLoadRadius = session.chunkLoadRadius ?? MAP_LOAD_RADIUS;
   const dodgeCooldownUntilMs = session.map.actors.get(player.id)?.dodgeCooldownUntilMs
     ?? player.components.dodge?.cooldownUntilMs
     ?? 0;
@@ -195,6 +198,7 @@ function adoptRoomSession(session: MapSession, next: MapSession, run: RunState):
   session.main = next.main;
   session.arenas = arenas;
   session.activeArenaId = undefined;
+  setMapSessionChunkLoadRadius(session, chunkLoadRadius);
   session.run = run;
   delete session.stress;
 }
