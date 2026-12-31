@@ -75,6 +75,43 @@ export function makeRunDoors(bounds: MapRect): RunDoor[] {
   }));
 }
 
+const OPPOSITE_DOOR_DIRECTION: Record<RunDoorDirection, RunDoorDirection> = {
+  north: 'south',
+  right: 'left',
+  south: 'north',
+  left: 'right',
+};
+
+/** Keep the arrival point inside the room, but outside the door's edge-latch rectangle. */
+const RUN_DOOR_ENTRY_CLEARANCE = 2;
+
+/**
+ * Return the arrival point on the side opposite the door used to leave the old room.
+ * For example, leaving through `right` arrives at the new room's left side, moving
+ * into the room along +X. The door centre line is retained on the tangent axis.
+ */
+export function runDoorEntrySpawn(
+  doors: readonly RunDoor[],
+  direction: RunDoorDirection,
+  radius: number,
+): Vec2 {
+  const door = doors.find((candidate) => candidate.direction === OPPOSITE_DOOR_DIRECTION[direction]);
+  if (!door) throw new Error(`runDoorEntrySpawn: missing opposite door for '${direction}'`);
+  const centerX = (door.rect.minX + door.rect.maxX) / 2;
+  const centerY = (door.rect.minY + door.rect.maxY) / 2;
+  const clearance = Math.max(0, radius) + RUN_DOOR_ENTRY_CLEARANCE;
+  switch (direction) {
+    case 'right':
+      return { x: door.rect.maxX + clearance, y: centerY };
+    case 'left':
+      return { x: door.rect.minX - clearance, y: centerY };
+    case 'north':
+      return { x: centerX, y: door.rect.minY - clearance };
+    case 'south':
+      return { x: centerX, y: door.rect.maxY + clearance };
+  }
+}
+
 /**
  * The initial tutorial retains its authored presentation and encounter data on
  * the compact run grid. Later rooms deliberately do not inherit its labels,

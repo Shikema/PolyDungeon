@@ -11,8 +11,8 @@
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
-import { actorLabelLines } from '../actor-label.js';
-import { isActorLabelViewActor, isTargetViewActor } from '../view-state.js';
+import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
+import { isActorHpBarViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from '../view-state.js';
 import { buildTerrainGeometries } from './terrain-geometry.js';
 import { CAMERA_DISTANCE_DEFAULT, cameraOffset, sanitizeCameraDistance } from './camera-settings.js';
@@ -361,30 +361,8 @@ function makeLabelSprite(label: LabelDescriptor): THREE.Sprite {
   return sprite;
 }
 
-interface ActorLabelSprite {
-  sprite: THREE.Sprite;
-  canvas: HTMLCanvasElement;
-  context: CanvasRenderingContext2D;
-  texture: THREE.CanvasTexture;
-  signature: string;
-}
-
-function createActorLabelSprite(): ActorLabelSprite {
-  const canvas = document.createElement('canvas');
-  canvas.width = 360;
-  canvas.height = 96;
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Canvas2D context unavailable for actor labels');
-  const texture = new THREE.CanvasTexture(canvas);
-  const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
-  const sprite = new THREE.Sprite(material);
-  sprite.renderOrder = 1001;
-  sprite.frustumCulled = false;
-  return { sprite, canvas, context, texture, signature: '' };
-}
-
-function actorLabelTop(actor: ViewActor): number {
-  // Keep the label above the same pulsing model used by the actor renderer.
+function actorHpBarTop(actor: ViewActor): number {
+  // Keep the bar above the same pulsing model used by the actor renderer.
   const pulse = actor.alive ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
   const verticalScale = actor.alive ? 1 + pulse * 0.18 : 0.12;
   if (actor.parts && actor.parts.length > 0) {
@@ -392,24 +370,6 @@ function actorLabelTop(actor: ViewActor): number {
   }
   const baseHeight = actor.kind === 'boss' ? 1.6 : actor.kind === 'elite' ? 1.2 : actor.kind === 'player' ? 0.8 : 0.7;
   return baseHeight * verticalScale;
-}
-
-function drawActorLabelSprite(status: ActorLabelSprite, actor: ViewActor): void {
-  const lines = actorLabelLines(actor);
-  if (!lines) return;
-  const { context, canvas } = status;
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.lineWidth = 4;
-  context.strokeStyle = 'rgba(2, 6, 23, 0.9)';
-  context.font = '600 20px system-ui, sans-serif';
-  lines.forEach((line, index) => {
-    const y = 12 + index * 24;
-    context.strokeText(line, canvas.width / 2, y, canvas.width - 24);
-    context.fillStyle = index === 0 ? '#e2e8f0' : '#cbd5e1';
-    context.fillText(line, canvas.width / 2, y, canvas.width - 24);
-  });
 }
 
 export type RendererQualityProfile = 'normal' | 'low';
@@ -626,55 +586,101 @@ export function createRenderer3D(
     }
   }
 
-  // Compact transparent actor info only — no rectangular plate or health bar.
-  const actorLabels = new Map<string, ActorLabelSprite>();
-  function syncActorLabels(view: ViewState): void {
-    const actors = view.actors.filter((actor) =>
-      isActorLabelViewActor(actor) && actorLabelLines(actor) !== undefined,
+  // Two instanced planes draw every visible HP bar in two draw calls. Sprites and
+  // canvas textures would add one draw call and one texture per enemy.
+  const actorHpBarGeometry = new THREE.PlaneGeometry(1, 1);
+  const actorHpBarBackgroundMaterial = new THREE.MeshBasicMaterial({
+    color: 0x020617, transparent: true, opacity: 0.78, depthTest: false, depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const actorHpBarFillMaterial = new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  let actorHpBarCapacity = 16;
+  let actorHpBarBackground = new THREE.InstancedMesh(
+    actorHpBarGeometry, actorHpBarBackgroundMaterial, actorHpBarCapacity,
+  );
+  let actorHpBarFill = new THREE.InstancedMesh(
+    actorHpBarGeometry, actorHpBarFillMaterial, actorHpBarCapacity,
+  );
+  for (const mesh of [actorHpBarBackground, actorHpBarFill]) {
+    configureInstancedMesh(mesh);
+    mesh.renderOrder = mesh === actorHpBarBackground ? 1002 : 1003;
+    scene.add(mesh);
+  }
+  const actorHpBarRight = new THREE.Vector3();
+  const actorHpBarModelTop = new THREE.Vector3();
+  const actorHpBarProjection = new THREE.Vector3();
+
+  function ensureActorHpBarCapacity(n: number): void {
+    if (n <= actorHpBarCapacity) return;
+    while (actorHpBarCapacity < n) actorHpBarCapacity *= 2;
+    const nextBackground = new THREE.InstancedMesh(
+      actorHpBarGeometry, actorHpBarBackgroundMaterial, actorHpBarCapacity,
     );
-    const seen = new Set(actors.map((actor) => actor.id));
-    if (actors.length > 0) {
-      camera.updateMatrixWorld();
-      const viewportHeight = Math.max(1, window.innerHeight);
-      const pixelsPerWorld = (world: THREE.Vector3): number => {
-        const depth = Math.max(0.1, -world.clone().applyMatrix4(camera.matrixWorldInverse).z);
-        return (viewportHeight / 2) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth);
-      };
-      const compact = window.innerWidth < 600;
-      const textHeight = compact ? 42 : 48;
-      const labelGap = compact ? 16 : 22;
-      for (const actor of actors) {
-        let status = actorLabels.get(actor.id);
-        if (!status) {
-          status = createActorLabelSprite();
-          actorLabels.set(actor.id, status);
-          scene.add(status.sprite);
-        }
-        const lines = actorLabelLines(actor);
-        if (!lines) continue;
-        const signature = `${actor.id}|${actor.kind}|${JSON.stringify(lines)}`;
-        if (status.signature !== signature) {
-          drawActorLabelSprite(status, actor);
-          status.texture.needsUpdate = true;
-          status.signature = signature;
-        }
-        const modelTop = new THREE.Vector3(actor.x, (actor.z ?? 0) + actorLabelTop(actor), actor.y);
-        const ppu = Math.max(1, pixelsPerWorld(modelTop));
-        const height = textHeight / ppu;
-        const width = height * (status.canvas.width / status.canvas.height);
-        const modelTopY = modelTop.y + labelGap / ppu;
-        status.sprite.position.set(actor.x, modelTopY + height / 2, actor.y);
-        status.sprite.scale.set(width, height, 1);
-        status.sprite.visible = true;
-      }
+    const nextFill = new THREE.InstancedMesh(actorHpBarGeometry, actorHpBarFillMaterial, actorHpBarCapacity);
+    for (const mesh of [nextBackground, nextFill]) configureInstancedMesh(mesh);
+    nextBackground.renderOrder = 1002;
+    nextFill.renderOrder = 1003;
+    scene.remove(actorHpBarBackground, actorHpBarFill);
+    actorHpBarBackground.dispose();
+    actorHpBarFill.dispose();
+    actorHpBarBackground = nextBackground;
+    actorHpBarFill = nextFill;
+    scene.add(actorHpBarBackground, actorHpBarFill);
+  }
+
+  function syncActorHpBars(view: ViewState): void {
+    let count = 0;
+    for (const actor of view.actors) {
+      if (isActorHpBarViewActor(actor) && actorHpBarRatio(actor) !== undefined) count += 1;
     }
-    for (const [id, status] of actorLabels) {
-      if (seen.has(id)) continue;
-      scene.remove(status.sprite);
-      status.texture.dispose();
-      (status.sprite.material as THREE.SpriteMaterial).dispose();
-      actorLabels.delete(id);
+    ensureActorHpBarCapacity(count);
+    if (count === 0) {
+      actorHpBarBackground.count = 0;
+      actorHpBarFill.count = 0;
+      return;
     }
+
+    camera.updateMatrixWorld();
+    const viewportHeight = Math.max(1, window.innerHeight);
+    const pixelsPerWorld = (world: THREE.Vector3): number => {
+      const depth = Math.max(0.1, -actorHpBarProjection.copy(world).applyMatrix4(camera.matrixWorldInverse).z);
+      return (viewportHeight / 2) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth);
+    };
+    const compact = window.innerWidth < 600;
+    const barWidthPx = compact ? 36 : 48;
+    const barHeightPx = compact ? 3 : 4;
+    const barGapPx = compact ? 8 : 10;
+    let index = 0;
+    for (const actor of view.actors) {
+      if (!isActorHpBarViewActor(actor)) continue;
+      const ratio = actorHpBarRatio(actor);
+      if (ratio === undefined) continue;
+      actorHpBarModelTop.set(actor.x, (actor.z ?? 0) + actorHpBarTop(actor), actor.y);
+      const ppu = Math.max(1, pixelsPerWorld(actorHpBarModelTop));
+      const width = barWidthPx / ppu;
+      const height = barHeightPx / ppu;
+      const centerY = actorHpBarModelTop.y + (barGapPx + barHeightPx / 2) / ppu;
+      tmpPosition.set(actor.x, centerY, actor.y);
+      tmpScale.set(width, height, 1);
+      tmpMatrix.compose(tmpPosition, camera.quaternion, tmpScale);
+      actorHpBarBackground.setMatrixAt(index, tmpMatrix);
+
+      actorHpBarRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      tmpPosition.addScaledVector(actorHpBarRight, -width * (1 - ratio) / 2);
+      tmpScale.set(width * ratio, height, 1);
+      tmpMatrix.compose(tmpPosition, camera.quaternion, tmpScale);
+      actorHpBarFill.setMatrixAt(index, tmpMatrix);
+      actorHpBarFill.setColorAt(index, tmpColor.setHex(actorHpBarColor(ratio)));
+      index += 1;
+    }
+    actorHpBarBackground.count = index;
+    actorHpBarFill.count = index;
+    actorHpBarBackground.instanceMatrix.needsUpdate = true;
+    actorHpBarFill.instanceMatrix.needsUpdate = true;
+    if (actorHpBarFill.instanceColor) actorHpBarFill.instanceColor.needsUpdate = true;
   }
 
   // Zone pools
@@ -925,7 +931,6 @@ export function createRenderer3D(
     renderer.setPixelRatio(profile === 'low' ? 1 : maxPixelRatio);
     labelGroup.visible = profile === 'normal';
     if (profile === 'low') {
-      for (const status of actorLabels.values()) status.sprite.visible = false;
       for (const ring of targetRings) ring.visible = false;
     }
     resize();
@@ -1150,11 +1155,10 @@ export function createRenderer3D(
     if (qualityProfile === 'normal') {
       labelGroup.visible = true;
       refreshLabels(view);
-      syncActorLabels(view);
     } else {
       labelGroup.visible = false;
-      for (const status of actorLabels.values()) status.sprite.visible = false;
     }
+    syncActorHpBars(view);
     renderer.render(scene, camera);
   }
 
@@ -1184,12 +1188,12 @@ export function createRenderer3D(
         g.edge.dispose();
       }
       shapeGeos.clear();
-      for (const status of actorLabels.values()) {
-        scene.remove(status.sprite);
-        status.texture.dispose();
-        (status.sprite.material as THREE.SpriteMaterial).dispose();
-      }
-      actorLabels.clear();
+      scene.remove(actorHpBarBackground, actorHpBarFill);
+      actorHpBarBackground.dispose();
+      actorHpBarFill.dispose();
+      actorHpBarGeometry.dispose();
+      actorHpBarBackgroundMaterial.dispose();
+      actorHpBarFillMaterial.dispose();
       if (grid) grid.geometry.dispose();
       gridMat.dispose();
       if (floor) floor.geometry.dispose();

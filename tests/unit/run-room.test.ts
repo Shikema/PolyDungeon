@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createRNG } from '../../engine/core/rng.js';
+import { damageEvent } from '../../engine/core/events.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import {
   createRunSession,
@@ -15,8 +16,10 @@ import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence
 import { mapSessionView } from '../../game/map-view.js';
 import { setMapSessionChunkLoadRadius, teleportMapSession, type MapSession } from '../../game/map-session.js';
 import { isTargetViewActor } from '../../game/view-state.js';
+import type { RunDoorDirection } from '../../game/run-state.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
+const doorDirections: readonly RunDoorDirection[] = ['right', 'left', 'north', 'south'];
 
 function step(session: MapSession, count = 1): void {
   for (let i = 0; i < count; i += 1) stepRunSession(session, idle);
@@ -24,6 +27,44 @@ function step(session: MapSession, count = 1): void {
 
 function plainRun(session: MapSession) {
   return JSON.parse(JSON.stringify(session.run));
+}
+
+function defeatRunEnemies(session: MapSession): void {
+  for (const actor of [...session.world.actors.values()]) {
+    if (actor.team === 'enemy' && actor.alive && actor.hp > 0) {
+      session.pipe.resolveEvent(session.world, damageEvent({
+        sourceId: 'test', targetId: actor.id, damageType: 'pure', amount: actor.hp + 1,
+      }));
+    }
+  }
+}
+
+function assertOppositeArrival(
+  session: MapSession,
+  direction: RunDoorDirection,
+  previousSpawn: { x: number; y: number },
+): void {
+  const pos = session.player.pos;
+  assert.notDeepEqual({ x: pos.x, y: pos.y }, previousSpawn, 'a transition must not reuse the initial spawn');
+  const bounds = session.map.definition.bounds;
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerY = (bounds.minY + bounds.maxY) / 2;
+  if (direction === 'right') assert.ok(pos.x < centerX, 'right exit arrives on the left side');
+  if (direction === 'left') assert.ok(pos.x > centerX, 'left exit arrives on the right side');
+  if (direction === 'north') assert.ok(pos.y > centerY, 'north exit arrives on the south side');
+  if (direction === 'south') assert.ok(pos.y < centerY, 'south exit arrives on the north side');
+
+  const opposite = { right: 'left', left: 'right', north: 'south', south: 'north' } as const;
+  const door = session.run!.doors.find((candidate) => candidate.direction === opposite[direction])!;
+  const radius = session.player.radius;
+  if (direction === 'right') assert.ok(pos.x > door.rect.maxX + radius);
+  if (direction === 'left') assert.ok(pos.x < door.rect.minX - radius);
+  if (direction === 'north') assert.ok(pos.y < door.rect.minY - radius);
+  if (direction === 'south') assert.ok(pos.y > door.rect.maxY + radius);
+  assert.ok(pos.x >= bounds.minX + radius && pos.x <= bounds.maxX - radius);
+  assert.ok(pos.y >= bounds.minY + radius && pos.y <= bounds.maxY - radius);
+  assert.equal(session.main.playerPos.x, pos.x);
+  assert.equal(session.main.playerPos.y, pos.y);
 }
 
 test('run tutorial: seeded 1–3 stationary dummy actors, four doors, canonical registration', () => {
@@ -72,6 +113,7 @@ test('run rooms: compact 9×9 chunk grid keeps doors close and actors in bounds'
     }
   }
 
+  defeatRunEnemies(session);
   assert.equal(chooseRunDoor(session, 'right').ok, true);
   assert.equal((session.map.definition.bounds.maxX - session.map.definition.bounds.minX)
     / session.map.definition.chunkSize!, 9);
@@ -82,7 +124,9 @@ test('run rooms: compact 9×9 chunk grid keeps doors close and actors in bounds'
 test('run layout: same seed and door route reproduce rooms, actors and layout RNG', () => {
   const make = () => {
     const session = createRunSession(7331);
+    defeatRunEnemies(session);
     chooseRunDoor(session, 'north');
+    defeatRunEnemies(session);
     chooseRunDoor(session, 'right');
     return session;
   };
@@ -117,6 +161,7 @@ test('run transition: old room is unloaded, player is retained, and all old door
   const oldMap = session.map;
   const oldRoomId = session.run!.currentRoomId;
   const oldActorIds = [...session.world.actors.keys()];
+  defeatRunEnemies(session);
   session.player.components.dodge = { cooldownUntilMs: 1234 };
   const oldMapPlayer = session.map.actors.get(player.id);
   if (oldMapPlayer) oldMapPlayer.dodgeCooldownUntilMs = 1234;
@@ -144,6 +189,7 @@ test('run transition: next room drops inherited test-range visuals and content',
   const session = createRunSession(42);
   const oldLabels = mapSessionView(session).labels?.map((label) => label.text) ?? [];
   setMapSessionChunkLoadRadius(session, 7);
+  defeatRunEnemies(session);
   assert.equal(chooseRunDoor(session, 'right').ok, true);
 
   const view = mapSessionView(session);
@@ -157,6 +203,37 @@ test('run transition: next room drops inherited test-range visuals and content',
   assert.equal(view.zones.some((zone) => zone.color === 'pit'), false);
 });
 
+test('run doors: direct transitions arrive on the opposite side in all four directions', () => {
+  for (const direction of doorDirections) {
+    const session = createRunSession(42);
+    const previousSpawn = { ...session.content.spawn };
+    defeatRunEnemies(session);
+    assert.equal(chooseRunDoor(session, direction).ok, true, direction);
+    assertOppositeArrival(session, direction, previousSpawn);
+
+    const restored = mapSessionFromJSON(mapSessionToJSON(session));
+    assert.deepEqual(restored.player.pos, session.player.pos, `${direction} save/load position`);
+    assert.deepEqual(restored.main.playerPos, session.main.playerPos, `${direction} saved main position`);
+    assert.equal(tickRunSession(restored), undefined, `${direction} arrival is not a new door edge`);
+  }
+});
+
+test('run doors: physical entry uses the same opposite-side arrival', () => {
+  for (const direction of doorDirections) {
+    const session = createRunSession(42);
+    const previousSpawn = { ...session.content.spawn };
+    defeatRunEnemies(session);
+    const door = session.run!.doors.find((candidate) => candidate.direction === direction)!;
+    teleportMapSession(session, {
+      x: (door.rect.minX + door.rect.maxX) / 2,
+      y: (door.rect.minY + door.rect.maxY) / 2,
+    });
+    assert.equal(tickRunSession(session)?.ok, true, direction);
+    assertOppositeArrival(session, direction, previousSpawn);
+    assert.equal(tickRunSession(session), undefined, `${direction} arrival does not retrigger`);
+  }
+});
+
 test('run transition: locked doors reject without changing the current room', () => {
   const session = createRunSession(42);
   const before = plainRun(session);
@@ -166,6 +243,32 @@ test('run transition: locked doors reject without changing the current room', ()
   assert.match(result.reason ?? '', /locked/);
   assert.equal(session.run!.currentRoomId, before.currentRoomId);
   assert.equal(session.run!.path.length, before.path.length);
+});
+
+test('run doors: living enemies block direct and physical exits until defeated', () => {
+  const session = createRunSession(42);
+  const room = session.run!.currentRoomId;
+  const before = plainRun(session);
+  const direct = chooseRunDoor(session, 'right');
+  assert.equal(direct.ok, false);
+  assert.match(direct.reason ?? '', /enem/i);
+  assert.deepEqual(plainRun(session), before);
+
+  const view = mapSessionView(session);
+  assert.equal(view.zones.filter((zone) => zone.label?.includes('ENEMIES REMAIN')).length, 4);
+
+  const door = session.run!.doors.find((candidate) => candidate.direction === 'right')!;
+  teleportMapSession(session, {
+    x: (door.rect.minX + door.rect.maxX) / 2,
+    y: (door.rect.minY + door.rect.maxY) / 2,
+  });
+  const physical = tickRunSession(session);
+  assert.equal(physical?.ok, false);
+  assert.equal(session.run!.currentRoomId, room);
+  assert.equal(session.run!.path.length, before.path.length);
+
+  defeatRunEnemies(session);
+  assert.equal(chooseRunDoor(session, 'right').ok, true);
 });
 
 test('run doors: physical entry is edge-latched and cannot retrigger after loading', () => {
@@ -184,6 +287,7 @@ test('run doors: physical entry is edge-latched and cannot retrigger after loadi
   assert.equal(session.run!.currentRoomId, room);
   teleportMapSession(session, { x: 0, y: 0 });
   tickRunSession(session);
+  defeatRunEnemies(session);
   teleportMapSession(session, center);
   const result = tickRunSession(session);
   assert.equal(result?.ok, true);
@@ -196,9 +300,12 @@ test('run doors: physical entry is edge-latched and cannot retrigger after loadi
 
 test('run transition: save/load restores route, locks, doors, world RNG and future layout', () => {
   const session = createRunSession(9182);
+  defeatRunEnemies(session);
   chooseRunDoor(session, 'left');
   step(session, 3);
+  defeatRunEnemies(session);
   chooseRunDoor(session, 'south');
+  defeatRunEnemies(session);
   const before = plainRun(session);
   const worldRng = session.world.rng.getState();
   const restored = mapSessionFromJSON(mapSessionToJSON(session));
@@ -243,6 +350,7 @@ test('run view: doors are visible and neutral merchants are not targetable view 
 
 test('run fixed step: door transition occurs on the canonical fixed-step path', () => {
   const session = createRunSession(42);
+  defeatRunEnemies(session);
   const door = session.run!.doors.find((candidate) => candidate.direction === 'north')!;
   teleportMapSession(session, { x: (door.rect.minX + door.rect.maxX) / 2, y: door.rect.minY + 1 });
   step(session);

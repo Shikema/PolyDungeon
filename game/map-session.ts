@@ -302,6 +302,14 @@ export function registerMapTarget(session: MapSession, actor: Actor): void {
   ensureMapAiController(session, actor);
 }
 
+/** Whether the active room still has a living enemy, including summoned enemies. */
+export function hasLivingMapEnemies(session: MapSession): boolean {
+  for (const actor of session.world.actors.values()) {
+    if (actor.team === 'enemy' && isAlive(actor)) return true;
+  }
+  return false;
+}
+
 function pointInArea(pos: { x: number; y: number }, area: MapArea): boolean {
   if (area.shape === 'circle') return Math.hypot(pos.x - area.x, pos.y - area.y) <= area.radius;
   return Math.abs(pos.x - area.x) <= area.w / 2 && Math.abs(pos.y - area.y) <= area.h / 2;

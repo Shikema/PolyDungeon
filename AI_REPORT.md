@@ -1,6 +1,6 @@
-> **Current report.** The authoritative live/engine matrix and priorities are in
-> [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Older test counts in historical documents
-> are snapshots, not the current contract.
+> **Historical report.** The authoritative live/engine matrix and priorities are in
+> [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). This report describes an earlier manual-scene
+> increment; its scene names, presentation details and test counts are snapshots, not the current contract.
 
 # AI report — live session vs unit tests
 

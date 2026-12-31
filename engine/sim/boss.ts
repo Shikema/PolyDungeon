@@ -414,9 +414,15 @@ export function isInDanger(
   beatElapsedMs = 0,
   extraSafe: ZoneShape[] = [],
   bodyRadius = 0,
+  resolvedBeat?: PatternBeat,
 ): boolean {
-  const beats = patternBeats(pattern);
-  const beat = beats[Math.max(0, Math.min(beats.length - 1, beatIndex))];
+  // Internal combat paths already have the current beat. Reuse it instead of
+  // normalizing the whole pattern again for every target and damage tick.
+  let beat = resolvedBeat;
+  if (!beat) {
+    const beats = patternBeats(pattern);
+    beat = beats[Math.max(0, Math.min(beats.length - 1, beatIndex))];
+  }
   if (!beat) return false;
   const inDanger = beat.dangerAreas.some((area) => {
     const danger = { ...area, rotationDeg: zoneRotationAt(area, beatElapsedMs, aimDeg) };
@@ -1269,7 +1275,7 @@ function applyBeatPull(
   let pulled = false;
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
-    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat)) continue;
     if (dist(actor.pos, state.origin) > pull.maxRange + 1e-9) continue;
     if (pull.requireLineOfSight !== false && segmentBlocked(world.obstacles, state.origin, actor.pos, 0)) continue;
     const st = applyPull(world, {
@@ -1317,7 +1323,7 @@ function detonate(
   if (beat.execution) {
     for (const actor of world.actors.values()) {
       if (!actor.alive || actor.team !== 'player') continue;
-      const inDanger = isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe);
+      const inDanger = isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat);
       // The execute event carries the full context; the pipeline re-validates it
       // (boss/elite source, phase match for phased actors, inDangerZone flag).
       pipeline.resolveEvent(
@@ -1339,7 +1345,7 @@ function detonate(
   const ability = controller.defs.abilities.get(beat.abilityId);
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
-    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat)) continue;
     if (!bossHitHasLineOfSight(world, ability, state.origin, actor)) continue;
     pipeline.resolveEvent(
       world,
@@ -1377,7 +1383,7 @@ function tickDamage(
   const extraSafe = state.spawnedSafe ?? [];
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
-    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe)) continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat)) continue;
     if (!bossHitHasLineOfSight(world, ability, state.origin, actor)) continue;
     pipeline.resolveEvent(
       world,

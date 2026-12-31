@@ -12,7 +12,7 @@ import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
 import { moveActor, navigationPoint, segmentBlocked } from './collision.js';
 import { isDodgeActive } from './dodge.js';
-import { nearestLivingPlayer } from './targeting.js';
+import { createPlayerTargetIndex, nearestLivingPlayerFromIndex } from './targeting.js';
 import type { MapRuntime } from './map.js';
 
 export interface EnemyMovementOptions {
@@ -37,11 +37,12 @@ function stop(actor: Actor): void {
 export function tickEnemyMovement(world: World, dtMs: number, options: EnemyMovementOptions = {}): void {
   if (!(dtMs > 0)) throw new Error(`tickEnemyMovement: dtMs must be > 0, got ${dtMs}`);
   const dtSec = dtMs / 1000;
+  const playerTargets = createPlayerTargetIndex(world);
 
   for (const actor of world.actors.values()) {
     if (!isAlive(actor) || actor.team !== 'enemy' || !PURSUIT_KINDS.has(actor.kind)) continue;
     if (actor.components.locomotion) continue;
-    const target = nearestLivingPlayer(world, actor);
+    const target = nearestLivingPlayerFromIndex(world, playerTargets, actor);
     // Facing is independent of movement ownership: a rooted, stationary, or
     // in-range enemy still turns toward the hero instead of freezing its last pose.
     if (target && !isDodgeActive(actor, world.timeMs)) faceActor(actor, target);

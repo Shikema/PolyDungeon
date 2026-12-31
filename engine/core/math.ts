@@ -47,17 +47,18 @@ export const circlesOverlap = (a: Circle, b: Circle): boolean => dist(a.pos, b.p
  * normalized entry time on the segment (0 = already touching, 1 = segment end),
  * or null when there is no hit. No fixed-step endpoint sampling is involved.
  */
-export function sweptCircleCircle(
+function sweptCircleCircleAt(
   from: Vec2,
   to: Vec2,
   radius: number,
-  center: Vec2,
+  centerX: number,
+  centerY: number,
   targetRadius = 0,
 ): number | null {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
-  const fx = from.x - center.x;
-  const fy = from.y - center.y;
+  const fx = from.x - centerX;
+  const fy = from.y - centerY;
   const combined = Math.max(0, radius + targetRadius);
   const c = fx * fx + fy * fy - combined * combined;
   if (c <= 1e-12) return 0;
@@ -76,6 +77,16 @@ export function sweptCircleCircle(
   return null;
 }
 
+export function sweptCircleCircle(
+  from: Vec2,
+  to: Vec2,
+  radius: number,
+  center: Vec2,
+  targetRadius = 0,
+): number | null {
+  return sweptCircleCircleAt(from, to, radius, center.x, center.y, targetRadius);
+}
+
 interface Rect {
   minX: number;
   minY: number;
@@ -84,26 +95,42 @@ interface Rect {
 }
 
 /** Liang–Barsky entry into an axis-aligned rectangle, including a starting overlap. */
-function segmentRectEntry(from: Vec2, to: Vec2, rect: Rect): number | null {
+function segmentRectEntry(
+  from: Vec2,
+  to: Vec2,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): number | null {
   let enter = 0;
   let exit = 1;
-  const axes: Array<[number, number, number, number]> = [
-    [from.x, to.x - from.x, rect.minX, rect.maxX],
-    [from.y, to.y - from.y, rect.minY, rect.maxY],
-  ];
-  for (const [start, delta, min, max] of axes) {
+  // Two scalar iterations avoid allocating an axes tuple array on every shot.
+  for (let axis = 0; axis < 2; axis += 1) {
+    const start = axis === 0 ? from.x : from.y;
+    const delta = axis === 0 ? to.x - from.x : to.y - from.y;
+    const min = axis === 0 ? minX : minY;
+    const max = axis === 0 ? maxX : maxY;
     if (Math.abs(delta) <= 1e-12) {
       if (start < min || start > max) return null;
       continue;
     }
     let near = (min - start) / delta;
     let far = (max - start) / delta;
-    if (near > far) [near, far] = [far, near];
+    if (near > far) {
+      const swap = near;
+      near = far;
+      far = swap;
+    }
     enter = Math.max(enter, near);
     exit = Math.min(exit, far);
     if (enter > exit + 1e-10) return null;
   }
   return enter >= -1e-10 && enter <= 1 + 1e-10 ? clamp(enter, 0, 1) : null;
+}
+
+function earlierHit(best: number | null, candidate: number | null): number | null {
+  return candidate !== null && (best === null || candidate < best) ? candidate : best;
 }
 
 /**
@@ -113,31 +140,20 @@ function segmentRectEntry(from: Vec2, to: Vec2, rect: Rect): number | null {
  */
 export function sweptCircleAabb(from: Vec2, to: Vec2, radius: number, rect: Rect): number | null {
   const r = Math.max(0, radius);
-  const horizontal: Rect = {
-    minX: rect.minX - r,
-    maxX: rect.maxX + r,
-    minY: rect.minY,
-    maxY: rect.maxY,
-  };
-  const vertical: Rect = {
-    minX: rect.minX,
-    maxX: rect.maxX,
-    minY: rect.minY - r,
-    maxY: rect.maxY + r,
-  };
-  let best: number | null = null;
-  const consider = (t: number | null): void => {
-    if (t !== null && (best === null || t < best)) best = t;
-  };
-  consider(segmentRectEntry(from, to, horizontal));
-  consider(segmentRectEntry(from, to, vertical));
-  for (const corner of [
-    { x: rect.minX, y: rect.minY },
-    { x: rect.minX, y: rect.maxY },
-    { x: rect.maxX, y: rect.minY },
-    { x: rect.maxX, y: rect.maxY },
-  ]) {
-    consider(sweptCircleCircle(from, to, r, corner));
-  }
+  let best = segmentRectEntry(
+    from, to,
+    rect.minX - r, rect.minY,
+    rect.maxX + r, rect.maxY,
+  );
+  best = earlierHit(best, segmentRectEntry(
+    from, to,
+    rect.minX, rect.minY - r,
+    rect.maxX, rect.maxY + r,
+  ));
+  // Scalar corners avoid allocating four Vec2 objects for every obstacle query.
+  best = earlierHit(best, sweptCircleCircleAt(from, to, r, rect.minX, rect.minY));
+  best = earlierHit(best, sweptCircleCircleAt(from, to, r, rect.minX, rect.maxY));
+  best = earlierHit(best, sweptCircleCircleAt(from, to, r, rect.maxX, rect.minY));
+  best = earlierHit(best, sweptCircleCircleAt(from, to, r, rect.maxX, rect.maxY));
   return best;
 }

@@ -63,6 +63,26 @@ test('enemy movement: pursues the nearest living player and stops at body contac
   assert.deepEqual(far.pos, { x: -6, y: 0 });
 });
 
+test('enemy movement: a fresh per-pass target index observes direct actor map replacement', () => {
+  const world = pursuitWorld();
+  const enemy = makeActor('enemy', 'enemy', 'enemy', { x: 0, y: 0 }, 2);
+  const originalPlayer = makeActor('player', 'player', 'player', { x: -8, y: 0 }, 0);
+  addActor(world, enemy);
+  addActor(world, originalPlayer);
+
+  tickEnemyMovement(world, 100);
+  const firstX = enemy.pos.x;
+  assert.ok(firstX < 0, 'the initial target is on the left');
+
+  // Deliberately bypass addActor/removeActor: the next fixed-step pass must not
+  // retain a player list from the preceding pass.
+  const replacementPlayer = makeActor('player', 'player', 'player', { x: 8, y: 0 }, 0);
+  world.actors.set('player', replacementPlayer);
+  tickEnemyMovement(world, 100);
+  assert.ok(enemy.pos.x > firstX, 'pursuit reverses toward the replacement player');
+  assert.ok(enemy.facing.x > 0);
+});
+
 test('enemy movement: statuses, casts, explicit rooting, zero speed and minions keep their owners', () => {
   const world = pursuitWorld();
   const enemy = makeActor('enemy', 'enemy', 'enemy', { x: 0, y: 0 });
