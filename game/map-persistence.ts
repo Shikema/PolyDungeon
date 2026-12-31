@@ -25,6 +25,7 @@ import { createBossController } from '../engine/sim/boss.js';
 import { addActor, removeActor } from '../engine/sim/world.js';
 import {
   createMapSession,
+  mapAiControllerSettings,
   restoreCanonicalMapActor,
   restoreCanonicalMapActors,
   type MapArenaId,
@@ -71,6 +72,17 @@ export function deserializeWorldState(saved: SavedWorld): World {
   return world;
 }
 
+function normalizeActorStatusCaps(actor: Actor, defs: MapSession['defs']): void {
+  for (const status of actor.components.statuses ?? []) {
+    const cap = defs.statuses.tryGet(status.statusId)?.maxStacks;
+    if (cap !== undefined && status.stacks > cap) status.stacks = cap;
+  }
+}
+
+function normalizeWorldStatusCaps(world: World, defs: MapSession['defs']): void {
+  for (const actor of world.actors.values()) normalizeActorStatusCaps(actor, defs);
+}
+
 export interface SavedSimulation {
   paused: boolean;
   accumulatorMs: number;
@@ -109,7 +121,20 @@ function serializeController(controller: BossController): SavedBossController {
 function restoreController(controller: BossController, saved: SavedBossController): void {
   const defs = controller.defs;
   const patternIds = controller.patternIds;
+  // Runtime attacks/memory are save state, but balance-relevant controller settings
+  // belong to the current content profile. Reapply them after restoring so an old
+  // snapshot cannot silently disable phases, recovery tempo, or parallel threats.
+  const contentSettings = {
+    phaseTriggers: controller.phaseTriggers,
+    phaseTransitionMs: controller.phaseTransitionMs,
+    recoveryScaleByPhase: controller.recoveryScaleByPhase,
+    parallelThreats: controller.parallelThreats,
+    echoEverySecondCast: controller.echoEverySecondCast,
+    aiProfile: controller.aiProfile,
+    phaseLess: controller.phaseLess,
+  };
   Object.assign(controller, cloneJson(saved));
+  Object.assign(controller, cloneJson(contentSettings));
   controller.defs = defs;
   // Definitions own the current immutable allow-list. Older v2 snapshots may have
   // a saved list, but content is allowed to tighten it without stale AI behavior.
@@ -233,6 +258,7 @@ function restoreMainControllers(session: MapSession, saved: SavedMainState): voi
     const def = session.main.defs.actors.tryGet(actor.defId);
     if (!def?.ai) continue;
     const controller = createBossController(world, {
+      ...mapAiControllerSettings(actor),
       bossId: actor.id,
       defs: session.main.defs,
       actor,
@@ -249,6 +275,7 @@ function restoreMainControllers(session: MapSession, saved: SavedMainState): voi
 function restoreArena(id: MapArenaId, saved: SavedArenaState, player: Actor, session: MapSession): FieldSession {
   const field = id === 'boss' ? createBossArena() : createEliteArena();
   const world = deserializeWorldState(saved.world);
+  normalizeWorldStatusCaps(world, field.defs);
   removeActor(world, player.id);
   field.world = world;
   field.sim = createSimulation(world, field.pipe);
@@ -305,6 +332,8 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
   if (snapshot.run) session.run = normalizeRunState(cloneJson(snapshot.run));
   const player = deserializeActor(snapshot.player);
   const mainWorld = deserializeWorldState(snapshot.main.world);
+  normalizeActorStatusCaps(player, session.defs);
+  normalizeWorldStatusCaps(mainWorld, session.defs);
   removeActor(mainWorld, player.id);
   const mainMap = deserializeMap(snapshot.main.map);
   restoreCanonicalMapActors(mainWorld, mainMap);
