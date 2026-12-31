@@ -15,7 +15,7 @@ import {
 } from './map-session.js';
 import { loadMapSessionJSON, mapSessionToJSON } from './map-persistence.js';
 import { mapSessionView } from './map-view.js';
-import { createRenderer3D } from './render/renderer3d.js';
+import { createRenderer3D, type RendererQualityProfile } from './render/renderer3d.js';
 import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
 import type { ViewState } from './view-state.js';
@@ -28,6 +28,11 @@ import { summonMapDebugActor } from './map-debug.js';
 import { clearMapDeformation, raiseMapDeformation } from './map-manual-deformation.js';
 import type { BossController } from '../engine/sim/boss.js';
 import { applyTerrainAction, type TerrainAction } from './terrain-controls.js';
+import { createStressRoom } from './map-stress.js';
+import { createPerformanceMonitor, type PerformanceTelemetry } from './performance.js';
+import type { StressRoomOptions } from './content/stress.js';
+import { chooseRunDoor, createRunSession, stepRunSession } from './run-session.js';
+import type { RunDoorDirection } from './run-state.js';
 
 const SAVE_KEY = 'polydungeon.session.v2';
 const LEGACY_SAVE_KEY = 'polydungeon.session.v1';
@@ -94,7 +99,11 @@ function main(): void {
   const canvas = document.getElementById('game') as HTMLCanvasElement | null;
   if (!canvas) throw new Error('canvas #game not found');
 
-  let session: MapSession = createMapSession();
+  let session: MapSession = createRunSession();
+  /** The normal session is retained while the isolated debug stress session is active. */
+  let normalSession: MapSession | null = null;
+  const frameMonitor = createPerformanceMonitor();
+  let lastFrameAt: number | undefined;
   let paused = false;
   let simSpeed = 1;
   let last = performance.now();
@@ -106,6 +115,8 @@ function main(): void {
     setCameraDistance(distance: number): void;
     getCameraDistance(): number;
     getCameraPosition(): { x: number; y: number; z: number };
+    setQualityProfile(profile: RendererQualityProfile): void;
+    getQualityProfile(): RendererQualityProfile;
   }
   // Always use the Three.js renderer, including on touch devices. Touch controls
   // are independent of the renderer. If WebGL initialization fails, the outer
@@ -115,6 +126,52 @@ function main(): void {
   const kb = new KeyboardInputAdapter({ actorId: 'player', dodgeKey: ' ' });
   const touch = createTouchControls({ actorId: 'player' });
   let touchDodgeRequested = false;
+
+  function resetFrameState(): void {
+    kb.clear();
+    touchDodgeRequested = false;
+    lastHud = '';
+    paused = false;
+    acc = 0;
+    last = performance.now();
+    lastFrameAt = undefined;
+    frameMonitor.reset();
+  }
+
+  function exitStressRoom(): void {
+    if (!session.stress) return;
+    session = normalSession ?? createRunSession();
+    normalSession = null;
+    resetFrameState();
+    showNotice('Debug stress room closed; the normal session was restored.', 'info');
+  }
+
+  function startStressRoom(options: StressRoomOptions = {}): boolean {
+    if (session.stress) return true;
+    const previous = session;
+    try {
+      const stress = createStressRoom(options);
+      normalSession = previous;
+      session = stress;
+      resetFrameState();
+      showNotice(`Debug stress room: ${stress.stress?.actorIds.length ?? 0} canonical full-AI enemies. Saving is disabled until you exit.`, 'info');
+      return true;
+    } catch (err) {
+      normalSession = null;
+      showNotice(`Не удалось запустить stress room: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
+  function performanceSnapshot(): PerformanceTelemetry {
+    return frameMonitor.snapshot({
+      actors: session.world.actors.size,
+      enemies: session.targets.filter((target) => target.alive).length,
+      projectiles: session.world.projectiles?.length ?? 0,
+      aiControllers: session.aiControllers.size,
+      stress: session.stress !== undefined,
+    });
+  }
 
   function currentCommand(): InputCommand {
     const k = kb.currentCommand();
@@ -148,6 +205,10 @@ function main(): void {
   let lastHud = '';
 
   function saveGame(): void {
+    if (session.stress) {
+      showNotice('Stress room is debug-only and is not saved. Exit it to preserve the normal v2 session.', 'info');
+      return;
+    }
     try {
       const json = mapSessionToJSON(session);
       localStorage.setItem(SAVE_KEY, json);
@@ -164,8 +225,10 @@ function main(): void {
       const legacyJson = localStorage.getItem(LEGACY_SAVE_KEY);
       const source = json ?? legacyJson;
       if (!source) throw new Error('сохранённая сессия не найдена');
+      if (session.stress) exitStressRoom();
       const result = loadMapSessionJSON(source);
-      session = result.session;
+      session = result.action === 'reset' ? createRunSession() : result.session;
+      normalSession = null;
       if (!json && legacyJson) localStorage.removeItem(LEGACY_SAVE_KEY);
       lastHud = '';
       paused = false;
@@ -225,14 +288,10 @@ function main(): void {
     }
   }
 
-  function restart(): void {
-    session = createMapSession();
-    kb.clear();
-    touchDodgeRequested = false;
-    lastHud = '';
-    paused = false;
-    acc = 0;
-    last = performance.now();
+  function restart(seed?: number): void {
+    normalSession = null;
+    session = seed === undefined ? createRunSession() : createRunSession(seed);
+    resetFrameState();
   }
 
   function currentView(): ViewState {
@@ -245,7 +304,7 @@ function main(): void {
 
   function stepOnce(cmd: InputCommand): void {
     if (paused || session.flags.playerDead || session.flags.won) return;
-    stepMapSession(session, [cmd]);
+    stepRunSession(session, [cmd]);
     kb.consumeDodge();
     touchDodgeRequested = false;
   }
@@ -258,6 +317,13 @@ function main(): void {
 
   const debug = createDebugMenu({
     restart,
+    startStressRoom: () => { startStressRoom(); },
+    exitStressRoom,
+    getPerformance: performanceSnapshot,
+    chooseRunDoor: (direction) => {
+      const result = chooseRunDoor(session, direction);
+      showNotice(result.ok ? `Entered ${result.presetId} · ${result.roomId}` : result.reason ?? 'Door is locked.', 'info');
+    },
     save: saveGame,
     load: loadGame,
     getSaveStatus: saveStatus,
@@ -274,7 +340,10 @@ function main(): void {
     },
     getCameraDistance: () => renderer.getCameraDistance(),
     setCameraDistance: (distance) => renderer.setCameraDistance(distance),
+    getQualityProfile: () => renderer.getQualityProfile(),
+    setQualityProfile: (profile) => renderer.setQualityProfile(profile),
     teleportTo: (x, y, _sceneId, arenaId) => {
+      if (session.stress) exitStressRoom();
       if (arenaId) {
         if (session.activeArenaId !== arenaId) {
           if (session.activeArenaId) leaveMapArena(session);
@@ -426,10 +495,13 @@ function main(): void {
   }
 
   function frame(now: number): void {
+    const frameMs = lastFrameAt === undefined ? 0 : now - lastFrameAt;
+    lastFrameAt = now;
     acc += scaleElapsedTime(now - last, simSpeed);
     last = now;
 
     let steps = 0;
+    const simulationStarted = performance.now();
     const maxSteps = 30 * Math.max(1, simSpeed);
     while (acc >= FIXED_STEP_MS && steps < maxSteps) {
       acc -= FIXED_STEP_MS;
@@ -437,16 +509,24 @@ function main(): void {
       stepOnce(currentCommand());
     }
     if (steps > 0 && acc > FIXED_STEP_MS) acc %= FIXED_STEP_MS;
+    const simulationMs = performance.now() - simulationStarted;
 
+    let viewMs = 0;
+    let renderMs = 0;
     try {
+      const viewStarted = performance.now();
       const view = currentView();
+      viewMs = performance.now() - viewStarted;
+      const renderStarted = performance.now();
       applyView(view);
       renderer.render(view);
-      debug.refresh();
+      debug.refresh(view);
+      renderMs = performance.now() - renderStarted;
     } catch (err) {
       showNotice(`Ошибка рендера: ${err instanceof Error ? err.message : String(err)}`);
       throw err;
     }
+    frameMonitor.record({ frameMs, simulationMs, viewMs, renderMs, steps });
     requestAnimationFrame(frame);
   }
 
@@ -459,7 +539,7 @@ function main(): void {
     const terrainAction = TERRAIN_KEYS[event.key];
     const editing = event.target instanceof HTMLInputElement
       || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement;
-    if (terrainAction && !editing && !session.activeArenaId) {
+    if (terrainAction && !editing && !session.activeArenaId && !session.stress) {
       event.preventDefault();
       const result = applyTerrainAction(session, terrainAction);
       if (!result.ok) showNotice(result.reason ?? 'Chunk terrain command is unavailable.', 'info');
@@ -495,13 +575,19 @@ function main(): void {
   (window as unknown as {
     __pd?: {
       get session(): MapSession;
-      restart(): void;
+      restart(seed?: number): void;
+      startStressRoom(options?: StressRoomOptions): boolean;
+      exitStressRoom(): void;
+      getPerformance(): PerformanceTelemetry;
+      chooseDoor(direction: RunDoorDirection): boolean;
       goToArena(arenaId: 'boss' | 'elite'): void;
       leaveArena(): void;
       getView(): ViewState;
       getCameraDistance(): number;
       setCameraDistance(distance: number): void;
       getCameraPosition(): { x: number; y: number; z: number };
+      setQualityProfile(profile: RendererQualityProfile): void;
+      getQualityProfile(): RendererQualityProfile;
       save(): void;
       load(): void;
       terrain(action: TerrainAction): boolean;
@@ -511,12 +597,24 @@ function main(): void {
       return session;
     },
     restart,
-    goToArena: (arenaId) => enterMapArena(session, arenaId),
-    leaveArena: () => leaveMapArena(session),
+    startStressRoom,
+    exitStressRoom,
+    getPerformance: performanceSnapshot,
+    chooseDoor: (direction) => chooseRunDoor(session, direction).ok,
+    goToArena: (arenaId) => {
+      if (session.stress) exitStressRoom();
+      enterMapArena(session, arenaId);
+    },
+    leaveArena: () => {
+      if (session.stress) exitStressRoom();
+      else leaveMapArena(session);
+    },
     getView: () => currentView(),
     getCameraDistance: () => renderer.getCameraDistance(),
     setCameraDistance: (distance: number) => renderer.setCameraDistance(distance),
     getCameraPosition: () => renderer.getCameraPosition(),
+    setQualityProfile: (profile) => renderer.setQualityProfile(profile),
+    getQualityProfile: () => renderer.getQualityProfile(),
     save: saveGame,
     load: loadGame,
     terrain: (action) => applyTerrainAction(session, action).ok,

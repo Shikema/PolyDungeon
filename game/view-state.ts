@@ -65,7 +65,7 @@ export interface ViewProjectile {
 
 export interface ViewActor {
   id: string;
-  kind: 'player' | 'boss' | 'elite' | 'dummy' | 'minion' | 'hazard' | 'deployable';
+  kind: 'player' | 'boss' | 'elite' | 'dummy' | 'minion' | 'hazard' | 'deployable' | 'merchant';
   x: number;
   y: number;
   /** Feet height from the canonical MapRuntime; zero for legacy arena actors. */
@@ -97,7 +97,7 @@ export interface ViewActor {
 
 /** Whether an actor is a living target for playground target rings. */
 export function isTargetViewActor(actor: ViewActor): boolean {
-  return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable';
+  return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable' && actor.kind !== 'merchant';
 }
 
 /** Ordinary enemies, elites and bosses use the compact four-line actor label. */

@@ -5,6 +5,8 @@
 
 import type { ViewState } from './view-state.js';
 import type { TerrainAction } from './terrain-controls.js';
+import type { PerformanceTelemetry } from './performance.js';
+import type { RunDoorDirection } from './run-state.js';
 import {
   CAMERA_DISTANCE_DEFAULT,
   CAMERA_DISTANCE_MAX,
@@ -48,6 +50,11 @@ export interface DebugAiState {
 
 export interface DebugMenuOptions {
   restart: () => void;
+  /** Isolated debug benchmark; the normal session is retained by the entry point. */
+  startStressRoom?: () => void;
+  exitStressRoom?: () => void;
+  getPerformance?: () => PerformanceTelemetry;
+  chooseRunDoor?: (direction: RunDoorDirection) => void;
   isPaused: () => boolean;
   setPaused: (p: boolean) => void;
   getSpeed: () => number;
@@ -55,6 +62,8 @@ export interface DebugMenuOptions {
   /** Optional user-controlled camera distance, independent of simulation state. */
   getCameraDistance?: () => number;
   setCameraDistance?: (distance: number) => void;
+  getQualityProfile?: () => 'normal' | 'low';
+  setQualityProfile?: (profile: 'normal' | 'low') => void;
   /** Teleport the player to a world point, optionally changing scene first. */
   teleportTo: (x: number, y: number, sceneId?: string, arenaId?: 'boss' | 'elite') => void;
   /** Named teleport targets (map-specific, provided by the entry point). */
@@ -89,7 +98,7 @@ export interface DebugMenu {
   toggle(): void;
   isOpen(): boolean;
   /** Call each frame to refresh dynamic readouts (coordinates, state). */
-  refresh(): void;
+  refresh(view?: ViewState): void;
   setOpen(v: boolean): void;
 }
 
@@ -165,6 +174,19 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   const mapSec = section('Map');
   btn(mapSec, 'Restart field', () => opts.restart());
 
+  if (opts.startStressRoom || opts.exitStressRoom) {
+    const stressSec = section('Stress benchmark', true);
+    if (opts.startStressRoom) btn(stressSec, 'Start 1000-enemy stress room', () => opts.startStressRoom!());
+    if (opts.exitStressRoom) btn(stressSec, 'Exit stress room', () => opts.exitStressRoom!());
+  }
+
+  if (opts.chooseRunDoor) {
+    const runSec = section('Run doors');
+    for (const direction of ['north', 'right', 'south', 'left'] as const) {
+      btn(runSec, `Choose ${direction} door`, () => opts.chooseRunDoor!(direction));
+    }
+  }
+
   if (opts.applyTerrain) {
     const terrainSec = section('Chunk terrain', true);
     btn(terrainSec, 'Raise chunk here', () => opts.applyTerrain!('raise-chunk'));
@@ -223,6 +245,13 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
     cameraSec.appendChild(label);
     btn(cameraSec, 'Reset camera', () => opts.setCameraDistance!(CAMERA_DISTANCE_DEFAULT));
     sync();
+  }
+
+  // ---- Presentation quality (never changes canonical simulation) ----
+  if (opts.getQualityProfile && opts.setQualityProfile) {
+    const qualitySec = section('Quality');
+    btn(qualitySec, 'Normal quality', () => opts.setQualityProfile!('normal'), () => opts.getQualityProfile!() === 'normal');
+    btn(qualitySec, 'Low-end preset', () => opts.setQualityProfile!('low'), () => opts.getQualityProfile!() === 'low');
   }
 
   // ---- Boss AI ----
@@ -323,21 +352,24 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   btn(testSec, 'Kill self', () => opts.killPlayer());
   btn(testSec, 'Kill targets', () => opts.killTargets());
 
-  function refresh(): void {
+  function refresh(providedView?: ViewState): void {
     if (root.style.display === 'none') return;
     refreshAi();
-    const view = opts.getView();
+    const view = providedView ?? opts.getView();
     const player = view.actors.find((actor) => actor.kind === 'player');
     const pos = player ? `${player.x.toFixed(1)}, ${player.y.toFixed(1)}` : '—';
     const ai = view.hud.lines.find(([key]) => key === 'AI')?.[1] ?? '—';
     const scene = view.hud.lines.find(([key]) => key === 'Scene')?.[1];
     const chunks = view.hud.lines.find(([key]) => key === 'Chunks')?.[1];
+    const performance = opts.getPerformance?.();
     live.textContent =
       `paused: ${opts.isPaused() ? 'yes' : 'no'}   speed: ${opts.getSpeed()}×\n` +
       `player: ${pos}   t: ${(view.timeMs / 1000).toFixed(1)}s\n` +
       `AI: ${ai}` +
       (scene ? `\nscene: ${scene}` : '') +
       (chunks ? ` · chunks: ${chunks}` : '') +
+      (performance ? `\nFPS: ${performance.fps.toFixed(1)} · frame ${performance.frameMs.toFixed(1)} ms · sim ${performance.simulationMs.toFixed(1)} ms · view ${performance.viewMs.toFixed(1)} ms · render ${performance.renderMs.toFixed(1)} ms` : '') +
+      (performance ? `\nactors: ${performance.actors} · enemies: ${performance.enemies} · projectiles: ${performance.projectiles} · AI: ${performance.aiControllers}` : '') +
       (opts.getSaveStatus ? `\nsave: ${opts.getSaveStatus()}` : '');
     refreshCamera();
     // Repaint active states.

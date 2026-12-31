@@ -34,6 +34,8 @@ import {
 } from './map-session.js';
 import { createBossArena, createEliteArena, type FieldSession } from './field.js';
 import { MAP_CONTENT, type MapContent } from './content/map.js';
+import { ROOM_ACTOR_DEFS } from './content/room-defs.js';
+import { normalizeRunState, type RunState } from './run-state.js';
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -148,6 +150,8 @@ export interface MapSessionSnapshot {
   main: SavedMainState;
   arenas: Partial<Record<MapArenaId, SavedArenaState>>;
   activeArenaId?: MapArenaId;
+  /** Seeded room path/locks/layout RNG; optional for pre-run v2 snapshots. */
+  run?: RunState;
   /** Authored content is plain data; optional for early v2 snapshots without it. */
   content?: MapContent;
 }
@@ -195,6 +199,9 @@ function saveArena(field: FieldSession, playerId: string): SavedArenaState {
 }
 
 export function serializeMapSession(session: MapSession): MapSessionSnapshot {
+  if (session.stress) {
+    throw new Error('debug stress room is not a normal v2 save; exit the stress room first');
+  }
   const arenas: Partial<Record<MapArenaId, SavedArenaState>> = {};
   for (const [id, field] of session.arenas) arenas[id] = saveArena(field, session.player.id);
   return {
@@ -203,6 +210,7 @@ export function serializeMapSession(session: MapSession): MapSessionSnapshot {
     main: saveMain(session),
     arenas,
     ...(session.activeArenaId ? { activeArenaId: session.activeArenaId } : {}),
+    ...(session.run ? { run: cloneJson(session.run) } : {}),
     content: cloneJson(session.content),
   };
 }
@@ -261,8 +269,14 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
     throw new Error(`deserializeMapSession: unsupported snapshot version '${String(snapshot.version)}'; v1 scene saves require a new game`);
   }
   const savedDefinition = snapshot.main.map?.definition;
-  const content = snapshot.content ?? (savedDefinition ? { ...MAP_CONTENT, definition: savedDefinition } : MAP_CONTENT);
+  const baseContent = snapshot.content ?? (savedDefinition ? { ...MAP_CONTENT, definition: savedDefinition } : MAP_CONTENT);
+  // Early run snapshots did not necessarily include scene-local definitions. Add the
+  // authored room registry without duplicating definitions in current snapshots.
+  const content = snapshot.run && !baseContent.actorDefs
+    ? { ...baseContent, actorDefs: ROOM_ACTOR_DEFS }
+    : baseContent;
   const session = createMapSession(content);
+  if (snapshot.run) session.run = normalizeRunState(cloneJson(snapshot.run));
   const player = deserializeActor(snapshot.player);
   const mainWorld = deserializeWorldState(snapshot.main.world);
   removeActor(mainWorld, player.id);

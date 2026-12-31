@@ -156,6 +156,52 @@ try {
   });
   ok(summoned.present && summoned.canonical, 'debug summon shares the canonical map actor');
 
+  const stress = await page.evaluate(() => {
+    const pd = window.__pd;
+    const normal = pd.session;
+    window.__stressNormalSession = normal;
+    const started = pd.startStressRoom({ count: 2, fireEveryMs: 0 });
+    const session = pd.session;
+    return {
+      started,
+      separate: session !== normal,
+      count: session.targets.length,
+      fullAI: [...session.aiControllers.values()].every((controller) => controller.aiProfile === 'full'),
+      canonical: session.targets.every((actor) => session.map.actors.get(actor.id) === actor),
+      debug: !!session.stress,
+    };
+  });
+  ok(stress.started && stress.separate && stress.count === 2 && stress.fullAI && stress.canonical && stress.debug,
+    'browser starts an isolated canonical full-AI stress room');
+  await page.waitForFunction(() =>
+    (window.__pd.session.stress?.shotsFired ?? 0) > 0
+    && (window.__pd.session.world.projectiles?.length ?? 0) > 0,
+  undefined, { timeout: 5000 });
+  const stressShots = await page.evaluate(() => ({
+    shots: window.__pd.session.stress?.shotsFired ?? 0,
+    projectiles: window.__pd.session.world.projectiles?.length ?? 0,
+  }));
+  ok(stressShots.shots > 0 && stressShots.projectiles > 0, 'live stress room fires canonical projectiles');
+  const stressRestored = await page.evaluate(() => {
+    window.__pd.exitStressRoom();
+    return {
+      same: window.__pd.session === window.__stressNormalSession,
+      debug: !!window.__pd.session.stress,
+    };
+  });
+  ok(stressRestored.same && !stressRestored.debug, 'leaving stress restores the exact normal session');
+
+  const quality = await page.evaluate(() => {
+    const pd = window.__pd;
+    const before = pd.getQualityProfile();
+    pd.setQualityProfile('low');
+    const low = pd.getQualityProfile();
+    pd.setQualityProfile(before);
+    return { before, low, restored: pd.getQualityProfile() };
+  });
+  ok(quality.before === 'normal' && quality.low === 'low' && quality.restored === quality.before,
+    'low-end presentation preset toggles without changing the session');
+
   await debugClick(page, 'Raise temporary wall (TTL)');
   const wall = await page.evaluate(() => (window.__pd.session.world.obstacles ?? [])
     .filter((obstacle) => obstacle.id.startsWith('manual_deform_'))
@@ -289,6 +335,73 @@ try {
   });
   ok(legacyReset.legacy === null && legacyReset.active === null && legacyReset.notice.includes('версии 1'),
     'v1 scene save is explicitly reset with a visible notice');
+
+  const runBoot = await page.evaluate(() => {
+    const session = window.__pd.session;
+    return {
+      preset: session.run?.currentPresetId,
+      doors: session.run?.doors.length ?? 0,
+      targets: session.targets.length,
+      stationary: session.targets.every((actor) => actor.speed === 0 && !actor.components.ai),
+    };
+  });
+  ok(runBoot.preset === 'tutorial' && runBoot.doors === 4 && runBoot.targets >= 1 && runBoot.targets <= 3 && runBoot.stationary,
+    'browser boots the seeded tutorial with stationary dummies and four doors');
+
+  const runTransition = await page.evaluate(() => {
+    const pd = window.__pd;
+    const session = pd.session;
+    const player = session.player;
+    const oldRoom = session.run.currentRoomId;
+    const oldWorld = session.world;
+    window.__runOldWorld = oldWorld;
+    window.__runPlayer = player;
+    const chosen = pd.chooseDoor('right');
+    const next = pd.session;
+    return {
+      chosen,
+      oldRoom,
+      newRoom: next.run.currentRoomId,
+      path: next.run.path,
+      directions: next.run.doorDirections,
+      locks: next.run.lockedDoors[oldRoom],
+      oldActors: oldWorld.actors.size,
+      samePlayer: next.player === player,
+      canonicalPlayer: next.map.actors.get(next.player.id) === next.player,
+    };
+  });
+  ok(runTransition.chosen && runTransition.newRoom !== runTransition.oldRoom
+    && runTransition.path.length === 2 && runTransition.directions[0] === 'right'
+    && runTransition.locks.length === 4 && runTransition.oldActors === 0
+    && runTransition.samePlayer && runTransition.canonicalPlayer,
+  'browser door choice creates a unique room and unloads the previous room');
+
+  const runSaveLoad = await page.evaluate(() => {
+    const pd = window.__pd;
+    const before = pd.session;
+    const expected = JSON.parse(JSON.stringify(before.run));
+    before.player.hp = 88;
+    pd.save();
+    pd.restart();
+    pd.load();
+    const restored = pd.session;
+    const after = JSON.parse(JSON.stringify(restored.run));
+    const pathLength = restored.run.path.length;
+    const routeLength = restored.run.doorDirections.length;
+    const next = pd.chooseDoor('left');
+    return {
+      hp: restored.player.hp,
+      sameRun: JSON.stringify(after) === JSON.stringify(expected),
+      pathLength,
+      next,
+      unique: new Set(restored.run.visitedIds).size === restored.run.visitedIds.length,
+      routeLength,
+    };
+  });
+  ok(runSaveLoad.hp === 88 && runSaveLoad.sameRun && runSaveLoad.next && runSaveLoad.unique
+    && runSaveLoad.pathLength === 2 && runSaveLoad.routeLength === 1,
+  'v2 save/load restores seeded room path, doors, locks and RNG state');
+  ok(errors.length === 0, `no page/console errors after run transitions${errors.length ? ` (${errors.join(' | ')})` : ''}`);
 
   await browser.close();
 } finally {

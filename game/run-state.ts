@@ -1,0 +1,61 @@
+// Serializable run/room state. This module deliberately has no session or renderer
+// dependencies so layout and save regressions can run in pure Node.
+
+import type { MapRect } from '../engine/core/map.js';
+
+export type RunDoorDirection = 'north' | 'right' | 'south' | 'left';
+
+export interface RunDoor {
+  id: string;
+  direction: RunDoorDirection;
+  label: string;
+  rect: MapRect;
+}
+
+export interface RunState {
+  version: 1;
+  seed: number;
+  /** Separate layout RNG state; combat/world RNG remains canonical in World. */
+  rngState: number;
+  roomCounter: number;
+  currentRoomId: string;
+  currentPresetId: string;
+  /** Ordered room-instance path and the set of instances that must never be revisited. */
+  path: string[];
+  visitedIds: string[];
+  /** One entry per transition; together with path this reproduces the exact route. */
+  doorDirections: RunDoorDirection[];
+  /** Persistent per-room locks; old room records remain even after the room unloads. */
+  lockedDoors: Record<string, string[]>;
+  /** Current room doors and the authored door layout retained for every visited room. */
+  doors: RunDoor[];
+  roomDoors: Record<string, RunDoor[]>;
+  /** Entry-edge latch, restored with the run so loading cannot retrigger a door. */
+  doorOccupancy: Record<string, boolean>;
+}
+
+export function cloneRunState(state: RunState): RunState {
+  return JSON.parse(JSON.stringify(state)) as RunState;
+}
+
+/**
+ * Normalize the small, additive run-state extension when reading a v2 snapshot made
+ * during development. Current snapshots always contain all fields; older run snapshots
+ * still restore their room and locks without inventing a door transition.
+ */
+export function normalizeRunState(state: RunState): RunState {
+  const doors = Array.isArray(state.doors) ? state.doors : [];
+  const currentRoomId = state.currentRoomId;
+  return {
+    ...state,
+    path: Array.isArray(state.path) ? state.path : [currentRoomId],
+    visitedIds: Array.isArray(state.visitedIds) ? state.visitedIds : [currentRoomId],
+    doorDirections: Array.isArray(state.doorDirections) ? state.doorDirections : [],
+    lockedDoors: state.lockedDoors && typeof state.lockedDoors === 'object' ? state.lockedDoors : {},
+    doors,
+    roomDoors: state.roomDoors && typeof state.roomDoors === 'object'
+      ? state.roomDoors
+      : { [currentRoomId]: JSON.parse(JSON.stringify(doors)) as RunDoor[] },
+    doorOccupancy: state.doorOccupancy && typeof state.doorOccupancy === 'object' ? state.doorOccupancy : {},
+  };
+}

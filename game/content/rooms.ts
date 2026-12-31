@@ -1,0 +1,151 @@
+// Authored room presets and deterministic room-instance layout data.
+// The presets reuse the canonical map, actors, AI and combat definitions; they do
+// not introduce a second gameplay engine.
+
+import type { Vec2 } from '../../engine/core/math.js';
+import type { MapRect } from '../../engine/core/map.js';
+import type { RNG } from '../../engine/core/rng.js';
+import type { RunDoor, RunDoorDirection } from '../run-state.js';
+import { ROOM_ACTOR_DEFS } from './room-defs.js';
+import {
+  MAP_CONTENT,
+  MAP_DEFINITION,
+  MAP_LABELS,
+  MAP_OBSTACLES,
+  MAP_SPAWN,
+  MAP_ZONES,
+  type MapContent,
+} from './map.js';
+
+export type RoomPresetKind = 'tutorial' | 'mob' | 'merchant' | 'boss' | 'elite' | 'combined';
+
+export interface RoomPreset {
+  id: string;
+  kind: RoomPresetKind;
+  title: string;
+  description: string;
+}
+
+export const ROOM_PRESETS: readonly RoomPreset[] = [
+  { id: 'tutorial', kind: 'tutorial', title: 'TUTORIAL', description: '1–3 stationary dummy types and four doors' },
+  { id: 'mob', kind: 'mob', title: 'MOB ARENA', description: 'A seeded mixed ordinary-enemy encounter' },
+  { id: 'merchant', kind: 'merchant', title: 'MERCHANT', description: 'A neutral authored merchant NPC' },
+  { id: 'boss', kind: 'boss', title: 'BOSS ARENA', description: 'The canonical full-pattern warden' },
+  { id: 'elite', kind: 'elite', title: 'ELITE ARENA', description: 'A phase-less full-profile elite' },
+  { id: 'combined', kind: 'combined', title: 'COMBINED ARENA', description: 'Merchant, mob and boss/elite content together' },
+];
+
+export const TUTORIAL_PRESET = ROOM_PRESETS[0];
+
+export function roomPresetById(id: string): RoomPreset {
+  const preset = ROOM_PRESETS.find((candidate) => candidate.id === id);
+  if (!preset) throw new Error(`unknown room preset '${id}'`);
+  return preset;
+}
+
+export function makeRunDoors(bounds: MapRect): RunDoor[] {
+  const depth = 4;
+  const half = 6;
+  const cx = (bounds.minX + bounds.maxX) / 2;
+  const cy = (bounds.minY + bounds.maxY) / 2;
+  const directions: Array<{ direction: RunDoorDirection; rect: MapRect }> = [
+    {
+      direction: 'north',
+      rect: { minX: cx - half, maxX: cx + half, minY: bounds.minY, maxY: bounds.minY + depth },
+    },
+    {
+      direction: 'right',
+      rect: { minX: bounds.maxX - depth, maxX: bounds.maxX, minY: cy - half, maxY: cy + half },
+    },
+    {
+      direction: 'south',
+      rect: { minX: cx - half, maxX: cx + half, minY: bounds.maxY - depth, maxY: bounds.maxY },
+    },
+    {
+      direction: 'left',
+      rect: { minX: bounds.minX, maxX: bounds.minX + depth, minY: cy - half, maxY: cy + half },
+    },
+  ];
+  return directions.map(({ direction, rect }) => ({
+    id: `${direction}_door`,
+    direction,
+    label: `${direction.toUpperCase()} DOOR`,
+    rect,
+  }));
+}
+
+/** Room content retains the canonical chunk definition and spawn; only authored presentation/encounter data changes. */
+export function roomContent(preset: RoomPreset, roomId: string): MapContent {
+  const tutorial = preset.kind === 'tutorial';
+  return {
+    ...MAP_CONTENT,
+    definition: MAP_DEFINITION,
+    spawn: { ...MAP_SPAWN },
+    zones: tutorial ? MAP_ZONES.map((zone) => ({ ...zone })) : [],
+    labels: [
+      ...MAP_LABELS.map((label) => ({ ...label })),
+      {
+        id: `room_title_${roomId}`,
+        text: `${preset.title} · ${roomId}`,
+        pos: { x: 0, y: -22 },
+        color: '#fbbf24',
+        size: 0.75,
+      },
+    ],
+    obstacles: MAP_OBSTACLES.map((obstacle) => ({ ...obstacle })),
+    rangedAutoAttack: true,
+    debugSummons: true,
+    actorDefs: ROOM_ACTOR_DEFS,
+  };
+}
+
+export interface RoomActorSpec {
+  defId: string;
+  pos: Vec2;
+  /** Merchant is a visible neutral NPC, not an attack target. */
+  target?: boolean;
+}
+
+const FORMATION: readonly Vec2[] = [
+  { x: 8, y: 8 },
+  { x: 12, y: 8 },
+  { x: 16, y: 8 },
+  { x: 8, y: 12 },
+  { x: 12, y: 12 },
+  { x: 16, y: 12 },
+  { x: 20, y: 8 },
+  { x: 20, y: 12 },
+];
+
+const MOB_DEFS = ['trial_guard', 'trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler', 'training_dummy'] as const;
+
+function formationSpec(defId: string, index: number, target = true): RoomActorSpec {
+  return { defId, pos: { ...FORMATION[index % FORMATION.length] }, ...(target ? {} : { target: false }) };
+}
+
+/** Roll actor count/type/formation with the run's separate layout RNG. */
+export function roomActorSpecs(preset: RoomPreset, rng: RNG): RoomActorSpec[] {
+  if (preset.kind === 'tutorial') {
+    const count = 1 + rng.int(3);
+    return Array.from({ length: count }, (_, index) => {
+      const defId = rng.int(2) === 0 ? 'tutorial_dummy' : 'tutorial_dummy_alt';
+      return formationSpec(defId, index);
+    });
+  }
+  if (preset.kind === 'merchant') return [formationSpec('room_merchant', 0, false)];
+  if (preset.kind === 'boss') return [formationSpec('warden', 0)];
+  if (preset.kind === 'elite') return [formationSpec('room_elite', 0)];
+  if (preset.kind === 'mob') {
+    const count = 4 + rng.int(3);
+    return Array.from({ length: count }, (_, index) => formationSpec(MOB_DEFS[rng.int(MOB_DEFS.length)], index));
+  }
+  // Combined rooms deliberately combine all three authored roles without changing
+  // any of their canonical definitions or controllers.
+  const bossDef = rng.int(2) === 0 ? 'warden' : 'room_elite';
+  return [
+    formationSpec('room_merchant', 0, false),
+    formationSpec(MOB_DEFS[rng.int(MOB_DEFS.length)], 1),
+    formationSpec(MOB_DEFS[rng.int(MOB_DEFS.length)], 2),
+    formationSpec(bossDef, 3),
+  ];
+}
