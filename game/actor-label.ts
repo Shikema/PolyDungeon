@@ -80,7 +80,26 @@ export interface ActorLabelView {
   base?: string;
 }
 
-/** The compact four-line actor label; deliberately no rectangular background. */
+/**
+ * Return the visible HP fraction for an actor, or undefined when the bar should
+ * be hidden. Full/overfull HP and invalid metadata never produce a bar.
+ */
+export function actorHpBarRatio(actor: { hp?: number; maxHp?: number }): number | undefined {
+  if (actor.hp === undefined || actor.maxHp === undefined || actor.maxHp <= 0) return undefined;
+  if (!Number.isFinite(actor.hp) || !Number.isFinite(actor.maxHp)) return undefined;
+  const ratio = actor.hp / actor.maxHp;
+  if (ratio >= 1) return undefined;
+  return Math.max(0, Math.min(1, ratio));
+}
+
+/** A small, readable health colour ramp shared by both renderer adapters. */
+export function actorHpBarColor(ratio: number): number {
+  if (ratio > 0.5) return 0x22c55e;
+  if (ratio > 0.25) return 0xfbbf24;
+  return 0xef4444;
+}
+
+/** Debug-only textual metadata; renderers use the compact HP bar instead. */
 export function actorLabelLines(actor: ActorLabelView): string[] | undefined {
   if (
     actor.hp === undefined

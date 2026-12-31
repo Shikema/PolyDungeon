@@ -56,9 +56,9 @@
 
 ## 2. Продукт и архитектура
 
-- Браузерная action/RPG: interactive 2.5D chunk map (20×20 chunks, 4×4 independent cells
-  per chunk) с debug-only boss/elite transitions; legacy multi-scene hub, portals и old
-  suspended-scene lifecycle удалены.
+- Браузерная action/RPG: canonical 20×20 chunk test range (4×4 independent cells per chunk)
+  plus compact 9×9 run rooms (81 chunks / 1,296 cells), with debug-only boss/elite transitions
+  and seeded door transitions; legacy multi-scene hub, portals и old suspended-scene lifecycle удалены.
 - Целевой артефакт — автономный HTML для ПК и touch-устройств; native/APK вне скоупа.
 - `engine/core`: definitions, validation, events и combat pipeline.
 - `engine/sim`: deterministic simulation, explicit `MapRuntime`, movement, collision, statuses, AI и boss controller.
@@ -81,7 +81,7 @@
 | Ground/fly locomotion component | **ENGINE_ONLY** | runtime exists; current map content does not activate it |
 | Primitive assemblies and procedural view poses | **LIVE** | presentation in map/debug content; this is not skeleton AI |
 | Canvas2D renderer | **ALTERNATE** | adapter exists; main runtime always uses Three.js |
-| Chunk/cell terrain | **LIVE** | 400 chunks × 16 independent cells; canonical elevation/pit/liquid state, timed raise/lower, loaded-chunk rendering, keyboard/debug commands and v2 persistence |
+| Chunk/cell terrain | **LIVE** | canonical 400 chunks × 16 independent cells (6,400 cells), plus 9×9 run rooms (81 chunks / 1,296 cells); canonical elevation/pit/liquid state, timed raise/lower, loaded-chunk rendering, keyboard/debug commands and v2 persistence |
 | Session JSON persistence | **LIVE** | explicit map terrain/chunk ownership/loading, canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
 | Non-melee projectile combat | **PARTIAL / LIVE (replacement map)** | automatic `arc_bolt` fallback and authored frost/surge/tempest projectiles use swept hits, obstacles, lifetime/range and combat events; broader projectile design remains open |
 | Passive owned skills | **PARTIAL / LIVE (map debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
@@ -135,13 +135,18 @@
   blue liquid surface. The floating `water` label and black-square treatment are removed.
   Canonical depth/liquid-surface metadata and all damage, gravity and respawn rules remain in `MapRuntime`.
 - Perspective camera has a user distance slider (`0.35×–3.00×`, default `0.90×`) with reset; close zoom follows the player, while the existing scene/court framing remains the default and high-overview baseline.
-- Large actor name/HP plates and health bars are not rendered over enemies, elites or bosses;
-  compact four-line labels retain live id, HP, AI profile and base/skeleton without a rectangular background.
-  HP remains textual in the HUD, while metadata remains available to view/debug adapters.
+- Enemy/elite/boss overhead presentation is bar-only: damaged eligible actors get compact HP bars;
+  full/overfull HP and invalid/missing metadata hide the bar. No overhead name/HP text plates are rendered.
+  Player HP remains textual in the HUD; textual actor metadata remains available to debug adapters.
 - Unit, typecheck, production build and browser smoke validation.
 
 ### Последний follow-up
 
+- Compact run rooms use opposite-side door arrivals (`right → left`, `left → right`,
+  `north → south`, `south → north`), living-enemy door gating and save/load position restoration.
+- Deterministic combat/performance refactor keeps canonical actor membership, fixed-step state
+  identity and reusable targeting/collision/projectile buffers without persistent player-actor or
+  global pattern caches.
 - Boss recovery repositioning uses the existing movement/AI path; new cast starts wait
   for the recovery window while existing parallel casts finish.
 - Legacy visual-only boss-room pits are removed. Boss/elite arenas expose no pit zones;
@@ -170,6 +175,9 @@
 
 Приоритет задан по зависимости: сначала интеграция и фундамент, затем контент и только
 после него более широкие системы.
+
+**Текущий следующий шаг после этого increment:** P1 production acquisition economy и
+balance/abuse review. Deep AI remains a separate P3 milestone and is not started.
 
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
@@ -251,6 +259,9 @@
   grounded actor Z, water damage/respawn and v2 save/load of heights and loaded chunks.
 - Map skill pads: verify `ember_ward` passive levels, automatic `frost_bolt` hits/chill,
   both recursive crafts, cap/cooldown behavior and a compact Skills HUD; no ability buttons are added.
+- Run-room doors: living enemies block direct and physical exits; after clearing them, every door
+  arrives on the opposite side without reusing the default spawn or retriggering a door. Save/restart/load
+  preserves the route and arrival position.
 - Save/restart/load during active projectiles and owned-skill progression: levels, origin/depth,
   cooldowns, craft count and remaining projectile flight must continue correctly. Explicitly
   verify that a v1 scene save is reset with a notice rather than adapted.
@@ -263,25 +274,28 @@
 
 На момент обновления документа:
 
-- `npm test` — **392/392** unit tests passed, including chunk ownership/independent cells,
-  timed chunk/cell elevation, pit/restore and heightfield geometry, explicit-map movement/rejection,
-  water/edge and narrow-floor respawn, projectile lifetime/timed-cast/status regressions,
-  owned-skill progression/synergy validation, authored-content restore and arena persistence coverage.
+- `npm test` — **417/417** unit tests passed, including canonical/compact chunk geometry,
+  timed elevation and pit/restore, deterministic combat and AI replay, projectile and owned-skill
+  persistence, living-enemy door gating, opposite-side arrivals, physical entry and save/load.
 - `npm run typecheck` — passed.
-- `npm run build` — passed.
-- `npm run test:browser` — **25/25** browser smoke checks passed with Chromium NSS/NSPR
+- `npm run build` — passed (`release/polydungeon.html`, approximately 845 KB; ignored artifact).
+- `npm run test:browser` — **36/36** browser smoke checks passed with Chromium NSS/NSPR
   libraries supplied through the sandbox `LD_LIBRARY_PATH` workaround; the standard runner
-  still requires those system libraries. Browser coverage includes 400 chunks/6,400 cells,
-  real-time raise-cell state/view/actor-Z synchronization, canonical liquid metadata and
-  the absence of floating water labels.
-- Separate validation of the merged PR #30 archive (`6dc09a2`) also passed typecheck/build,
-  **382/382** unit tests and **21/21** browser checks. The current water-pit follow-up adds
-  two unit regressions and one browser regression on top of that baseline.
+  still requires those system libraries. Coverage includes canonical 400 chunks/6,400 cells,
+  compact 81-chunk run rooms, real-time terrain/actor-Z synchronization, bar-only HP presentation,
+  door transitions and persistence.
+- The deterministic 65-step stress comparison retained SHA-256
+  `6938e7f32c228957b28fe8f7d4d1b4fe5934958ad05b02277c1518b1d16da2b9`.
 
 Числа в старых документах являются историческими снимками, а не текущим контрактом.
 
 ## 9. Changelog
 
+- **2026-12-30:** добавлены компактные 9×9 run rooms, противоположные стороны прибытия через
+  двери, living-enemy гейтинг и save/load позиций; завершён deterministic combat/performance
+  refactor без persistent player-actor/global pattern caches; overhead HP переведён на bar-only
+  presentation. Обновлён актуальный статус и backlog. Typecheck, **417/417** unit tests,
+  production build и **36/36** browser smoke checks passed; human manual playthrough remains open.
 - **2026-12-30:** заменён authored test range на interactive 20×20 chunk map с 4×4
   independent cells per chunk (6,400 canonical cells). Added real timed chunk/cell
   raise/lower, cell pit/restore commands, keyboard/debug controls, loaded-chunk heightfield

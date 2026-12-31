@@ -14,6 +14,7 @@ import { sweptCircleAabb, sweptCircleCircle } from '../../engine/core/math.js';
 import { createCombatPipeline } from '../../engine/core/combat.js';
 import { createActor, type Actor } from '../../engine/sim/actor.js';
 import { requestAbility } from '../../engine/sim/abilities.js';
+import { spawnProjectile, tickProjectiles } from '../../engine/sim/projectiles.js';
 import { createSimulation, stepFixed, type Simulation } from '../../engine/sim/simulation.js';
 import {
   addActor,
@@ -217,6 +218,33 @@ test('projectile bounds and explicit hit statuses use the same lifetime pipeline
   stepFixed(statusRuntime.sim, 100);
   assert.equal(statusRuntime.enemy.hp, 90);
   assert.equal(statusRuntime.enemy.components.statuses?.[0]?.statusId, 'chilled');
+});
+
+test('projectile broadphase and reusable hit buffers preserve simultaneous pierce results', () => {
+  const rt = makeRuntime({ pierce: true, range: 20 });
+  const second = createActor({ id: 'enemy_2', def: rt.defs.actors.get('enemy'), pos: { x: 8, y: 0 } });
+  addActor(rt.world, second);
+  // Cross the grid threshold without putting filler bodies on the shot path.
+  for (let i = 0; i < 62; i += 1) {
+    addActor(rt.world, createActor({
+      id: `filler_${i}`,
+      def: rt.defs.actors.get('enemy'),
+      pos: { x: -40 + (i % 10), y: 40 + Math.floor(i / 10) },
+    }));
+  }
+  const ability = rt.defs.abilities.get('test_bolt');
+  const projectileDef = rt.defs.projectiles.get('test_bolt');
+  spawnProjectile(rt.world, projectileDef, ability, rt.player, { x: 8, y: 0 });
+  spawnProjectile(rt.world, projectileDef, ability, rt.player, { x: 8, y: 0 });
+
+  const results = tickProjectiles(rt.world, rt.sim.pipeline, 100);
+  assert.equal(rt.enemy.hp, 80);
+  assert.equal(second.hp, 80);
+  assert.equal(results.length, 4, 'both shots resolve both hits in order');
+  assert.deepEqual(rt.world.projectiles?.map((shot) => shot.hitIds), [
+    ['enemy', 'enemy_2'],
+    ['enemy', 'enemy_2'],
+  ]);
 });
 
 test('projectile JSON round-trip continues the same deterministic flight', () => {

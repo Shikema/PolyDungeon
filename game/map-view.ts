@@ -12,7 +12,7 @@ import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
 import { fieldView, toViewZone } from './field-view.js';
-import { activeMapArena, type MapSession } from './map-session.js';
+import { activeMapArena, hasLivingMapEnemies, type MapSession } from './map-session.js';
 import { chunkCellAt, loadedChunkCells } from '../engine/sim/chunks.js';
 import { getMapSegmentAt } from '../engine/sim/map.js';
 import type { MapArea, MapGameplayZoneDef } from './content/map.js';
@@ -217,12 +217,14 @@ function attackViews(session: MapSession): ViewZone[] {
 function runDoorViews(session: MapSession): ViewZone[] {
   if (!session.run) return [];
   const locked = session.run.lockedDoors[session.run.currentRoomId] ?? [];
+  const enemiesRemain = hasLivingMapEnemies(session);
   return session.run.doors.map((door) => {
-    const isLocked = locked.includes(door.id);
+    const isLocked = locked.includes(door.id) || enemiesRemain;
+    const lockLabel = enemiesRemain ? ' · ENEMIES REMAIN' : isLocked ? ' · LOCKED' : '';
     return rectView(
       door.rect,
       isLocked ? 'danger' : 'portal',
-      `${door.label}${isLocked ? ' · LOCKED' : ''}`,
+      `${door.label}${lockLabel}`,
       isLocked ? 0.12 : 0.2,
     );
   });

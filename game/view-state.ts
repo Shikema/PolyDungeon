@@ -100,9 +100,14 @@ export function isTargetViewActor(actor: ViewActor): boolean {
   return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable' && actor.kind !== 'merchant';
 }
 
-/** Ordinary enemies, elites and bosses use the compact four-line actor label. */
-export function isActorLabelViewActor(actor: ViewActor): boolean {
+/** Ordinary enemies, elites and bosses use a compact HP bar, never overhead text. */
+export function isActorHpBarViewActor(actor: ViewActor): boolean {
   return isTargetViewActor(actor) && (actor.kind === 'dummy' || actor.kind === 'elite' || actor.kind === 'boss');
+}
+
+/** @deprecated Use isActorHpBarViewActor for renderer presentation. */
+export function isActorLabelViewActor(actor: ViewActor): boolean {
+  return isActorHpBarViewActor(actor);
 }
 
 /** A blocking wall from the world's obstacle list (drawn as a dark block). */

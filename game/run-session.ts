@@ -14,6 +14,7 @@ import { ensureSummonRegistry } from '../engine/sim/summons.js';
 import {
   addCanonicalMapActor,
   createMapSession,
+  hasLivingMapEnemies,
   MAP_LOAD_RADIUS,
   registerMapTarget,
   setMapSessionChunkLoadRadius,
@@ -28,6 +29,7 @@ import {
   makeRunDoors,
   roomActorSpecs,
   roomContent,
+  runDoorEntrySpawn,
   roomPresetById,
   type RoomPreset,
 } from './content/rooms.js';
@@ -148,7 +150,12 @@ function unloadPreviousRoom(session: MapSession): void {
 }
 
 /** Adopt a fresh room while retaining the exact player object and retained arenas. */
-function adoptRoomSession(session: MapSession, next: MapSession, run: RunState): void {
+function adoptRoomSession(
+  session: MapSession,
+  next: MapSession,
+  run: RunState,
+  arrival: { x: number; y: number },
+): void {
   const player = session.player;
   const arenas = session.arenas;
   const attackCooldownMs = session.attackCooldownMs;
@@ -162,7 +169,7 @@ function adoptRoomSession(session: MapSession, next: MapSession, run: RunState):
   removeActor(next.world, next.player.id);
   next.map.actors.delete(next.player.id);
   next.player = player;
-  player.pos = { x: next.content.spawn.x, y: next.content.spawn.y, z: 0 } as typeof player.pos;
+  player.pos = { x: arrival.x, y: arrival.y, z: 0 } as typeof player.pos;
   player.vel = { x: 0, y: 0 };
   cancelDodge(player);
   cancelAbilityCast(player);
@@ -216,6 +223,9 @@ export function chooseRunDoor(session: MapSession, direction: RunDoorDirection):
   const door = run.doors.find((candidate) => candidate.direction === direction);
   if (!door) return { ok: false, reason: `unknown door direction '${direction}'` };
   if (isRunDoorLocked(run, door.id)) return { ok: false, reason: `door '${door.id}' is locked for this run` };
+  if (hasLivingMapEnemies(session)) {
+    return { ok: false, reason: 'cannot leave the current room while enemies are alive' };
+  }
 
   const nextRun = cloneRunState(run);
   const departedRoomId = nextRun.currentRoomId;
@@ -245,7 +255,8 @@ export function chooseRunDoor(session: MapSession, direction: RunDoorDirection):
   nextRun.doorOccupancy = emptyDoorOccupancy(nextRun.doors);
   spawnRoomActors(next, preset, rng);
   nextRun.rngState = rng.getState();
-  adoptRoomSession(session, next, nextRun);
+  const arrival = runDoorEntrySpawn(nextRun.doors, direction, session.player.radius);
+  adoptRoomSession(session, next, nextRun, arrival);
   return { ok: true, roomId: nextId, presetId: preset.id, direction };
 }
 

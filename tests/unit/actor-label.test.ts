@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { ActorDef } from '../../engine/core/definitions.js';
-import { actorLabelLines, actorStatusMetadata } from '../../game/actor-label.js';
+import { actorHpBarColor, actorHpBarRatio, actorLabelLines, actorStatusMetadata } from '../../game/actor-label.js';
 
 const dummyDef: ActorDef = {
   id: 'training_dummy',
@@ -50,4 +50,17 @@ test('actor label: incomplete or ineligible metadata does not invent text', () =
   assert.equal(actorLabelLines({ id: 'dummy_0' }), undefined);
   assert.equal(actorStatusMetadata({ ...dummy, kind: 'player' }, dummyDef), undefined);
   assert.equal(actorStatusMetadata({ ...dummy, kind: 'minion' }, dummyDef), undefined);
+});
+
+test('actor HP bar: damaged actors have a clamped ratio and full HP is hidden', () => {
+  assert.equal(actorHpBarRatio({ hp: 60, maxHp: 60 }), undefined);
+  assert.equal(actorHpBarRatio({ hp: 61, maxHp: 60 }), undefined);
+  assert.equal(actorHpBarRatio({ hp: 30, maxHp: 60 }), 0.5);
+  assert.equal(actorHpBarRatio({ hp: 0, maxHp: 60 }), 0);
+  assert.equal(actorHpBarRatio({ hp: -4, maxHp: 60 }), 0);
+  assert.equal(actorHpBarRatio({}), undefined);
+  assert.equal(actorHpBarRatio({ hp: 10, maxHp: 0 }), undefined);
+  assert.equal(actorHpBarColor(0.75), 0x22c55e);
+  assert.equal(actorHpBarColor(0.4), 0xfbbf24);
+  assert.equal(actorHpBarColor(0.1), 0xef4444);
 });

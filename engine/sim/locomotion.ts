@@ -8,7 +8,7 @@ import type { Vec2 } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
 import { isDodgeActive } from './dodge.js';
 import { faceActor } from './facing.js';
-import { nearestLivingPlayer } from './targeting.js';
+import { createPlayerTargetIndex, nearestLivingPlayerFromIndex } from './targeting.js';
 import { moveActor } from './collision.js';
 import type { World } from './world.js';
 import type { MapRuntime } from './map.js';
@@ -35,6 +35,7 @@ export function setLocomotionTarget(actor: Actor, target: Vec2): boolean {
 export function tickLocomotion(world: World, dtMs: number, map?: MapRuntime): void {
   if (!(dtMs > 0)) throw new Error(`tickLocomotion: dtMs must be > 0, got ${dtMs}`);
   const dtSec = dtMs / 1000;
+  const playerTargets = createPlayerTargetIndex(world);
 
   for (const actor of world.actors.values()) {
     const component = actor.components.locomotion;
@@ -43,7 +44,7 @@ export function tickLocomotion(world: World, dtMs: number, map?: MapRuntime): vo
       stop(actor);
       continue;
     }
-    const heroTarget = actor.team === 'enemy' ? nearestLivingPlayer(world, actor) : null;
+    const heroTarget = actor.team === 'enemy' ? nearestLivingPlayerFromIndex(world, playerTargets, actor) : null;
     if (heroTarget && !isDodgeActive(actor, world.timeMs)) faceActor(actor, heroTarget);
     if (actor.components.abilities?.cast) {
       stop(actor);

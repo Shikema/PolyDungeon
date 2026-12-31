@@ -311,9 +311,12 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
 /** Separate a point from all living solid bodies known to the current broadphase. */
 function pushOutOfActors(world: World, actor: Actor, point: Vec2, useGrid: boolean): Vec2 {
   let p = point;
+  // The same candidate list is cleared and reused across the three relaxation
+  // passes; this avoids temporary arrays for every moving body in a crowd.
+  const candidates: Actor[] = [];
   for (let iter = 0; iter < 3; iter++) {
     let moved = false;
-    const candidates: Actor[] = [];
+    candidates.length = 0;
     if (useGrid) {
       const stamp = `${world.tick}:${world.timeMs}`;
       let cached = world.actorGrid;

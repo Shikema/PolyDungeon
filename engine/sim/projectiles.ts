@@ -10,7 +10,7 @@ import type { CombatResult } from '../core/results.js';
 import { damageEvent, statusApplyEvent } from '../core/events.js';
 import { clamp, sweptCircleAabb, sweptCircleCircle, type Vec2 } from '../core/math.js';
 import { isAlive, isGroundEffectActor, type Actor } from './actor.js';
-import { buildGrid, type SpatialHash } from './collision.js';
+import { createSpatialHash, type SpatialHash } from './collision.js';
 import { allocateSpawnId, type Bounds, type World } from './world.js';
 
 const ACTOR_SCAN_THRESHOLD = 64;
@@ -93,9 +93,11 @@ function makeBroadphase(world: World): Broadphase {
     maxRadius = Math.max(maxRadius, actor.radius);
   }
   if (actors.length < ACTOR_SCAN_THRESHOLD) return { scan: actors, maxRadius };
+  const grid = createSpatialHash(Math.max(4, maxRadius * 2));
+  for (const actor of actors) grid.insert(actor.id, actor.pos);
   return {
     scan: [],
-    grid: buildGrid(world, Math.max(4, maxRadius * 2)),
+    grid,
     maxRadius,
   };
 }
@@ -106,6 +108,7 @@ function candidates(
   from: Vec2,
   to: Vec2,
   radius: number,
+  scratch: Actor[],
 ): Actor[] {
   if (!broadphase.grid) return broadphase.scan;
   const padding = radius + broadphase.maxRadius + 0.01;
@@ -113,16 +116,20 @@ function candidates(
   const maxX = Math.max(from.x, to.x) + padding;
   const minY = Math.min(from.y, to.y) - padding;
   const maxY = Math.max(from.y, to.y) + padding;
-  const result: Actor[] = [];
+  scratch.length = 0;
   for (const id of broadphase.grid.queryAabb(minX, minY, maxX, maxY)) {
     const actor = world.actors.get(id);
-    if (actor) result.push(actor);
+    if (actor) scratch.push(actor);
   }
-  return result;
+  return scratch;
 }
 
 function pointAt(from: Vec2, to: Vec2, t: number): Vec2 {
   return { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+}
+
+function earlierBoundsExit(best: number | null, t: number): number | null {
+  return t >= -EPSILON && (best === null || t < best) ? clamp(t, 0, 1) : best;
 }
 
 /** Return the first exit from the radius-inset arena rectangle, if the segment exits. */
@@ -134,19 +141,18 @@ function boundsExitT(from: Vec2, to: Vec2, radius: number, bounds: Bounds): numb
   if (minX > maxX) minX = maxX = (bounds.minX + bounds.maxX) / 2;
   if (minY > maxY) minY = maxY = (bounds.minY + bounds.maxY) / 2;
   let best: number | null = null;
-  const consider = (t: number): void => {
-    if (t >= -EPSILON && (best === null || t < best)) best = clamp(t, 0, 1);
-  };
-  for (const [start, delta, min, max] of [
-    [from.x, to.x - from.x, minX, maxX],
-    [from.y, to.y - from.y, minY, maxY],
-  ] as Array<[number, number, number, number]>) {
+  // Scalar axes avoid allocating a tuple array for every active projectile.
+  for (let axis = 0; axis < 2; axis += 1) {
+    const start = axis === 0 ? from.x : from.y;
+    const delta = axis === 0 ? to.x - from.x : to.y - from.y;
+    const min = axis === 0 ? minX : minY;
+    const max = axis === 0 ? maxX : maxY;
     if (start < min - EPSILON || start > max + EPSILON) {
-      consider(0);
+      best = earlierBoundsExit(best, 0);
       continue;
     }
-    if (delta > EPSILON && start + delta > max) consider((max - start) / delta);
-    if (delta < -EPSILON && start + delta < min) consider((min - start) / delta);
+    if (delta > EPSILON && start + delta > max) best = earlierBoundsExit(best, (max - start) / delta);
+    if (delta < -EPSILON && start + delta < min) best = earlierBoundsExit(best, (min - start) / delta);
   }
   return best;
 }
@@ -161,8 +167,8 @@ function resolveHit(
   pipeline: CombatPipeline,
   projectile: ProjectileInstance,
   target: Actor,
-): CombatResult[] {
-  const results: CombatResult[] = [];
+  results: CombatResult[],
+): void {
   if (projectile.baseAmount > 0) {
     results.push(pipeline.resolveEvent(world, damageEvent({
       sourceId: projectile.sourceId,
@@ -173,7 +179,7 @@ function resolveHit(
       abilityId: projectile.abilityId,
     })));
   }
-  if (!isAlive(target)) return results;
+  if (!isAlive(target)) return;
   for (const statusId of projectile.appliesStatusIds) {
     results.push(pipeline.resolveEvent(world, statusApplyEvent({
       sourceId: projectile.sourceId,
@@ -182,7 +188,6 @@ function resolveHit(
       abilityId: projectile.abilityId,
     })));
   }
-  return results;
 }
 
 interface ActorHit {
@@ -199,10 +204,17 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
   const active = world.projectiles;
   if (!active || active.length === 0 || !(dtMs > 0)) return [];
   const broadphase = makeBroadphase(world);
-  const obstacles = (world.obstacles ?? []).filter((obstacle) =>
-    obstacle.expiresAtMs === undefined || obstacle.expiresAtMs > world.timeMs);
+  const obstacleList = world.obstacles ?? [];
+  const obstacles = obstacleList.some((obstacle) =>
+    obstacle.expiresAtMs !== undefined && obstacle.expiresAtMs <= world.timeMs)
+    ? obstacleList.filter((obstacle) => obstacle.expiresAtMs === undefined || obstacle.expiresAtMs > world.timeMs)
+    : obstacleList;
   const results: CombatResult[] = [];
   const remaining: ProjectileInstance[] = [];
+  // These buffers are consumed completely before the next shot, so reuse them
+  // instead of allocating two arrays for every projectile on every fixed step.
+  const candidateBuffer: Actor[] = [];
+  const hitBuffer: ActorHit[] = [];
 
   for (const projectile of active) {
     if (projectile.remainingMs <= EPSILON || projectile.remainingDistance <= EPSILON) continue;
@@ -228,8 +240,9 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
       }
     }
 
-    const hits: ActorHit[] = [];
-    for (const actor of candidates(broadphase, world, projectile.pos, end, projectile.radius)) {
+    const hits = hitBuffer;
+    hits.length = 0;
+    for (const actor of candidates(broadphase, world, projectile.pos, end, projectile.radius, candidateBuffer)) {
       if (actor.id === projectile.sourceId || projectile.hitIds.includes(actor.id)) continue;
       if (!isAlive(actor) || !canHit(projectile.sourceTeam, actor)) continue;
       const t = sweptCircleCircle(projectile.pos, end, projectile.radius, actor.pos, actor.radius);
@@ -243,7 +256,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
 
     if (!projectile.pierce && first && !obstacleFirst) {
       projectile.hitIds.push(first.actor.id);
-      results.push(...resolveHit(world, pipeline, projectile, first.actor));
+      resolveHit(world, pipeline, projectile, first.actor, results);
       projectile.pos = pointAt(projectile.pos, end, first.t);
       keep = false;
     } else if (obstacleFirst) {
@@ -267,7 +280,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
           if (obstacleT !== null && hit.t >= obstacleT - EPSILON) break;
           if (!isAlive(hit.actor)) continue;
           projectile.hitIds.push(hit.actor.id);
-          results.push(...resolveHit(world, pipeline, projectile, hit.actor));
+          resolveHit(world, pipeline, projectile, hit.actor, results);
         }
       }
       if (obstacleT !== null) {

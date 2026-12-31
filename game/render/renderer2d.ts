@@ -4,8 +4,8 @@
 // unit tests and is not an automatic WebGL fallback.
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
-import { actorLabelLines } from '../actor-label.js';
-import { isActorLabelViewActor, isTargetViewActor } from '../view-state.js';
+import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
+import { isActorHpBarViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 
 const COLORS: Record<string, string> = {
@@ -369,29 +369,23 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     }
   }
 
-  function drawActorLabel(view: ViewState): void {
-    const fontSize = Math.max(8, Math.min(10, scale * 0.35));
-    const lineHeight = fontSize + 2;
+  function drawActorHpBars(view: ViewState): void {
     for (const actor of view.actors) {
-      if (!isActorLabelViewActor(actor)) continue;
-      const lines = actorLabelLines(actor);
-      if (!lines) continue;
+      if (!isActorHpBarViewActor(actor)) continue;
+      const ratio = actorHpBarRatio(actor);
+      if (ratio === undefined) continue;
       const centerX = wx(actor.x);
       const modelRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      const modelTop = wy(actor.y) - modelRadius;
-      const firstY = modelTop - 6 - (lines.length - 1) * lineHeight;
+      const elevation = (actor.z ?? 0) * scale * 0.24;
+      const y = wy(actor.y) - modelRadius - elevation - 8;
+      const width = Math.max(18, Math.min(64, actor.half * 3.2 * scale));
+      const height = Math.max(2, Math.min(4, scale * 0.12));
+      const left = centerX - width / 2;
       ctx!.save();
-      ctx!.font = `600 ${fontSize}px system-ui, sans-serif`;
-      ctx!.textAlign = 'center';
-      ctx!.textBaseline = 'middle';
-      ctx!.lineWidth = 3;
-      ctx!.strokeStyle = 'rgba(2, 6, 23, 0.9)';
-      lines.forEach((line, index) => {
-        const y = firstY + index * lineHeight;
-        ctx!.strokeText(line, centerX, y);
-        ctx!.fillStyle = index === 0 ? '#e2e8f0' : '#cbd5e1';
-        ctx!.fillText(line, centerX, y);
-      });
+      ctx!.fillStyle = 'rgba(2, 6, 23, 0.78)';
+      ctx!.fillRect(left, y, width, height);
+      ctx!.fillStyle = `#${actorHpBarColor(ratio).toString(16).padStart(6, '0')}`;
+      ctx!.fillRect(left, y, width * ratio, height);
       ctx!.restore();
     }
   }
@@ -492,7 +486,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.globalAlpha = 1;
     }
     drawProjectiles(view);
-    drawActorLabel(view);
+    drawActorHpBars(view);
   }
 
   return { resize, render, dispose(): void {} };

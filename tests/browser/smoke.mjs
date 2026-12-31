@@ -385,11 +385,23 @@ try {
     const oldLabels = pd.getView().labels?.map((label) => label.text) ?? [];
     window.__runOldWorld = oldWorld;
     window.__runPlayer = player;
+    const blocked = pd.chooseDoor('right');
+    const blockedRoom = pd.session.run.currentRoomId;
+    for (const actor of [...session.world.actors.values()]) {
+      if (actor.team === 'enemy' && actor.alive && actor.hp > 0) {
+        session.pipe.resolveEvent(session.world, {
+          kind: 'damage', sourceId: 'browser-test', targetId: actor.id,
+          damageType: 'pure', amount: actor.hp + 1,
+        });
+      }
+    }
     const chosen = pd.chooseDoor('right');
     const next = pd.session;
     const nextView = pd.getView();
     return {
       chosen,
+      blocked,
+      blockedRoom,
       oldRoom,
       newRoom: next.run.currentRoomId,
       path: next.run.path,
@@ -405,6 +417,8 @@ try {
       contentObstacles: next.content.obstacles.length,
     };
   });
+  ok(runTransition.blocked === false && runTransition.blockedRoom === runTransition.oldRoom,
+    'browser door choice is blocked while enemies remain');
   ok(runTransition.chosen && runTransition.newRoom !== runTransition.oldRoom
     && runTransition.path.length === 2 && runTransition.directions[0] === 'right'
     && runTransition.locks.length === 4 && runTransition.oldActors === 0
@@ -426,18 +440,33 @@ try {
     const after = JSON.parse(JSON.stringify(restored.run));
     const pathLength = restored.run.path.length;
     const routeLength = restored.run.doorDirections.length;
+    const loadedRoom = restored.run.currentRoomId;
+    const blocked = pd.chooseDoor('left');
+    const blockedRoom = restored.run.currentRoomId;
+    for (const actor of [...restored.world.actors.values()]) {
+      if (actor.team === 'enemy' && actor.alive && actor.hp > 0) {
+        restored.pipe.resolveEvent(restored.world, {
+          kind: 'damage', sourceId: 'browser-test', targetId: actor.id,
+          damageType: 'pure', amount: actor.hp + 1,
+        });
+      }
+    }
     const next = pd.chooseDoor('left');
     return {
       hp: restored.player.hp,
       sameRun: JSON.stringify(after) === JSON.stringify(expected),
       pathLength,
+      loadedRoom,
+      blocked,
+      blockedRoom,
       next,
       unique: new Set(restored.run.visitedIds).size === restored.run.visitedIds.length,
       routeLength,
     };
   });
   ok(runSaveLoad.hp === 88 && runSaveLoad.sameRun && runSaveLoad.next && runSaveLoad.unique
-    && runSaveLoad.pathLength === 2 && runSaveLoad.routeLength === 1,
+    && runSaveLoad.pathLength === 2 && runSaveLoad.routeLength === 1
+    && runSaveLoad.blocked === false && runSaveLoad.blockedRoom === runSaveLoad.loadedRoom,
   'v2 save/load restores seeded room path, doors, locks and RNG state');
   ok(errors.length === 0, `no page/console errors after run transitions${errors.length ? ` (${errors.join(' | ')})` : ''}`);
 
