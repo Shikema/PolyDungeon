@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { statusApplyEvent } from '../../engine/core/events.js';
+import { setAbilityCooldown } from '../../engine/sim/abilities.js';
 import type { BossAttackState } from '../../engine/sim/boss.js';
 import type { StatusResult } from '../../engine/core/results.js';
 import { summonDebugActor } from '../../game/debug-content.js';
@@ -28,7 +29,10 @@ function manualSession(chunks = false): WorldSession {
   goToWorldScene(session, 'manual');
   session.player.pos = { x: 0, y: 0 };
   // Keep scripted pattern tests focused on AI rather than auto-attack or death.
+  // The opt-in ranged vertical slice has its own cooldown; disable that fallback
+  // here just as the legacy slash mirror is disabled, without changing scene content.
   session.attackCooldownMs = 1_000_000_000;
+  setAbilityCooldown(session.player, 'arc_bolt', Number.MAX_SAFE_INTEGER);
   return session;
 }
 

@@ -3,6 +3,7 @@
 // DOM-free. Definitions are NOT stored here — only state that changes during play.
 
 import type { Actor, ActorComponents } from './actor.js';
+import type { ProjectileInstance } from '../core/projectile.js';
 import type { RNG } from '../core/rng.js';
 import { createRNG } from '../core/rng.js';
 
@@ -28,6 +29,13 @@ export interface Obstacle {
   expiresAtMs?: number;
   /** Optional owner for scoped temporary geometry (for example, one boss fight). */
   ownerId?: string;
+}
+
+declare module './world.js' {
+  interface World {
+    /** Active scene-local projectiles; absent means no projectile registry is needed. */
+    projectiles?: ProjectileInstance[];
+  }
 }
 
 export interface World {
@@ -127,12 +135,14 @@ export interface SerializedWorld {
   bounds: Bounds;
   obstacles?: Obstacle[];
   actors: SerializedActor[];
+  /** Optional for backwards-compatible snapshots from before projectile support. */
+  projectiles?: ProjectileInstance[];
 }
 
 export function serializeWorld(world: World): SerializedWorld {
   const actors: SerializedActor[] = [];
   for (const a of world.actors.values()) actors.push(serializeActor(a));
-  return {
+  const saved: SerializedWorld = {
     tick: world.tick,
     timeMs: world.timeMs,
     seed: world.seed,
@@ -142,6 +152,8 @@ export function serializeWorld(world: World): SerializedWorld {
     obstacles: world.obstacles ? world.obstacles.map((o) => ({ ...o })) : [],
     actors,
   };
+  if (world.projectiles !== undefined) saved.projectiles = cloneJson(world.projectiles);
+  return saved;
 }
 
 export function deserializeWorld(sw: SerializedWorld): World {
@@ -156,6 +168,7 @@ export function deserializeWorld(sw: SerializedWorld): World {
     obstacles: sw.obstacles ? sw.obstacles.map((o) => ({ ...o })) : [],
   };
   world.rng.setState(sw.rngState);
+  if (sw.projectiles !== undefined) world.projectiles = cloneJson(sw.projectiles);
   for (const a of sw.actors) {
     const actor = deserializeActor(a);
     addActor(world, actor);

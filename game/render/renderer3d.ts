@@ -11,8 +11,8 @@
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
-import { formatHp } from '../actor-label.js';
-import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
+import { actorLabelLines } from '../actor-label.js';
+import { isActorLabelViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from '../view-state.js';
 
 const COLOR_DANGER = 0xef4444;
@@ -345,7 +345,7 @@ function makeLabelSprite(label: LabelDescriptor): THREE.Sprite {
   return sprite;
 }
 
-interface ActorStatusSprite {
+interface ActorLabelSprite {
   sprite: THREE.Sprite;
   canvas: HTMLCanvasElement;
   context: CanvasRenderingContext2D;
@@ -353,12 +353,12 @@ interface ActorStatusSprite {
   signature: string;
 }
 
-function createActorStatusSprite(): ActorStatusSprite {
+function createActorLabelSprite(): ActorLabelSprite {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 360;
   canvas.height = 96;
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('Canvas2D context unavailable for actor status plates');
+  if (!context) throw new Error('Canvas2D context unavailable for actor labels');
   const texture = new THREE.CanvasTexture(canvas);
   const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false });
   const sprite = new THREE.Sprite(material);
@@ -367,9 +367,8 @@ function createActorStatusSprite(): ActorStatusSprite {
   return { sprite, canvas, context, texture, signature: '' };
 }
 
-function actorStatusTop(actor: ViewActor): number {
-  // Match the actor mesh's vertical pulse scaling so the plate remains above the
-  // animated assembly rather than intersecting its top during a cast.
+function actorLabelTop(actor: ViewActor): number {
+  // Keep the label above the same pulsing model used by the actor renderer.
   const pulse = actor.alive ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
   const verticalScale = actor.alive ? 1 + pulse * 0.18 : 0.12;
   if (actor.parts && actor.parts.length > 0) {
@@ -379,28 +378,22 @@ function actorStatusTop(actor: ViewActor): number {
   return baseHeight * verticalScale;
 }
 
-function drawActorStatusSprite(status: ActorStatusSprite, actor: ViewActor): void {
+function drawActorLabelSprite(status: ActorLabelSprite, actor: ViewActor): void {
+  const lines = actorLabelLines(actor);
+  if (!lines) return;
   const { context, canvas } = status;
-  const name = actor.name ?? actor.id;
-  const hp = Math.max(0, actor.hp ?? 0);
-  const maxHp = actor.maxHp ?? 1;
   context.clearRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = 'rgba(2, 6, 23, 0.88)';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-  context.lineWidth = 2;
-  context.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
-  context.font = '700 32px system-ui, sans-serif';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
-  context.lineWidth = 5;
-  context.strokeStyle = 'rgba(2, 6, 23, 0.95)';
-  context.strokeText(name, canvas.width / 2, 23, canvas.width - 32);
-  context.fillStyle = actor.kind === 'boss' ? '#f0abfc' : actor.kind === 'elite' ? '#fbbf24' : '#e2e8f0';
-  context.fillText(name, canvas.width / 2, 23, canvas.width - 32);
-  context.font = '600 26px system-ui, sans-serif';
-  context.fillStyle = '#cbd5e1';
-  context.fillText(`HP ${formatHp(hp, maxHp)}`, canvas.width / 2, 66, canvas.width - 32);
+  context.lineWidth = 4;
+  context.strokeStyle = 'rgba(2, 6, 23, 0.9)';
+  context.font = '600 20px system-ui, sans-serif';
+  lines.forEach((line, index) => {
+    const y = 12 + index * 24;
+    context.strokeText(line, canvas.width / 2, y, canvas.width - 24);
+    context.fillStyle = index === 0 ? '#e2e8f0' : '#cbd5e1';
+    context.fillText(line, canvas.width / 2, y, canvas.width - 24);
+  });
 }
 
 export interface Renderer3D {
@@ -598,19 +591,13 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     }
   }
 
-  // Cache one canvas sprite per visible enemy; redraw only when its displayed HP changes.
-  const actorStatuses = new Map<string, ActorStatusSprite>();
-  function syncActorStatuses(view: ViewState): void {
-    type StatusActor = ViewActor & { name: string; hp: number; maxHp: number };
-    const actors = view.actors.filter((actor): actor is StatusActor =>
-      isStatusPlateViewActor(actor)
-      && actor.name !== undefined
-      && actor.hp !== undefined
-      && actor.maxHp !== undefined
-      && actor.maxHp > 0,
+  // Compact transparent actor info only — no rectangular plate or health bar.
+  const actorLabels = new Map<string, ActorLabelSprite>();
+  function syncActorLabels(view: ViewState): void {
+    const actors = view.actors.filter((actor) =>
+      isActorLabelViewActor(actor) && actorLabelLines(actor) !== undefined,
     );
     const seen = new Set(actors.map((actor) => actor.id));
-
     if (actors.length > 0) {
       camera.updateMatrixWorld();
       const viewportHeight = Math.max(1, window.innerHeight);
@@ -619,44 +606,39 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         return (viewportHeight / 2) / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * depth);
       };
       const compact = window.innerWidth < 600;
-      const plateHeight = compact ? 36 : 44;
-      const plateWidth = plateHeight * (256 / 96);
-      const gap = 8;
-
+      const textHeight = compact ? 42 : 48;
+      const labelGap = compact ? 16 : 22;
       for (const actor of actors) {
-        let status = actorStatuses.get(actor.id);
+        let status = actorLabels.get(actor.id);
         if (!status) {
-          status = createActorStatusSprite();
-          actorStatuses.set(actor.id, status);
+          status = createActorLabelSprite();
+          actorLabels.set(actor.id, status);
           scene.add(status.sprite);
         }
-        const signature = `${actor.id}|${actor.kind}|${actor.name}|${Math.max(0, actor.hp)}|${actor.maxHp}`;
+        const lines = actorLabelLines(actor);
+        if (!lines) continue;
+        const signature = `${actor.id}|${actor.kind}|${JSON.stringify(lines)}`;
         if (status.signature !== signature) {
-          drawActorStatusSprite(status, actor);
+          drawActorLabelSprite(status, actor);
           status.texture.needsUpdate = true;
           status.signature = signature;
         }
-
-        // Keep the sprite in world space, directly above this actor's model. Screen
-        // collision/fallback placement is deliberately not used: a crowded scene
-        // cannot detach the text from its actor or move it to another screen row.
-        const modelTop = new THREE.Vector3(actor.x, actorStatusTop(actor), actor.y);
+        const modelTop = new THREE.Vector3(actor.x, actorLabelTop(actor), actor.y);
         const ppu = Math.max(1, pixelsPerWorld(modelTop));
-        const height = plateHeight / ppu;
-        const width = plateWidth / ppu;
-        const gapWorld = gap / ppu;
-        status.sprite.position.set(actor.x, modelTop.y + gapWorld + height / 2, actor.y);
+        const height = textHeight / ppu;
+        const width = height * (status.canvas.width / status.canvas.height);
+        const modelTopY = modelTop.y + labelGap / ppu;
+        status.sprite.position.set(actor.x, modelTopY + height / 2, actor.y);
         status.sprite.scale.set(width, height, 1);
         status.sprite.visible = true;
       }
     }
-
-    for (const [id, status] of actorStatuses) {
+    for (const [id, status] of actorLabels) {
       if (seen.has(id)) continue;
       scene.remove(status.sprite);
       status.texture.dispose();
       (status.sprite.material as THREE.SpriteMaterial).dispose();
-      actorStatuses.delete(id);
+      actorLabels.delete(id);
     }
   }
 
@@ -717,6 +699,27 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     wallMesh.dispose();
     wallMesh = next;
     scene.add(wallMesh);
+  }
+
+  // Projectiles share one dynamic InstancedMesh: no mesh allocation per shot/frame.
+  const projectileGeo = new THREE.SphereGeometry(0.5, 12, 8);
+  const projectileMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  let projectileCap = 16;
+  let projectileMesh = new THREE.InstancedMesh(projectileGeo, projectileMat, projectileCap);
+  configureInstancedMesh(projectileMesh);
+  projectileMesh.count = 0;
+  scene.add(projectileMesh);
+
+  function ensureProjectileCapacity(n: number): void {
+    if (n <= projectileCap) return;
+    while (projectileCap < n) projectileCap *= 2;
+    const next = new THREE.InstancedMesh(projectileGeo, projectileMat, projectileCap);
+    configureInstancedMesh(next);
+    next.count = 0;
+    scene.remove(projectileMesh);
+    projectileMesh.dispose();
+    projectileMesh = next;
+    scene.add(projectileMesh);
   }
 
   let fittedArena = { w: 18, h: 12 };
@@ -882,6 +885,22 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     wallMesh.count = wi;
     wallMesh.instanceMatrix.needsUpdate = true;
 
+    // ---- Projectiles: one draw call, dynamic instance matrices/colors ----
+    const projectiles = view.projectiles ?? [];
+    ensureProjectileCapacity(Math.max(1, projectiles.length));
+    let projectileIndex = 0;
+    for (const projectile of projectiles) {
+      const diameter = Math.max(0.12, projectile.radius * 2);
+      tmpMatrix.makeScale(diameter, diameter, diameter);
+      tmpMatrix.setPosition(projectile.x, Math.max(0.18, projectile.radius), projectile.y);
+      projectileMesh.setMatrixAt(projectileIndex, tmpMatrix);
+      projectileMesh.setColorAt(projectileIndex, tmpColor.setHex(projectile.color));
+      projectileIndex += 1;
+    }
+    projectileMesh.count = projectileIndex;
+    projectileMesh.instanceMatrix.needsUpdate = true;
+    if (projectileMesh.instanceColor) projectileMesh.instanceColor.needsUpdate = true;
+
     // ---- Zones: circles first (danger / safe), then other shapes (cones/rings/lines/rects) ----
     let ci = 0;
     let ri = 0;
@@ -954,7 +973,7 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
 
     refreshLabels(view);
-    syncActorStatuses(view);
+    syncActorLabels(view);
     renderer.render(scene, camera);
   }
 
@@ -974,12 +993,12 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         g.edge.dispose();
       }
       shapeGeos.clear();
-      for (const status of actorStatuses.values()) {
+      for (const status of actorLabels.values()) {
         scene.remove(status.sprite);
         status.texture.dispose();
         (status.sprite.material as THREE.SpriteMaterial).dispose();
       }
-      actorStatuses.clear();
+      actorLabels.clear();
       if (grid) grid.geometry.dispose();
       gridMat.dispose();
       targetRingGeometry.dispose();
@@ -989,6 +1008,9 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
       (apron.material as THREE.Material).dispose();
       wallGeo.dispose();
       wallMat.dispose();
+      projectileMesh.dispose();
+      projectileGeo.dispose();
+      projectileMat.dispose();
       cubeGeo.dispose();
       for (const pool of partPools.values()) pool.mesh.dispose();
       partPools.clear();

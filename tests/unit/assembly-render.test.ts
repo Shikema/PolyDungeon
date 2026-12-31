@@ -40,10 +40,10 @@ function view(parts?: ViewState['actors'][number]['parts']): ViewState {
   return {
     arena: { w: 18, h: 12 }, focus: { x: 0, y: 0 }, timeMs: 0,
     actors: [
-      { id: 'legacy', kind: 'dummy', x: -3, y: 0, half: 0.5, color: 0xef4444, alive: true, name: 'DUMMY 1', hp: 40, maxHp: 60 },
+      { id: 'legacy', kind: 'dummy', x: -3, y: 0, half: 0.5, color: 0xef4444, alive: true, name: 'DUMMY 1', hp: 40, maxHp: 60, ai: 'basic', base: 'dummy' },
       {
         id: 'assembled', kind: 'dummy', x: 3, y: 0, half: 0.7, color: 0xef4444, alive: true,
-        name: 'SENTINEL', hp: 80, maxHp: 80,
+        name: 'SENTINEL', hp: 80, maxHp: 80, ai: 'basic', base: 'trial_guard_sentinel',
         ...(parts ? { parts } : {}),
       },
     ],
@@ -52,7 +52,7 @@ function view(parts?: ViewState['actors'][number]['parts']): ViewState {
   };
 }
 
-test('Canvas2D: assembly parts use box, ellipse, and cone primitives', () => {
+test('Canvas2D: assembly parts keep compact actor info without a large plate', () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
@@ -75,10 +75,16 @@ test('Canvas2D: assembly parts use box, ellipse, and cone primitives', () => {
     // Presentation accents: two live enemy target rings and the floor grid.
     assert.equal(calls.filter((call) => call.method === 'arc').length, 2);
     assert.ok(calls.some((call) => call.method === 'moveTo'));
-    assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === 'DUMMY 1'));
-    assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === '40 / 60'));
-    assert.ok(calls.some((call) => call.method === 'fillText' && call.args[0] === '80 / 80'));
-    // HP is textual; the old green/amber/red health-bar fills are gone.
+    // Four compact lines use live id/HP/AI/base metadata, never the rejected plate.
+    assert.deepEqual(
+      calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]),
+      [
+        'legacy', 'hp: 40 / 60', 'AI: basic', 'base: dummy',
+        'assembled', 'hp: 80 / 80', 'AI: basic', 'base: trial_guard_sentinel',
+      ],
+    );
+    assert.ok(!calls.some((call) => call.method === 'fillRect' && call.color === 'rgba(2, 6, 23, 0.88)'));
+    assert.ok(!calls.some((call) => call.method === 'strokeRect' && call.color === 'rgba(148, 163, 184, 0.55)'));
     assert.ok(!calls.some((call) => call.method === 'fillRect' && ['#22c55e', '#f59e0b'].includes(call.color ?? '')));
     // The legacy actor still uses fillRect rather than an assembly primitive.
     assert.ok(calls.some((call) => call.method === 'fillRect' && call.color === '#ef4444'));
@@ -89,7 +95,7 @@ test('Canvas2D: assembly parts use box, ellipse, and cone primitives', () => {
   }
 });
 
-test('Canvas2D: status plates exclude dead actors, players, summons and missing metadata', () => {
+test('Canvas2D: only eligible living actors receive compact actor info', () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
@@ -106,12 +112,16 @@ test('Canvas2D: status plates exclude dead actors, players, summons and missing 
         { ...base, id: 'dead', alive: false, name: 'DEAD', hp: 0, maxHp: 60 },
         { ...base, id: 'minion', kind: 'minion', name: 'MINION', hp: 75, maxHp: 75 },
         { ...base, id: 'player', kind: 'player', name: 'PLAYER', hp: 100, maxHp: 100 },
-        { ...base, id: 'no-meta', name: undefined, hp: undefined, maxHp: undefined },
+        { ...base, id: 'no-meta', name: undefined, hp: undefined, maxHp: undefined, ai: undefined, base: undefined },
       ],
     };
     renderer.render(statusView);
-    assert.deepEqual(calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]), ['LIVE', '30 / 60']);
-    // Minions still keep the existing target-ring behavior, but not a status plate.
+    assert.deepEqual(
+      calls.filter((call) => call.method === 'fillText').map((call) => call.args[0]),
+      ['live', 'hp: 30 / 60', 'AI: basic', 'base: dummy'],
+    );
+    assert.ok(!calls.some((call) => call.method === 'fillRect' && call.color === 'rgba(2, 6, 23, 0.88)'));
+    // Minions retain target rings, but not the ordinary-enemy compact label.
     assert.equal(calls.filter((call) => call.method === 'arc').length, 3);
     assert.ok(!calls.some((call) => call.method === 'fillRect' && call.color === '#475569'), 'dead enemies are not painted gray');
     renderer.dispose();
@@ -142,7 +152,7 @@ test('Canvas2D: missing parts retain the legacy square rendering', () => {
   }
 });
 
-test('Canvas2D: crowded actor plates remain centered above their own models', () => {
+test('Canvas2D: crowded actors keep compact labels anchored without plates', () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
@@ -161,17 +171,20 @@ test('Canvas2D: crowded actor plates remain centered above their own models', ()
     });
 
     const actorSquares = calls.filter((call) => call.method === 'fillRect' && call.color === '#ef4444');
-    const plates = calls.filter((call) => call.method === 'fillRect' && call.color === 'rgba(2, 6, 23, 0.88)');
     assert.equal(actorSquares.length, 2);
-    assert.equal(plates.length, 2);
+    const textCalls = calls.filter((call) => call.method === 'fillText');
+    assert.deepEqual(textCalls.map((call) => call.args[0]), [
+      'first', 'hp: 40 / 60', 'AI: basic', 'base: dummy',
+      'second', 'hp: 40 / 60', 'AI: basic', 'base: dummy',
+    ]);
     const [actorX, , actorW] = actorSquares[0].args as number[];
     const actorCenterX = actorX + actorW / 2;
     const actorTop = Math.min(...actorSquares.map((call) => (call.args as number[])[1]));
-    for (const plate of plates) {
-      const [x, y, w, h] = plate.args as number[];
-      assert.ok(Math.abs(x + w / 2 - actorCenterX) < 1e-6, 'plate stays over its actor, not beside it');
-      assert.ok(y + h < actorTop, 'plate stays above the model');
+    for (const call of textCalls) {
+      assert.ok(Math.abs((call.args[1] as number) - actorCenterX) < 1e-6);
+      assert.ok((call.args[2] as number) < actorTop, 'all four lines stay above the model');
     }
+    assert.ok(!calls.some((call) => call.method === 'fillRect' && call.color === 'rgba(2, 6, 23, 0.88)'));
     renderer.dispose();
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);

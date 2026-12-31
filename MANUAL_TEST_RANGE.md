@@ -16,8 +16,8 @@
 - **Simulation** содержит `Speed 0.25×` и `Speed 0.5×` для настоящего slow motion, а также `1×`, `2×`, `4×`, `8×` и **Pause / resume**.
 - **Boss AI / pattern controls** доступны в boss/elite arena и после debug-summoning AI actor в manual range: actor/profile, текущая фаза, eligible patterns, **Force next main**, **Force next background** и **Clear forced patterns**. Кнопки используют существующие debug hooks controller и не меняют AI правила или content allow-list.
 - **Test actions** дополнены **Damage enemy 25**, **Damage enemy pure 25** и **Clear player statuses**. Урон проходит через combat pipeline; очистка использует explicit `statusRemoveEvent` для активных статусов.
-- HP в HUD и nameplates текстовое `current / max`; графических HP bars больше нет. Строка `AI` в boss scene показывает текущий pattern и stage.
-- Правило для дальнейшей разработки: важная новая механика должна получить debug-кнопку в соответствующей категории и вызывать существующий gameplay/engine API, а не дублировать её логику.
+- HP в HUD остаётся текстовым `current / max`. Большие actor nameplates, прямоугольные HP panels и health bars над врагами убраны по визуальному макету. Компактный четырёхстрочный actor-info label сохраняет live id, HP, AI profile и base/skeleton без прямоугольной подложки; metadata остаётся только для view/debug adapters. Строка `AI` в boss scene показывает текущий pattern и stage.
+- Правило для дальнейшей разработки: важная новая механика должна получить debug-only API или debug-кнопку в соответствующей категории и вызывать существующий gameplay/engine API, а не дублировать её логику. Это тестовые инструменты, не player-facing ability buttons; пассивный skillset не получает хоткеи или touch-ability controls.
 
 ## Manual range: polygons and entities
 
@@ -33,7 +33,7 @@
 
 Debug summon buttons: **Summon Dummy, Legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler, Boss entity, Adjutant, Acid pool, Frost totem, Spike trap, Lava pool**.
 
-For the recursive-chain check, summon **Boss entity**, place the player roughly eight units away with clear line of sight, and use **Force next main → hook**. After a successful pull and the `cleave` follow-up, apply **Frozen** during that cleave window; the full controller should then start `quake` as the next chain step. The automated live-scene regression performs this sequence through the same simulation APIs.
+For the recursive-chain check, summon **Boss entity**, place the player roughly eight units away with clear line of sight, and use **Force next main → hook**. After a successful pull and the `cleave` follow-up, apply **Frozen** during that cleave window; the full controller should then start `quake` as the next chain step. The live-scene unit regression and browser smoke both perform this sequence through the real simulation and combat APIs; the manual checklist remains for a human playtest.
 
 - **Adjutant** — существующий minion: movement/melee через `tickSummons`.
 - **Acid pool**, **Spike trap**, **Lava pool** — существующие hazards с их existing pulse/arm/knockback behavior.
@@ -73,6 +73,27 @@ The manual range does not fake these mechanics with static polygons. They alread
 
 Use **Boss court** debug teleport for these checks. The manual range's debug `warden` has a live full-pattern controller for ordinary scene AI testing, but it does not replace the boss arena's phase transitions, arena modifiers or leash rules.
 
+## Owned-skill vertical slice (debug pads)
+
+Manual range contains **Ember ward** and **Frost bolt** skill pads, the existing debug
+summon area and a compact **Skills** HUD. These are automatic test triggers, not player
+ability buttons. A pad grants only on entry; stand still or load while inside it to
+confirm that no extra level is granted.
+
+1. Enter **Ember ward**: passive-only skill appears; leave and re-enter to upgrade to its
+   cap. It does not craft a synergy by itself.
+2. Enter **Frost bolt** with a target nearby: an automatic projectile flies and applies
+   `chilled`. Its trigger cooldown prevents casting every simulation step.
+3. Re-enter both pads until both can craft: `arc_surge` appears, then reacquire `frost_bolt`
+   as needed for `tempest_surge`. Inputs remain owned; results appear only in Skills HUD.
+4. Observe automatic projectiles while moving: no ability hotkey or touch control is needed.
+5. Save/restart/load: owned levels, origin/depth, trigger cooldowns, synergy craft count
+   and any in-flight projectile state should restore. Scene transitions must not duplicate shots.
+
+The automated browser smoke performs the real pad/acquisition/automatic-combat/persistence
+path. A human still needs to play through these steps and judge presentation/balance; do not
+record that playthrough as completed based only on automated output.
+
 ## Persistence and regression
 
 - Summon an adjutant or basic-AI enemy, apply a status, save, restart and load: the manual scene, summoned target, summon registry, status and scene-owned AI controller should survive, including a chunk-suspended actor.
@@ -82,6 +103,7 @@ Use **Boss court** debug teleport for these checks. The manual range's debug `wa
 
 ## Automated evidence
 
-- Unit: **363/363**, including live basic/full AI, recursive chain and inactive status/DoT coverage.
-- Browser: all real DOM/button checks passed, including manual portal, debug-only summon, cursed/blessed, pure damage, slow motion, textual/mobile HUD, AI debug controls and AI-controller save/restore.
-- Typecheck and production build: passed.
+- Current full-suite and focused results are recorded only in [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md).
+- Browser: all real DOM/button checks passed, including the new owned-skill pad, automatic
+  projectile and save/load checks; this automated result is not a human playthrough.
+- Typecheck and production build: passed for the current implementation after the final audit edits.

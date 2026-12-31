@@ -8,6 +8,8 @@ export * from './config.js';
 export * from './events.js';
 export * from './results.js';
 export * from './definitions.js';
+export * from './projectile.js';
+export * from './skillset.js';
 export * from './combat-contracts.js';
 export * from './combat.js';
 export * from './status.js';

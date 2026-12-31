@@ -67,12 +67,28 @@ export interface SpatialHash {
   /** Move an existing id between cells without rebuilding the whole broadphase. */
   move(id: string, from: Vec2, to: Vec2): void;
   query(x: number, y: number, radius: number): string[];
+  /** Broadphase query for a world-space rectangle; exact narrowphase is caller-owned. */
+  queryAabb(minX: number, minY: number, maxX: number, maxY: number): string[];
   size(): number;
 }
 
 export function createSpatialHash(cellSize: number): SpatialHash {
   const cells = new Map<string, string[]>();
   const key = (cx: number, cy: number) => `${cx},${cy}`;
+  const queryAabb = (minX: number, minY: number, maxX: number, maxY: number): string[] => {
+    const out = new Set<string>();
+    const x0 = Math.floor(minX / cellSize);
+    const x1 = Math.floor(maxX / cellSize);
+    const y0 = Math.floor(minY / cellSize);
+    const y1 = Math.floor(maxY / cellSize);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        const arr = cells.get(key(cx, cy));
+        if (arr) for (const id of arr) out.add(id);
+      }
+    }
+    return [...out];
+  };
   return {
     cellSize,
     insert(id, p) {
@@ -96,19 +112,9 @@ export function createSpatialHash(cellSize: number): SpatialHash {
       else cells.set(toKey, [id]);
     },
     query(x, y, radius) {
-      const out = new Set<string>();
-      const x0 = Math.floor((x - radius) / cellSize);
-      const x1 = Math.floor((x + radius) / cellSize);
-      const y0 = Math.floor((y - radius) / cellSize);
-      const y1 = Math.floor((y + radius) / cellSize);
-      for (let cx = x0; cx <= x1; cx++) {
-        for (let cy = y0; cy <= y1; cy++) {
-          const arr = cells.get(key(cx, cy));
-          if (arr) for (const id of arr) out.add(id);
-        }
-      }
-      return [...out];
+      return queryAabb(x - radius, y - radius, x + radius, y + radius);
     },
+    queryAabb,
     size: () => cells.size,
   };
 }

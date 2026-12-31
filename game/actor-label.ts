@@ -1,6 +1,8 @@
 // game/actor-label.ts
-// Presentation-only display names for actor nameplates. Gameplay definitions remain
+// Presentation-only display metadata for view/debug adapters. Gameplay definitions remain
 // unchanged; this module only translates stable actor IDs/definition IDs for the view.
+
+import type { ActorDef } from '../engine/core/definitions.js';
 
 export interface ActorLabelSource {
   id: string;
@@ -12,9 +14,13 @@ export interface ActorStatusMetadata {
   name: string;
   hp: number;
   maxHp: number;
+  /** Live AI profile, or `none` when the definition has no pattern controller. */
+  ai: string;
+  /** Skeleton, assembly, or actor-definition identifier used as the visual base. */
+  base: string;
 }
 
-/** Textual HP is shared by HUD and renderer nameplates; no graphical bar is needed. */
+/** Textual HP for HUD/debug readouts and compact actor info; no graphical bar. */
 export function formatHp(hp: number, maxHp: number): string {
   // Ceil the current value so a living actor with fractional HP never displays 0.
   return `${Math.max(0, Math.ceil(hp))} / ${Math.max(0, Math.ceil(maxHp))}`;
@@ -45,12 +51,48 @@ export function actorDisplayName(actor: ActorLabelSource): string {
 }
 
 /**
- * Only ordinary enemies, elites and bosses receive the requested status plates. Player,
- * minion, hazard and deployable view actors keep their existing presentation.
+ * Keep compact actor-info metadata available to view and debug adapters without
+ * rendering a rectangular plate over the actor. Player, minion, hazard and
+ * deployable actors retain their existing presentation. The optional definition
+ * and live controller profile let the view show real AI/base identifiers without
+ * exposing simulation internals to either renderer.
  */
 export function actorStatusMetadata(
   actor: ActorLabelSource & { hp: number; maxHp: number },
+  def?: ActorDef,
+  controllerAiProfile?: string,
 ): ActorStatusMetadata | undefined {
   if (actor.kind !== 'enemy' && actor.kind !== 'dummy' && actor.kind !== 'elite' && actor.kind !== 'boss') return undefined;
-  return { name: actorDisplayName(actor), hp: actor.hp, maxHp: actor.maxHp };
+  return {
+    name: actorDisplayName(actor),
+    hp: actor.hp,
+    maxHp: actor.maxHp,
+    ai: controllerAiProfile ?? def?.ai?.profile ?? (def ? 'none' : 'unknown'),
+    base: def?.assembly?.skeletonId ?? def?.assembly?.id ?? def?.id ?? actor.defId,
+  };
+}
+
+export interface ActorLabelView {
+  id: string;
+  hp?: number;
+  maxHp?: number;
+  ai?: string;
+  base?: string;
+}
+
+/** The compact four-line actor label; deliberately no rectangular background. */
+export function actorLabelLines(actor: ActorLabelView): string[] | undefined {
+  if (
+    actor.hp === undefined
+    || actor.maxHp === undefined
+    || actor.maxHp <= 0
+    || actor.ai === undefined
+    || actor.base === undefined
+  ) return undefined;
+  return [
+    actor.id,
+    `hp: ${formatHp(actor.hp, actor.maxHp)}`,
+    `AI: ${actor.ai}`,
+    `base: ${actor.base}`,
+  ];
 }

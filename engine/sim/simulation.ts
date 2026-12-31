@@ -16,6 +16,8 @@ import { speedMultiplier } from '../core/status.js';
 import { clamp } from '../core/math.js';
 import { requestAbility, tickAbilityCasts } from './abilities.js';
 import { tickLocomotion } from './locomotion.js';
+import { tickProjectiles } from './projectiles.js';
+import { tickSkillset } from './skillset.js';
 
 /** Base fixed timestep: 60 Hz simulation (rendering is decoupled and may run faster). */
 export const FIXED_STEP_MS = 1000 / 60;
@@ -215,6 +217,11 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
     commitStatusTimers(actor, dtMs);
   }
 
+  // 5b. Existing projectiles sweep through actors and obstacles before new casts
+  //     spawn. New shots wait until the next fixed step rather than moving before
+  //     their activation timestamp.
+  tickProjectiles(world, sim.pipeline, dtMs);
+
   // 5. Due casts resolve after status timers, so statuses applied by a cast get
   //    their full duration starting on the following step.
   if (definitions) tickAbilityCasts(world, definitions, sim.pipeline);
@@ -227,6 +234,10 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
       requestAbility(world, definitions, sim.pipeline, actorId, action);
     }
   }
+
+  // 6b. Owned passive/automatic skills run without any player-facing action. They
+  // use the same ability runtime and therefore share cooldowns/projectile lifecycle.
+  if (definitions) tickSkillset(world, definitions, sim.pipeline);
 
   // 7. Tick counter
   world.tick += 1;

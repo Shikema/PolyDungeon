@@ -9,8 +9,10 @@
 // boss back to sleep. No boss text is shown anywhere outside an active fight.
 
 import type { AbilityDef, ActorDef, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
+import type { ProjectileDef } from '../../engine/core/projectile.js';
 import type { Obstacle } from '../../engine/sim/world.js';
 import { CURSE_BLESS_STATUSES } from './statuses.js';
+import { SKILL_ABILITIES, SKILL_PROJECTILES } from './skills.js';
 
 // ---------------------------------------------------------------------------
 // Arena + player
@@ -26,7 +28,7 @@ export const FIELD_PLAYER: ActorDef = {
   maxHp: 100,
   radius: 0.5,
   speed: 6,
-  abilityIds: ['slash'],
+  abilityIds: ['slash', 'arc_bolt'],
 };
 
 /** Main square (center of the field) — the player spawns here. */
@@ -34,6 +36,9 @@ export const FIELD_PLAYER_START = { x: 0, y: 8 };
 
 /** Auto-attack reach beyond the two radii (1.7 + r_player + r_target). */
 export const FIELD_PLAYER_ATTACK_RANGE = 1.7;
+/** Opt-in automatic ranged vertical slice; content scenes must explicitly enable it. */
+export const FIELD_PLAYER_RANGED_RANGE = 12;
+export const FIELD_ARC_BOLT_COOLDOWN_MS = 650;
 
 // ---------------------------------------------------------------------------
 // Test sites (zones for gameplay ideas + tests)
@@ -277,6 +282,20 @@ export const FIELD_ELITE: ActorDef = {
 export const FIELD_SLASH_DAMAGE = 25;
 export const FIELD_SLASH_COOLDOWN_MS = 350;
 
+/** One bounded ranged vertical slice: non-piercing, wall-colliding arc bolt. */
+export const FIELD_ARC_BOLT: ProjectileDef = {
+  id: 'arc_bolt',
+  speed: 18,
+  radius: 0.18,
+  lifetimeMs: 800,
+  range: FIELD_PLAYER_RANGED_RANGE,
+  pierce: false,
+  collideWithObstacles: true,
+  viewColor: 0x22d3ee,
+};
+
+export const FIELD_PROJECTILES: ProjectileDef[] = [FIELD_ARC_BOLT, ...SKILL_PROJECTILES];
+
 export const FIELD_STATUSES: StatusDef[] = [
   // Slow is PROPORTIONAL to stacks (perStack: 1 → 0.85, 2 → 0.70, 3 → 0.55 …); at 5
   // stacks the carrier FREEZES: the buildup is consumed and 'frozen' (a real stun) is
@@ -289,9 +308,10 @@ export const FIELD_STATUSES: StatusDef[] = [
   ...CURSE_BLESS_STATUSES,
 ];
 
-export const FIELD_ABILITIES: AbilityDef[] = [
+const FIELD_BASE_ABILITIES: AbilityDef[] = [
   {
     id: 'slash',
+    attackType: 'melee',
     damageType: 'physical',
     baseAmount: FIELD_SLASH_DAMAGE,
     cooldownMs: FIELD_SLASH_COOLDOWN_MS,
@@ -299,6 +319,20 @@ export const FIELD_ABILITIES: AbilityDef[] = [
     range: FIELD_PLAYER_ATTACK_RANGE + FIELD_PLAYER.radius,
     targeting: 'nearestEnemy',
     animationId: 'slash',
+    autoCast: true,
+  },
+  {
+    id: 'arc_bolt',
+    attackType: 'projectile',
+    projectileId: 'arc_bolt',
+    damageType: 'magical',
+    element: 'lightning',
+    baseAmount: 12,
+    cooldownMs: FIELD_ARC_BOLT_COOLDOWN_MS,
+    range: FIELD_PLAYER_RANGED_RANGE,
+    targeting: 'nearestEnemy',
+    requireLineOfSight: true,
+    animationId: 'arc_bolt_cast',
     autoCast: true,
   },
   { id: 'slam_hit', damageType: 'physical', baseAmount: 12 },
@@ -322,6 +356,8 @@ export const FIELD_ABILITIES: AbilityDef[] = [
   // Referenced by the execution nova for attribution only; execute path ignores its amount.
   { id: 'annihilation', damageType: 'pure', baseAmount: 0 },
 ];
+
+export const FIELD_ABILITIES: AbilityDef[] = [...FIELD_BASE_ABILITIES, ...SKILL_ABILITIES];
 
 // ---------------------------------------------------------------------------
 // Boss patterns — MMO-style telegraph shapes.

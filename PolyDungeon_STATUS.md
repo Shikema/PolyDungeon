@@ -21,6 +21,38 @@
 Например: full boss AI — LIVE в `boss`/`elite`; basic AI и recursive `followUp.next` —
 LIVE только там, где они явно подключены: debug-only ordinary enemies и `warden` в `manual`.
 
+### P1 контракт: пассивный skillset, прогрессия и синергии
+
+Ниже зафиксирован контракт и фактический объём vertical slice. Это не утверждение о
+финальном балансе, production acquisition economy или утверждённом AAA/projectile design:
+
+- Все получаемые способности работают **пассивно, без кнопок, хоткеев и touch-ability controls**.
+  Существующий `dodge` остаётся отдельным активным движением, а не способностью с кнопкой.
+- Поддерживаются оба режима: постоянные пассивные эффекты и автоматические боевые
+  срабатывания по игровым условиям/cooldown. Игрок не вызывает способности вручную.
+- Повторное получение способности улучшает её **до явного капа**. Уровень/стаки, кап и
+  эффект каждого уровня являются данными и сохраняются в сессии; бесконечного стакинга нет.
+- Получение способностей может открывать authored синергии: две или более owned-способности
+  объединяются в новый скилл, который сам может участвовать в последующих синергиях.
+  Граф рецептов ограничен по глубине и количеству, детерминирован и не порождает все пары
+  автоматически. Рекурсивный AI `followUp.next` — отдельная система, не синергии способностей.
+- **Projectile core и типы атак, отличные от ближнего боя, — отдельный фундаментальный
+  milestone.** Существующее `bolt_hit` — только damage-definition для boss pattern, не
+  projectile simulation и не player ranged attack.
+
+#### Фактический объём vertical slice
+
+| Область | Текущее состояние |
+|---|---|
+| Ability/projectile runtime | **PARTIAL / LIVE в manual** — `attackType: projectile`, swept collision, obstacles, range/lifetime, explicit hit statuses и JSON state подключены к обычному ability pipeline; не финальный projectile design. |
+| Player ranged fallback | **LIVE в manual** — если `slash` недоступен, `arc_bolt` выбирает ближайшую eligible цель. Это automatic combat, не отдельная player ability. |
+| Owned skills | **LIVE (debug-only pads)** — `ember_ward` passive-only, `frost_bolt` automatic projectile с `chilled`, уровня/origin/depth/cooldowns сохраняются. Production drops, rewards и economy ещё отсутствуют. |
+| Authored recursive synergies | **LIVE (debug-only pads)** — `ember_ward + frost_bolt → arc_surge`, затем `arc_surge + frost_bolt → tempest_surge`; исходные skills не потребляются. |
+| Engine bounds | **LIVE** — max 12 owned skills, depth 3, 8 crafts, 4 automatic casts/step; caps и trigger cooldowns enforced. |
+
+Следующий шаг — не новый engine, а согласованная production acquisition economy и balance review.
+Не реализованный в этом increment: финальный AAA/projectile design, полная reward economy.
+
 ## 2. Продукт и архитектура
 
 - Браузерная action/RPG: hub → локации и обычные враги → boss/elite арены.
@@ -44,7 +76,10 @@ LIVE только там, где они явно подключены: debug-onl
 | Ground/fly locomotion component | **ENGINE_ONLY** | runtime exists; current scene content does not activate it |
 | Primitive assemblies and procedural view poses | **LIVE** | presentation in trial/manual content; this is not skeleton AI |
 | Canvas2D renderer | **ALTERNATE** | adapter exists; main runtime always uses Three.js |
-| Session JSON persistence | **LIVE** | scenes, suspended actors, scene-owned AI controllers, boss controller and simulation state; primitive assemblies stay definition/view-only and resolve from fresh definitions after restore |
+| Session JSON persistence | **LIVE** | scenes, suspended actors, scene-owned AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
+| Non-melee projectile combat | **PARTIAL / LIVE (manual)** | automatic `arc_bolt` fallback and authored frost/surge/tempest projectiles use swept hits, obstacles, lifetime/range and combat events; broader projectile design remains open |
+| Passive owned skills | **PARTIAL / LIVE (manual debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
+| Authored recursive skill synergies | **PARTIAL / LIVE (manual debug pads)** | bounded `arc_surge → tempest_surge` chain; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
 ## 4. Уже реализовано
 
@@ -69,10 +104,22 @@ LIVE только там, где они явно подключены: debug-onl
 - Q3 composite areas, Q5 lava, Q6 charge spikes/temp walls/knockback, Q7 modifiers,
   Q8 perfect dodge and Q10 elite content are implemented within their documented scope.
 
+### Owned-skill vertical slice
+
+- `ember_ward` — passive-only, level-capped outgoing-damage amplification (×1.10 / ×1.20 / ×1.35).
+- `frost_bolt` — automatic non-melee projectile that applies `chilled`; upgrades use folded ability data rather than duplicated runtime rules.
+- Explicit recipes: `ember_ward + frost_bolt → arc_surge`, then `arc_surge + frost_bolt → tempest_surge`. Inputs stay owned; results cannot be acquired directly.
+- Skill-zone pads in `manual` acquire/reacquire skills only on a real zone entry. Standing still or loading while already inside does not grant another level; destination-scene entry and post-restore exit/re-entry are covered. Pads are debug-only test content, not player-facing buttons or a production loot/reward economy.
+- Owned levels, origin/depth, folded passives/overrides, trigger/ability cooldowns and synergy crafts serialize through JSON save/load and scene suspension.
+- Skill HUD rows are compact; automatic owned abilities require no input beyond normal movement/combat.
+
 ### Инфраструктура и визуал
 
 - Multi-scene JSON persistence, chunk loading and suspended-actor restoration.
 - Three.js runtime, primitive rendering, labels, HUD, debug menu and browser build.
+- Large actor name/HP plates and health bars are not rendered over enemies, elites or bosses;
+  compact four-line labels retain live id, HP, AI profile and base/skeleton without a rectangular background.
+  HP remains textual in the HUD, while metadata remains available to view/debug adapters.
 - Unit, typecheck, production build and browser smoke validation.
 
 ### Последний follow-up
@@ -109,9 +156,9 @@ LIVE только там, где они явно подключены: debug-onl
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
 1. **Синхронизировать статус с живыми сценами.** Live/engine-матрица обновлена;
-   browser smoke прошёл на boss/elite, debug-only manual spawning и save/load. Рекурсивная
-   цепочка проверена в live scene integration (`tests/unit/live-ai.test.ts`); browser smoke
-   не утверждает ручное прохождение этой цепочки.
+   browser smoke прошёл на boss/elite, debug-only manual spawning, save/load и живой
+   цепочке `hook → cleave → quake`. Unit live-scene integration также проверяет recursive
+   continuation; ручное прохождение в живой игре остаётся отдельным acceptance-пунктом.
 2. **Подключить engine-only AI.** Basic AI и recursive `followUp.next` теперь LIVE в
    debug-only `manual` content: обычные враги создаются только debug-кнопками, а `warden`
    использует full profile. Это не Deep AI и не skeleton AI.
@@ -119,15 +166,19 @@ LIVE только там, где они явно подключены: debug-onl
    восстанавливается из fresh definitions. Scene-owned AI controllers, suspended actors and
    inactive status/DoT state are covered by session/chunk regressions.
 
-### P1 — завершить боевой фундамент
+### P1 — закрыть balance/economy, не расширять engine вслепую
 
-1. **Ability variations/combinations** и balance/abuse checks — следующий слой после
-   существующего ability runtime.
-2. **Q8 stagger:** принять решение и либо реализовать автоматическое правило, либо
+1. **Production acquisition economy:** определить, как player получает skills вне manual
+   debug pads; текущий vertical slice не означает готовую loot/reward систему.
+2. **Balance/abuse review:** согласовать authored damage/status/modifier values, cooldowns,
+   recursive recipe costs и engagement с существующими boss/elite fights. Engine limits уже enforced.
+3. **Q8 stagger:** принять решение и либо реализовать автоматическое правило, либо
    зафиксировать `DEFERRED`; perfect dodge уже готов.
-3. **Q9 LOS scope:** решить, оставить opt-in для `bolt_hit`/`hook_hit` или расширять
+4. **Q9 LOS scope:** решить, оставить opt-in для `bolt_hit`/`hook_hit` или расширять
    правило на execution и остальные damage sources.
-4. **Elite balance:** довести provisional content до согласованного игрового баланса.
+5. **Elite balance:** довести provisional content до согласованного игрового баланса.
+6. **Projectile scope control:** текущий swept-projectile slice проверен; любой дальнейший
+   visual/gameplay upgrade должен быть отдельно согласован, а не объявлен финальным design.
 
 ### P2 — контент и прогрессия
 
@@ -173,13 +224,21 @@ LIVE только там, где они явно подключены: debug-onl
 - Dodge works with keyboard and touch; attack remains automatic.
 - Boss pits remain non-gameplay visuals.
 - Manual deformation walls expire, reopen navigation and survive the documented save/portal path.
+- Manual skill pads: verify `ember_ward` passive levels, automatic `frost_bolt` hits/chill,
+  both recursive crafts, cap/cooldown behavior and a compact Skills HUD; no ability buttons are added.
+- Save/restart/load during active projectiles and owned-skill progression: levels, origin/depth,
+  cooldowns, craft count and remaining projectile flight must continue correctly.
+
+> **Status:** automated unit/browser coverage for the skill slice has passed, but a human
+> manual playthrough is still required before marking this gameplay slice fully accepted.
 
 ## 8. Текущая проверка
 
 На момент обновления документа:
 
-- `npm test` — **363/363** unit tests passed, including live basic/full AI, recursive chain,
-  debug-only roster, chunk/suspended persistence and inactive status/DoT coverage.
+- `npm test` — **388/388** unit tests passed, including projectile lifetime/timed-cast/status
+  regressions, owned-skill progression/synergy validation, entry-only pad/scene-restore
+  regressions and inactive status/DoT coverage.
 - `npm run typecheck` — passed.
 - `npm run build` — passed.
 - `npm run test:browser` — all browser smoke checks passed (Chromium libraries supplied
@@ -189,10 +248,21 @@ LIVE только там, где они явно подключены: debug-onl
 
 ## 9. Changelog
 
+- **2026-12-30:** skill pads переключены на scene `enteredZoneIds`: acquisition happens
+  only on real entry, including destination-scene entry, without periodic grants while
+  standing or duplicate grants after JSON restore. Target-aware `statusActive` trigger
+  coverage is included in the owned-skill regression suite.
+- **2026-12-30:** добавлен bounded owned-skill vertical slice в `manual`: passive
+  `ember_ward`, automatic projectile `frost_bolt`/`chilled`, recursive `arc_surge` и
+  `tempest_surge`, acquisition pads, compact Skills HUD and JSON persistence. Projectile
+  combat and compact four-line actor labels remain separate preserved work. This is a
+  debug-pad test slice, not production acquisition economy or final projectile/AAA design.
+  Automated checks are evidence, not a substitute for the remaining human playthrough.
 - **2026-12-30:** подключены basic/full pattern AI к debug-only `manual` content;
   ordinary map placements удалены, добавлены scene-owned controllers, telegraphs/readout,
-  AI persistence and live recursive `hook → cleave → quake` coverage. Inactive status/DoT
-  lifecycle reconciles on the shared clock, including suspended actors.
+  AI persistence and live recursive `hook → cleave → quake` coverage in both unit live-scene
+  integration and browser smoke. Inactive status/DoT lifecycle reconciles on the shared clock,
+  including suspended actors.
 - **2026-12-30:** создан единый живой статус и prioritized backlog; зафиксирована
   live/engine-матрица и правила Definition of Done.
 - **2026-12-30:** отмечены реализованные boss recovery repositioning, visual-only pits

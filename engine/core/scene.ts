@@ -33,8 +33,10 @@ export interface SceneZoneDef {
   id: string;
   label: string;
   area: SceneArea;
-  kind: 'status' | 'damage' | 'safe' | 'info';
+  kind: 'status' | 'damage' | 'safe' | 'info' | 'skill';
   statusId?: string;
+  /** For skill zones: grant/reacquire this owned skill on zone entry. */
+  skillId?: string;
   /** For status zones: explicitly remove these statuses before applying `statusId`. */
   removesStatusIds?: string[];
   damage?: SceneZoneDamage;
@@ -98,6 +100,8 @@ export interface SceneDef {
   obstacles?: SceneObstacleDef[];
   actors?: SceneActorPlacement[];
   labels?: SceneLabelDef[];
+  /** Opt-in automatic ranged vertical slice; absent keeps the legacy melee-only loop. */
+  rangedAutoAttack?: boolean;
 }
 
 export interface SceneCatalog {
@@ -184,6 +188,9 @@ export function validateSceneCatalog(catalog: unknown): string[] {
       byId.set(s.id, s);
     }
     if (typeof s.label !== 'string' || s.label.length === 0) errs.push(`${path}.label must be a non-empty string`);
+    if (s.rangedAutoAttack !== undefined && typeof s.rangedAutoAttack !== 'boolean') {
+      errs.push(`${path}.rangedAutoAttack must be boolean when present`);
+    }
     if (!validBounds(s.bounds)) errs.push(`${path}.bounds must be a finite min<max rectangle`);
     if (!validVec(s.spawn)) errs.push(`${path}.spawn must be a finite {x,y} point`);
     else if (validBounds(s.bounds) && !pointInSceneBounds(s.spawn, s.bounds)) errs.push(`${path}.spawn is outside bounds`);
@@ -206,8 +213,17 @@ export function validateSceneCatalog(catalog: unknown): string[] {
         else zoneIds.add(z.id);
         if (typeof z.label !== 'string' || z.label.length === 0) errs.push(`${zp}.label must be a non-empty string`);
         validateArea(z.area, `${zp}.area`, errs);
-        if (z.kind !== 'status' && z.kind !== 'damage' && z.kind !== 'safe' && z.kind !== 'info') {
-          errs.push(`${zp}.kind must be status, damage, safe or info`);
+        if (z.kind !== 'status' && z.kind !== 'damage' && z.kind !== 'safe' && z.kind !== 'info' && z.kind !== 'skill') {
+          errs.push(`${zp}.kind must be status, damage, safe, info or skill`);
+        }
+        if (z.kind === 'skill' && (typeof z.skillId !== 'string' || z.skillId.length === 0)) {
+          errs.push(`${zp}.skillId is required for a skill zone`);
+        }
+        if (z.skillId !== undefined && (typeof z.skillId !== 'string' || z.skillId.length === 0)) {
+          errs.push(`${zp}.skillId must be a non-empty string`);
+        }
+        if (z.kind !== 'skill' && z.skillId !== undefined) {
+          errs.push(`${zp}.skillId requires a skill zone`);
         }
         if (z.kind === 'status' && (typeof z.statusId !== 'string' || z.statusId.length === 0)) {
           errs.push(`${zp}.statusId is required for a status zone`);

@@ -19,7 +19,7 @@ import { isDodgeActive } from '../engine/sim/dodge.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
-import { autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
+import { autoCastArcBolt, autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
 import {
   FIELD_ARENA,
   FIELD_PLAYER,
@@ -30,6 +30,7 @@ import {
   FIELD_ELITE,
   FIELD_BOSS_POS,
   FIELD_ABILITIES,
+  FIELD_PROJECTILES,
   FIELD_STATUSES,
   FIELD_PATTERNS,
   FIELD_SUMMONS,
@@ -38,6 +39,7 @@ import {
   FIELD_RECOVERY_SCALE,
   FIELD_ZONES,
   FIELD_PLAYER_ATTACK_RANGE,
+  FIELD_PLAYER_RANGED_RANGE,
   FIELD_LAVA_SPEC,
   BOSS_COURT,
   BOSS_ARENA_SPAWN,
@@ -48,6 +50,7 @@ import {
   type FieldZoneDef,
 } from './content/field.js';
 import { rollArenaModifier } from './content/arena-modifiers.js';
+import { SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
 
 export interface FieldSession {
   defs: DefinitionSet;
@@ -63,6 +66,8 @@ export interface FieldSession {
   /** Per-zone re-apply timers (index-aligned with zones). */
   zoneTimers: number[];
   attackCooldownMs: number;
+  /** Content-opt-in automatic ranged vertical slice; legacy field defaults to melee. */
+  rangedAutoAttack: boolean;
   /** Fight state: `armed` = the player is inside the court and the boss is awake. */
   fight: {
     armed: boolean;
@@ -89,6 +94,8 @@ export interface FieldOptions {
   bounds?: Bounds;
   spawn?: { x: number; y: number };
   obstacles?: World['obstacles'];
+  /** Enable automatic arc_bolt fallback for this field (used by the manual vertical slice/tests). */
+  rangedAutoAttack?: boolean;
 }
 
 export function createField(options: FieldOptions = {}): FieldSession {
@@ -97,6 +104,9 @@ export function createField(options: FieldOptions = {}): FieldSession {
   const defs = createDefinitionSet();
   for (const s of FIELD_STATUSES) defs.statuses.register(s);
   for (const a of FIELD_ABILITIES) defs.abilities.register(a);
+  for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
+  for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
+  for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   defs.actors.register(FIELD_PLAYER);
   defs.actors.register(FIELD_DUMMY);
   defs.actors.register(elite ? FIELD_ELITE : FIELD_BOSS);
@@ -172,6 +182,7 @@ export function createField(options: FieldOptions = {}): FieldSession {
     zones: options.includeTestSites === false ? [] : FIELD_ZONES,
     zoneTimers: options.includeTestSites === false ? [] : FIELD_ZONES.map(() => 0),
     attackCooldownMs: 0,
+    rangedAutoAttack: options.rangedAutoAttack === true,
     fight: {
       armed: false,
       justReset: false,
@@ -224,10 +235,9 @@ function tickZones(s: FieldSession, dtMs: number): void {
   }
 }
 
-/** Auto-attack: automatically casts the passive slash at the nearest valid target.
- * The boss is only a valid target while the fight is armed (a dormant boss is
- * scenery). Summoned minions are valid targets too. Slash has no active button;
- * the separate movement dodge does not use this auto-attack path. */
+/** Automatic melee first; content-opted-in scenes fall back to automatic arc_bolt.
+ * Both paths use requestAutoCast and their own runtime cooldowns. No ability button,
+ * hotkey, or touch ability control is introduced. */
 function autoAttack(s: FieldSession): boolean {
   const autoCast = {
     world: s.world,
@@ -237,10 +247,11 @@ function autoAttack(s: FieldSession): boolean {
     attackCooldownMs: s.attackCooldownMs,
   };
   s.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
-  if (s.attackCooldownMs > 0) return false;
 
-  let best: Actor | null = null;
-  let bestD = Infinity;
+  let melee: Actor | null = null;
+  let ranged: Actor | null = null;
+  let meleeDistance = Infinity;
+  let rangedDistance = Infinity;
   const pool: Actor[] = [...s.targets];
   if (s.fight.armed && s.world.summons) {
     for (const inst of s.world.summons.byId.values()) {
@@ -248,19 +259,28 @@ function autoAttack(s: FieldSession): boolean {
       if (a) pool.push(a);
     }
   }
+  const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
+    distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
   for (const t of pool) {
     if (!isAlive(t)) continue;
     if (t === s.boss && !s.fight.armed) continue;
     const d = dist(s.player.pos, t.pos);
-    if (d <= FIELD_PLAYER_ATTACK_RANGE + s.player.radius + t.radius && d < bestD) {
-      best = t;
-      bestD = d;
+    if (d <= FIELD_PLAYER_ATTACK_RANGE + s.player.radius + t.radius && closer(t, melee, d, meleeDistance)) {
+      melee = t;
+      meleeDistance = d;
+    }
+    if (s.rangedAutoAttack && d <= FIELD_PLAYER_RANGED_RANGE + t.radius && closer(t, ranged, d, rangedDistance)) {
+      ranged = t;
+      rangedDistance = d;
     }
   }
-  if (!best) return false;
-  const accepted = autoCastSlash(autoCast, best.id);
-  s.attackCooldownMs = autoCast.attackCooldownMs;
-  return accepted;
+  if (melee) {
+    if (s.attackCooldownMs > 0) return false;
+    const accepted = autoCastSlash(autoCast, melee.id);
+    s.attackCooldownMs = autoCast.attackCooldownMs;
+    return accepted;
+  }
+  return s.rangedAutoAttack && ranged !== null ? autoCastArcBolt(autoCast, ranged.id) : false;
 }
 
 /** Trigger: entering the court arms the fight; leaving it resets the boss (leash). */
