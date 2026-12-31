@@ -22,9 +22,9 @@ import {
   serializeWorld,
   type World,
 } from '../../engine/sim/world.js';
-import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
-import { summonDebugActor } from '../../game/debug-content.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
+import { createMapSession, stepMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -231,29 +231,28 @@ test('projectile JSON round-trip continues the same deterministic flight', () =>
   assert.equal(restoredWorld.actors.get('enemy')?.hp, rt.world.actors.get('enemy')?.hp);
 });
 
-test('automatic ranged fallback runs in the real manual scene and survives session JSON', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  goToWorldScene(session, 'manual');
-  const summoned = summonDebugActor(session, 'training_dummy');
+test('automatic ranged fallback runs in the replacement map and survives session JSON', () => {
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'training_dummy');
   assert.equal(summoned.ok, true);
   const dummy = session.world.actors.get(summoned.id!)!;
-  dummy.pos = { x: 0, y: 0 };
+  dummy.pos = { x: 5, y: 5, z: 0 } as typeof dummy.pos;
   dummy.speed = 0;
-  session.player.pos = { x: -5, y: 0 };
+  session.player.pos = { x: -5, y: 5, z: 0 } as typeof session.player.pos;
   session.player.hp = 100_000;
   session.player.maxHp = 100_000;
   session.attackCooldownMs = 0;
 
-  stepWorldSession(session, idle);
+  stepMapSession(session, idle);
   assert.ok(session.world.projectiles?.some((projectile) => projectile.abilityId === 'arc_bolt'),
     'automatic fallback creates a real projectile without an input action');
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
   assert.ok(restored.world.projectiles?.some((projectile) => projectile.abilityId === 'arc_bolt'));
   const restoredDummy = restored.targets.find((target) => target.id === dummy.id)!;
   const before = dummy.hp;
-  for (let i = 0; i < 30; i++) {
-    stepWorldSession(session, idle);
-    stepWorldSession(restored, idle);
+  for (let i = 0; i < 60; i++) {
+    stepMapSession(session, idle);
+    stepMapSession(restored, idle);
   }
   assert.ok(dummy.hp < before, 'the live scene projectile damages its target');
   assert.equal(restoredDummy.hp, dummy.hp, 'full session restore continues the same hit');

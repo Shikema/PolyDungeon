@@ -12,12 +12,15 @@ import { normalizeCommand } from './input.js';
 import { isDodgeActive, requestDodge, DODGE_SPEED_MULTIPLIER } from './dodge.js';
 import { collectDotTicks, commitStatusTimers } from '../core/combat.js';
 import { moveActor, pruneExpiredObstacles } from './collision.js';
-import { speedMultiplier } from '../core/status.js';
+import { isStunned, speedMultiplier } from '../core/status.js';
 import { clamp } from '../core/math.js';
 import { requestAbility, tickAbilityCasts } from './abilities.js';
 import { tickLocomotion } from './locomotion.js';
 import { tickProjectiles } from './projectiles.js';
 import { tickSkillset } from './skillset.js';
+import type { MapEvent } from '../core/map.js';
+import type { MapRuntime } from './map.js';
+import { requestMapDodge, tickMap } from './map.js';
 
 /** Base fixed timestep: 60 Hz simulation (rendering is decoupled and may run faster). */
 export const FIXED_STEP_MS = 1000 / 60;
@@ -105,25 +108,51 @@ export function enqueueCommands(sim: Simulation, commands: readonly InputCommand
  * Order (deterministic): time → dodge requests/movement → movement intents → autonomous
  * locomotion → status timers/DoT → due ability casts → queued ability actions → tick counter.
  */
-export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
-  if (sim.paused) return;
+function stepFixedInternal(sim: Simulation, dtMs: number, map?: MapRuntime): MapEvent[] {
+  if (sim.paused) return [];
   if (!(dtMs > 0)) throw new Error(`stepFixed: dtMs must be > 0, got ${dtMs}`);
 
   const world = sim.world;
   const definitions = sim.definitions ?? sim.pipeline.definitions;
 
-  // 1. Clock
+  // 1. Clock. The standalone map is supplied explicitly by stepMapFixed; the
+  // ordinary World simulation never acquires or stores a map runtime.
   world.timeMs += dtMs;
   pruneExpiredObstacles(world);
+  if (map) {
+    map.timeMs = world.timeMs;
+    map.tick = world.tick;
+  }
 
   // 2. Consume one-shot dodge requests before movement so their direction and
   // invulnerability window apply to this fixed step.
   const dodgeRequests = sim.pendingDodges.splice(0, sim.pendingDodges.length);
-  for (const request of dodgeRequests) requestDodge(world, request.actorId, request.direction);
+  for (const request of dodgeRequests) {
+    if (!map) {
+      requestDodge(world, request.actorId, request.direction);
+      continue;
+    }
+    const actor = world.actors.get(request.actorId);
+    if (!actor || actor.components.abilities?.cast || isStunned(actor)) continue;
+    const result = requestMapDodge(map, request.actorId, request.direction);
+    const mapActor = map.actors.get(request.actorId);
+    if (!result.accepted || !mapActor?.dodge) continue;
+    // The combat component is only the existing invulnerability/readout view of the
+    // canonical map dodge, not a second movement controller.
+    const component = actor.components.dodge ?? { cooldownUntilMs: 0 };
+    actor.components.dodge = {
+      ...component,
+      cooldownUntilMs: mapActor.dodgeCooldownUntilMs,
+      activeUntilMs: world.timeMs + mapActor.dodge.durationMs,
+      direction: { ...mapActor.dodge.direction },
+      speed: actor.speed * DODGE_SPEED_MULTIPLIER,
+    };
+  }
 
   // 3. Active dodge movement overrides ordinary input. It uses resolveMove, so walls
   // and arena bounds still apply; facing is deliberately left to movement/auto-attack.
   for (const actor of world.actors.values()) {
+    if (map?.actors.get(actor.id)?.dodge) continue;
     if (!actor.alive || actor.components.abilities?.cast || !isDodgeActive(actor, world.timeMs)) continue;
     const dodge = actor.components.dodge!;
     const direction = dodge.direction;
@@ -137,13 +166,15 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
     moveActor(world, actor, {
       x: actor.pos.x + actor.vel.x * dtSec,
       y: actor.pos.y + actor.vel.y * dtSec,
-    });
+    }, map ? { map } : {});
   }
 
   // 4. Movement intents (nothing queued = no movement this step)
   for (const [actorId, mv] of sim.pendingMoves) {
     const actor = world.actors.get(actorId);
     if (!actor || !actor.alive) continue;
+    const mapActor = map?.actors.get(actorId);
+    if (mapActor?.dodge || mapActor?.knockback) continue;
     // A timed cast roots the caster, including during an active dodge. Forced
     // displacement (pull/knockback) remains handled after the fixed step.
     if (actor.components.abilities?.cast) {
@@ -175,7 +206,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
         actor.vel.y = 0;
         continue;
       }
-      moveActor(world, actor, { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec });
+      moveActor(world, actor, { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec }, map ? { map } : {});
       continue;
     }
     const effSpeed = actor.speed * speedMultiplier(actor); // statuses: slow / stun (0)
@@ -194,7 +225,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
       actor.facing = { x: mv.moveX / len, y: mv.moveY / len };
     }
     const target = { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec };
-    moveActor(world, actor, target);
+    moveActor(world, actor, target, map ? { map } : {});
   }
   // Clear velocities for actors with no intent (they stop when the key is released),
   // except while an active dodge owns the movement; timed casts always root.
@@ -207,7 +238,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
 
   // Autonomous locomotion runs after ordinary input/dodge ownership is resolved.
   // It is before status timers, matching the speed rules used by ordinary movement.
-  tickLocomotion(world, dtMs);
+  tickLocomotion(world, dtMs, map);
 
   // 5. Status timers + DoT ticks through the SAME combat-event pipeline
   for (const actor of world.actors.values()) {
@@ -239,8 +270,29 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
   // use the same ability runtime and therefore share cooldowns/projectile lifecycle.
   if (definitions) tickSkillset(world, definitions, sim.pipeline);
 
-  // 7. Tick counter
+  // 7. Canonical map physics, then the shared tick counter. The map receives the
+  // already-advanced clock and emits events for the session's combat pipeline.
+  const mapEvents = map ? tickMap(map, dtMs, world.timeMs) : [];
   world.tick += 1;
+  return mapEvents;
+}
+
+/** Ordinary fixed step for retained arenas and all existing non-map callers. */
+export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
+  stepFixedInternal(sim, dtMs);
+}
+
+/**
+ * Fixed step for the replacement map. The map runtime is an explicit argument,
+ * never a World property or Actor component, and its events are returned to the
+ * session for the ordinary combat-event pipeline.
+ */
+export function stepMapFixed(
+  sim: Simulation,
+  map: MapRuntime,
+  dtMs: number = FIXED_STEP_MS,
+): MapEvent[] {
+  return stepFixedInternal(sim, dtMs, map);
 }
 
 /**

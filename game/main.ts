@@ -1,34 +1,35 @@
 // game/main.ts
-// Browser entry point for the replacement multi-scene map. The simulation and scene
-// runtime are DOM-free; this module only wires input, rendering, HUD and debug tools.
+// Browser entry point for the replacement 2.5D map. Simulation and map runtime are
+// DOM-free; this module only wires input, rendering, HUD, persistence and debug tools.
 
 import { KeyboardInputAdapter } from '../engine/adapters/input-keyboard.js';
 import { createTouchControls } from '../engine/adapters/input-touch.js';
 import {
-  createWorldSession,
-  currentWorldScene,
-  goToWorldScene,
-  stepWorldSession,
-  updateWorldChunks,
-  type WorldSession,
-} from './world.js';
-import { worldSessionFromJSON, worldSessionToJSON } from './persistence.js';
-import { worldSessionView } from './world-view.js';
+  activeMapPatternController,
+  createMapSession,
+  enterMapArena,
+  leaveMapArena,
+  stepMapSession,
+  teleportMapSession,
+  type MapSession,
+} from './map-session.js';
+import { loadMapSessionJSON, mapSessionToJSON } from './map-persistence.js';
+import { mapSessionView } from './map-view.js';
 import { createRenderer3D } from './render/renderer3d.js';
 import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
-import { invalidateActorGrid } from '../engine/sim/collision.js';
 import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, statusRemoveEvent, damageEvent } from '../engine/core/events.js';
 import { sanitizeTimeScale, scaleElapsedTime } from './simulation-clock.js';
-import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
+import { MAP_TELEPORTS } from './content/map.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
-import { summonDebugActor } from './debug-content.js';
-import { clearManualDeformation, raiseManualDeformation } from './manual-deformation.js';
-import { activeAttacks, type BossController } from '../engine/sim/boss.js';
+import { summonMapDebugActor } from './map-debug.js';
+import { clearMapDeformation, raiseMapDeformation } from './map-manual-deformation.js';
+import type { BossController } from '../engine/sim/boss.js';
 
-const SAVE_KEY = 'polydungeon.session.v1';
+const SAVE_KEY = 'polydungeon.session.v2';
+const LEGACY_SAVE_KEY = 'polydungeon.session.v1';
 const NOTICE_DURATION_MS = 5000;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -81,7 +82,7 @@ function main(): void {
   const canvas = document.getElementById('game') as HTMLCanvasElement | null;
   if (!canvas) throw new Error('canvas #game not found');
 
-  let session: WorldSession = createWorldSession();
+  let session: MapSession = createMapSession();
   let paused = false;
   let simSpeed = 1;
   let last = performance.now();
@@ -90,6 +91,9 @@ function main(): void {
   interface RendererLike {
     resize(): void;
     render(v: ViewState): void;
+    setCameraDistance(distance: number): void;
+    getCameraDistance(): number;
+    getCameraPosition(): { x: number; y: number; z: number };
   }
   // Always use the Three.js renderer, including on touch devices. Touch controls
   // are independent of the renderer. If WebGL initialization fails, the outer
@@ -133,9 +137,10 @@ function main(): void {
 
   function saveGame(): void {
     try {
-      const json = worldSessionToJSON(session);
+      const json = mapSessionToJSON(session);
       localStorage.setItem(SAVE_KEY, json);
-      showNotice(`Сессия сохранена (${Math.round(json.length / 1024)} KB).`, 'info');
+      localStorage.removeItem(LEGACY_SAVE_KEY);
+      showNotice(`Сессия сохранена (v2, ${Math.round(json.length / 1024)} KB).`, 'info');
     } catch (err) {
       showNotice(`Не удалось сохранить сессию: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -144,13 +149,21 @@ function main(): void {
   function loadGame(): void {
     try {
       const json = localStorage.getItem(SAVE_KEY);
-      if (!json) throw new Error('сохранённая сессия не найдена');
-      session = worldSessionFromJSON(json);
+      const legacyJson = localStorage.getItem(LEGACY_SAVE_KEY);
+      const source = json ?? legacyJson;
+      if (!source) throw new Error('сохранённая сессия не найдена');
+      const result = loadMapSessionJSON(source);
+      session = result.session;
+      if (!json && legacyJson) localStorage.removeItem(LEGACY_SAVE_KEY);
       lastHud = '';
       paused = false;
       acc = 0;
       last = performance.now();
-      showNotice('Сессия загружена: сцена, чанки и состояние актёров восстановлены.', 'info');
+      if (result.action === 'reset') {
+        showNotice('Сохранение версии 1 несовместимо с картой 2.5D. Оно сброшено; начата новая сессия.', 'info');
+      } else {
+        showNotice('Сессия v2 загружена: карта, арены и состояние актёров восстановлены.', 'info');
+      }
     } catch (err) {
       showNotice(`Не удалось загрузить сессию: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -159,7 +172,10 @@ function main(): void {
   function saveStatus(): string {
     try {
       const json = localStorage.getItem(SAVE_KEY);
-      return json ? `${Math.round(json.length / 1024)} KB` : 'empty';
+      const legacyJson = localStorage.getItem(LEGACY_SAVE_KEY);
+      if (json) return `${Math.round(json.length / 1024)} KB · v2`;
+      if (legacyJson) return `${Math.round(legacyJson.length / 1024)} KB · v1 reset`;
+      return 'empty';
     } catch {
       return 'unavailable';
     }
@@ -198,7 +214,7 @@ function main(): void {
   }
 
   function restart(): void {
-    session = createWorldSession();
+    session = createMapSession();
     kb.clear();
     touchDodgeRequested = false;
     lastHud = '';
@@ -208,28 +224,16 @@ function main(): void {
   }
 
   function currentView(): ViewState {
-    return worldSessionView(session);
+    return mapSessionView(session);
   }
 
-  function activeBossField() {
-    return session.scenes.get(session.currentSceneId)?.field;
-  }
-
-  /** The legacy field controller wins; regular scenes use a live debug AI actor. */
   function activePatternController(): BossController | undefined {
-    const field = activeBossField();
-    if (field) return field.ctl;
-    const scene = currentWorldScene(session);
-    const controllers = [...scene.aiControllers.values()]
-      .filter((controller) => scene.world.actors.has(controller.bossId));
-    // Prefer the actor currently casting so several debug summons remain controllable;
-    // otherwise use the most recently attached controller (the latest debug spawn).
-    return controllers.find((controller) => activeAttacks(controller).length > 0) ?? controllers.at(-1);
+    return activeMapPatternController(session);
   }
 
   function stepOnce(cmd: InputCommand): void {
     if (paused || session.flags.playerDead || session.flags.won) return;
-    stepWorldSession(session, [cmd]);
+    stepMapSession(session, [cmd]);
     kb.consumeDodge();
     touchDodgeRequested = false;
   }
@@ -238,32 +242,7 @@ function main(): void {
   // Debug menu
   // ---------------------------------------------------------------------------
 
-  const teleports: TeleportTarget[] = [
-    { label: 'Hub spawn', x: 0, y: 8, sceneId: 'hub' },
-    { label: 'Hub training portal', x: -10, y: 0, sceneId: 'hub' },
-    { label: 'Hub trial portal', x: 10, y: 0, sceneId: 'hub' },
-    { label: 'Hub boss portal', x: 0, y: 0, sceneId: 'hub' },
-    { label: 'Hub elite portal', x: 10, y: -8, sceneId: 'hub' },
-    { label: 'Hub manual portal', x: 0, y: -8, sceneId: 'hub' },
-    { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
-    { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
-    { label: 'Training status practice', x: 0, y: 9, sceneId: 'training' },
-    { label: 'Manual test range', x: -20, y: 16, sceneId: 'manual' },
-    { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
-    { label: 'Manual deformation bay', x: -20, y: 1, sceneId: 'manual' },
-    { label: 'Manual ember skill pad', x: -22, y: -20, sceneId: 'manual' },
-    { label: 'Manual frost skill pad', x: -15, y: -20, sceneId: 'manual' },
-    { label: 'Manual chill', x: -12, y: 14, sceneId: 'manual' },
-    { label: 'Manual burn', x: 0, y: 14, sceneId: 'manual' },
-    { label: 'Manual damage/safe', x: 12, y: 2, sceneId: 'manual' },
-    { label: 'Trial danger', x: 10, y: 0, sceneId: 'trial' },
-    { label: 'Trial safe', x: 4, y: 0, sceneId: 'trial' },
-    { label: 'Boss arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'boss' },
-    { label: 'Boss court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'boss' },
-    { label: 'Elite arena spawn', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, sceneId: 'elite' },
-    { label: 'Elite court', x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y, sceneId: 'elite' },
-    { label: 'Far corner', x: 18, y: 12, sceneId: 'hub' },
-  ];
+  const teleports: TeleportTarget[] = MAP_TELEPORTS.map((target) => ({ ...target }));
 
   const debug = createDebugMenu({
     restart,
@@ -281,15 +260,18 @@ function main(): void {
       acc = 0;
       last = performance.now();
     },
-    teleportTo: (x, y, sceneId) => {
-      if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
-      session.player.pos = { x, y };
-      invalidateActorGrid(session.world);
-      session.player.vel = { x: 0, y: 0 };
-      updateWorldChunks(session);
-      // A debug teleport onto a portal is an explicit request to use it. Normal
-      // portal transitions still use the runtime's no-bounce guard.
-      session.runtime.state.portalConsumed = false;
+    getCameraDistance: () => renderer.getCameraDistance(),
+    setCameraDistance: (distance) => renderer.setCameraDistance(distance),
+    teleportTo: (x, y, _sceneId, arenaId) => {
+      if (arenaId) {
+        if (session.activeArenaId !== arenaId) {
+          if (session.activeArenaId) leaveMapArena(session);
+          enterMapArena(session, arenaId);
+        }
+      } else if (session.activeArenaId) {
+        leaveMapArena(session);
+      }
+      teleportMapSession(session, { x, y });
     },
     getTeleports: () => teleports,
     getAi: () => {
@@ -344,17 +326,17 @@ function main(): void {
     },
     getSummons: () => MANUAL_DEBUG_ACTOR_BUTTONS,
     summon: (defId) => {
-      const result = summonDebugActor(session, defId);
+      const result = summonMapDebugActor(session, defId);
       if (!result.ok) showNotice(`Не удалось призвать: ${result.reason ?? 'unknown error'}`);
       else showNotice(`Призван ${result.id}.`, 'info');
     },
     deformManual: () => {
-      const result = raiseManualDeformation(session);
+      const result = raiseMapDeformation(session);
       if (!result.ok) showNotice(`Деформация недоступна: ${result.reason ?? 'unknown error'}`);
       else showNotice(`Временная стена поднята (${result.ids?.length ?? 0} блоков, TTL 1.8 с).`, 'info');
     },
     clearManualDeformation: () => {
-      const result = clearManualDeformation(session);
+      const result = clearMapDeformation(session);
       if (!result.ok) showNotice(`Деформация недоступна: ${result.reason ?? 'unknown error'}`);
       else showNotice(`Деформация очищена (${result.removed ?? 0} блоков).`, 'info');
     },
@@ -483,24 +465,31 @@ function main(): void {
     touchDodgeRequested = true;
   });
 
-  // Console and browser-test handle. `session` exposes the active scene and world;
-  // `goToScene` is useful for deterministic visual probes.
+  // Console/browser-test handle for the replacement map and retained arenas.
   (window as unknown as {
     __pd?: {
-      get session(): WorldSession;
+      get session(): MapSession;
       restart(): void;
-      goToScene(sceneId: string): void;
+      goToArena(arenaId: 'boss' | 'elite'): void;
+      leaveArena(): void;
       getView(): ViewState;
+      getCameraDistance(): number;
+      setCameraDistance(distance: number): void;
+      getCameraPosition(): { x: number; y: number; z: number };
       save(): void;
       load(): void;
     };
   }).__pd = {
-    get session(): WorldSession {
+    get session(): MapSession {
       return session;
     },
     restart,
-    goToScene: (sceneId: string) => goToWorldScene(session, sceneId),
+    goToArena: (arenaId) => enterMapArena(session, arenaId),
+    leaveArena: () => leaveMapArena(session),
     getView: () => currentView(),
+    getCameraDistance: () => renderer.getCameraDistance(),
+    setCameraDistance: (distance: number) => renderer.setCameraDistance(distance),
+    getCameraPosition: () => renderer.getCameraPosition(),
     save: saveGame,
     load: loadGame,
   };

@@ -14,6 +14,7 @@ import type { EnemyPartShape } from '../../engine/core/assembly.js';
 import { actorLabelLines } from '../actor-label.js';
 import { isActorLabelViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from '../view-state.js';
+import { CAMERA_DISTANCE_DEFAULT, cameraOffset, sanitizeCameraDistance } from './camera-settings.js';
 
 const COLOR_DANGER = 0xef4444;
 const COLOR_SAFE = 0x22c55e;
@@ -396,16 +397,27 @@ function drawActorLabelSprite(status: ActorLabelSprite, actor: ViewActor): void 
   });
 }
 
+export interface Renderer3DOptions {
+  /** User-controlled multiplier for the automatically fitted camera distance. */
+  distance?: number;
+}
+
 export interface Renderer3D {
   resize(): void;
   render(view: ViewState): void;
+  setCameraDistance(distance: number): void;
+  getCameraDistance(): number;
+  getCameraPosition(): { x: number; y: number; z: number };
   dispose(): void;
 }
 
 const ZONE_POOL = 12; // max simultaneous circles
 const RECT_POOL = 16; // max simultaneous non-circle shapes (static zones + danger + fills)
 
-export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
+export function createRenderer3D(
+  canvas: HTMLCanvasElement,
+  options: Renderer3DOptions = {},
+): Renderer3D {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
@@ -413,7 +425,8 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
   scene.background = new THREE.Color(0x0b0f1a);
 
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 200);
-  camera.position.set(0, 13, 8.5);
+  let cameraDistance = sanitizeCameraDistance(options.distance ?? CAMERA_DISTANCE_DEFAULT);
+  camera.position.set(0, 13 * cameraDistance, 8.5 * cameraDistance);
   camera.lookAt(0, 0, 0);
 
   scene.add(new THREE.AmbientLight(0xffffff, 1.6));
@@ -745,30 +758,51 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     // follow mode stays readable and cannot run away on extremely narrow screens;
     // landscape overview/court fits retain the original calculation.
     const portraitOut = Math.min(3, Math.max(1, 1.45 / aspect));
-    if (fitRect && !portrait) {
-      // Fit a specific rectangle (the boss court during a fight): the whole fight
-      // area — including off-player safe zones — stays on screen.
+    let focusX = 0;
+    let focusY = 0;
+    let fitScale = 1.15 * portraitOut;
+    // Close user zoom is a player-follow view, not a crop around the scene centre.
+    // At/above the default, retain the existing whole-scene/court framing.
+    if (follow && cameraDistance < CAMERA_DISTANCE_DEFAULT) {
+      focusX = follow.x;
+      focusY = follow.y;
+    } else if (fitRect && !portrait) {
+      // Fit a specific rectangle (the boss court during a fight) as the baseline.
+      // The user distance then scales this baseline instead of replacing it.
       const rectScale = Math.max(1, fitRect.w / 18, fitRect.h / 12);
-      const zoom = rectScale * portraitOut;
-      camera.position.set(fitRect.x, 13 * zoom, fitRect.y + 8.5 * zoom);
-      camera.lookAt(fitRect.x, 0, fitRect.y);
+      fitScale = rectScale * portraitOut;
+      focusX = fitRect.x;
+      focusY = fitRect.y;
     } else if (!fitRect && !portrait && fittedArena.w <= FIT_LIMIT_W && fittedArena.h <= FIT_LIMIT_H) {
       const arenaScale = Math.max(1, fittedArena.w / 18, fittedArena.h / 12);
-      const zoom = arenaScale * portraitOut;
-      camera.position.set(0, 13 * zoom, 8.5 * zoom);
-      camera.lookAt(0, 0, 0);
+      fitScale = arenaScale * portraitOut;
     } else {
       // A wide scene/court cannot be fitted to a narrow portrait screen without
       // making the player tiny. Follow the player instead, with a bounded zoom.
       // This also avoids the unbounded camera distance (and far-plane clipping)
       // caused by multiplying every portrait fit by 1/aspect.
-      const zoom = 1.15 * portraitOut;
-      const fx = follow ? follow.x : fitRect?.x ?? 0;
-      const fy = follow ? follow.y : fitRect?.y ?? 0;
-      camera.position.set(fx, 13 * zoom, fy + 8.5 * zoom);
-      camera.lookAt(fx, 0, fy);
+      focusX = follow ? follow.x : fitRect?.x ?? 0;
+      focusY = follow ? follow.y : fitRect?.y ?? 0;
     }
+    const offset = cameraOffset(fitScale, cameraDistance);
+    camera.position.set(focusX, offset.height, focusY + offset.back);
+    camera.lookAt(focusX, 0, focusY);
+    // The high end of the user range must not clip against the old far plane.
+    camera.far = Math.max(200, camera.position.length() * 2 + 100);
     camera.updateProjectionMatrix();
+  }
+
+  function setCameraDistance(distance: number): void {
+    cameraDistance = sanitizeCameraDistance(distance);
+    fitCamera();
+  }
+
+  function getCameraDistance(): number {
+    return cameraDistance;
+  }
+
+  function getCameraPosition(): { x: number; y: number; z: number } {
+    return { x: camera.position.x, y: camera.position.y, z: camera.position.z };
   }
 
   function resize(): void {
@@ -783,7 +817,7 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
     ensureFloor(view.arena.w, view.arena.h);
     const bigMap = view.arena.w > FIT_LIMIT_W || view.arena.h > FIT_LIMIT_H;
     const portrait = viewportAspect() < 1;
-    const followsPlayer = bigMap || portrait;
+    const followsPlayer = bigMap || portrait || cameraDistance < CAMERA_DISTANCE_DEFAULT;
     const fr = view.focusRect ?? null;
     const rectChanged =
       (fr?.x ?? null) !== (fitRect?.x ?? null) ||
@@ -914,7 +948,8 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         cz.group.renderOrder = zoneOrder(z.color, z.outline);
         // Safe zones sit visually above danger fills so both colours read at once.
         // Pits use a slightly raised dark floor layer so the arena plane cannot hide
-        // the inset; the inner layer is presentation, not a physical depression.
+        // the inset. The inner layer is presentation only; physical pit, liquid and
+        // respawn rules live in the explicit MapRuntime, not in this renderer.
         const zoneY = isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0;
         cz.group.position.set(z.offset?.x ?? 0, zoneY, z.offset?.y ?? 0);
         const r = z.radius > 0 ? z.radius : z.shape.radius;
@@ -980,6 +1015,9 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
   return {
     resize,
     render,
+    setCameraDistance,
+    getCameraDistance,
+    getCameraPosition,
     dispose(): void {
       for (const child of [...labelGroup.children]) {
         const sprite = child as THREE.Sprite;

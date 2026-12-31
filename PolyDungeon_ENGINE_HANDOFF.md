@@ -1,4 +1,8 @@
 > **Исторический технический документ.** Актуальный статус и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Ниже сохранена техническая спецификация; текущие AI/lifecycle добавления и проверенные числа собраны в начале раздела 0 и в [`AI_REPORT.md`](AI_REPORT.md). Не использовать старые снимки тестов как текущий контракт.
+>
+> **Migration note (2026-12-30):** multi-scene `SceneCatalog`/`WorldSession`, chunk suspension
+> и visual-only boss pits в этом документе — исторический pre-migration contract. Текущий
+> runtime — explicit `MapRuntime` в `game/map-session.ts` с v2 `game/map-persistence.ts`.
 
 # PolyDungeon — техническая спецификация движка и игровой логики
 
@@ -1358,7 +1362,7 @@ HUD:
 Кнопка-переключатель **«⚙ DEBUG»** (fixed справа сверху, z 59), панель `#debug-menu` (z 60,
 ширина 260, тёмная). Секции: **Map** (`Restart field`), **Save / load** (`Save session`,
 `Load session`), **Simulation** (`Pause / resume`, `Speed 1×/2×/4×/8×`),
-**Teleport (player)** (кнопки из `getTeleports()`), **Test actions**
+**Camera** (`Distance` slider и `Reset camera`), **Teleport (player)** (кнопки из `getTeleports()`), **Test actions**
 (`Apply chilled/burning/frozen` — через `statusApplyEvent` с sourceId 'debug';
 `Damage self 25`; `Kill self` (99999 dmg); `Kill targets` (99999 по всем живым targets)).
 Строка live: `paused: yes/no  speed: N×\nplayer: x, y  t: Xs` и `save: <KB|empty>`
@@ -1366,11 +1370,11 @@ HUD:
 Кнопка «✕ close». Активные кнопки подсвечиваются `#2563eb`. API: `createDebugMenu(opts) →
 {toggle(), refresh()}`; `opts` содержит restart/isPaused/setPaused/getSpeed/setSpeed/teleportTo/
 getTeleports/applyTestStatus/applyTestDamage/killPlayer/killTargets/getView и необязательные
-save/load/getSaveStatus.
+getCameraDistance/setCameraDistance/save/load/getSaveStatus.
 
 ### 8.5 `render/renderer3d.ts` (three.js, WebGL2; только ViewState)
 Сцена: фон `0x0b0f1a`; `AmbientLight(0xffffff, 1.6)`; DirectionalLight в (6,12,4);
-камера `PerspectiveCamera(50, aspect, 0.1, 200)`, старт (0,13,8.5) → lookAt(0,0,0).
+камера `PerspectiveCamera(50, aspect, 0.1, 200)` с базовым offset `(0,13,8.5)`; runtime default distance `0.9`, а far plane увеличивается при большом zoom.
 Подложка (apron) `0x0e1424`; пол `MeshStandardMaterial 0x161b2c` (пересоздаётся под размер
 арены); стены — `InstancedMesh` кубов `0x3b4661`, высота `wallHeight = 1.4`.
 Legacy-актёры — один `InstancedMesh` кубов с per-instance цветом: высота `boss 1.6 | player 0.8 +
@@ -1387,15 +1391,19 @@ Legacy-актёры — один `InstancedMesh` кубов с per-instance цв
 Цвета: `danger 0xef4444, safe 0x22c55e, status-slow 0x38bdf8, status-burn 0xf97316, ideas 0x64748b,
 link 0x93c5fd`. `zoneOrder`: link 40 > safe 30 > danger-наливка 20 > danger-контур 10 > прочие 0.
 **Камера**: `FIT_LIMIT_W=24, FIT_LIMIT_H=16`; `portraitOut = min(3, max(1, 1.45/aspect))`.
-- landscape + `focusRect` (бой/overview) → `rectScale = max(1, w/18, h/12)`;
-  `zoom = rectScale*portraitOut`; pos `(rect.x, 13*zoom, rect.y + 8.5*zoom)`,
-  lookAt `(rect.x, 0, rect.y)`;
-- landscape, малая арена (≤24×16) без `focusRect` → `arenaScale = max(1, w/18, h/12)`; то же в (0,0);
-- portrait (включая `focusRect`) или большая карта без применимого fit → follow-камера:
-  `zoom = 1.15*portraitOut`, центр на `view.focus` (игрок). Ограничение `portraitOut`
-  не даёт камере бесконечно отдаляться на очень узком экране.
+Automatic fit остаётся baseline, а user distance отдельно масштабирует offset через
+`cameraOffset(fitScale, distance)`; default `0.9`, clamp `0.35…3.0`.
+- landscape + `focusRect` (бой/overview), кроме close follow → `fitScale = rectScale*portraitOut`,
+  где `rectScale = max(1, w/18, h/12)`; central focus — `focusRect`;
+- landscape, малая арена (≤24×16) без `focusRect` → `fitScale = arenaScale*portraitOut`, central focus `(0,0)`;
+- portrait (включая `focusRect`) или большая карта без применимого fit → follow-камера с baseline
+  `fitScale = 1.15*portraitOut` и центром на `view.focus` (игрок);
+- close user zoom (`distance < 0.9`) всегда follows `view.focus`, поэтому близкий вид не обрезает
+  сцену вокруг её центра. Position preserves the existing angle: `(focus.x, 13*fitScale*distance,
+  focus.y + 8.5*fitScale*distance)`; far plane grows to avoid high-zoom clipping.
 `resize()` читает window.innerWidth/Height, ставит `camera.aspect`; `render(view)` при изменении
-arena/focusRect/focus пересчитывает камеру. Экспорт `createRenderer3D(canvas) → {resize, render, dispose}`.
+arena/focusRect/focus пересчитывает камеру. API: `createRenderer3D(canvas, options?)` с
+`resize/render/setCameraDistance/getCameraDistance/getCameraPosition/dispose`.
 
 ### 8.6 `render/renderer2d.ts` (alternate Canvas2D adapter; not used by main)
 Тот же ViewState; палитра строковая (`'#ef4444'` и т.д.). Камера: rectFit → `scale = min(cssW/
@@ -1416,7 +1424,7 @@ for `localStorage` save/load and calls `updateWorldChunks` after debug teleports
 - `showNotice(text, kind)` — баннер `#err` внизу; глобальные `error` и `unhandledrejection` тоже
   показываются; запуск `main()` в try/catch («Ошибка запуска: …»).
 - Создание: `field = createField()`; `paused=false; simSpeed=1`; рендер — всегда
-  `createRenderer3D(canvas)`, включая touch-устройства. При ошибке инициализации WebGL
+  `createRenderer3D(canvas, options?)`, включая touch-устройства. При ошибке инициализации WebGL
   внешний startup handler показывает «Ошибка запуска»; автоматического перехода в
   `createRenderer2D` нет.
 - Ввод: `kb = new KeyboardInputAdapter({actorId:'player'})`, `touch = createTouchControls({actorId:

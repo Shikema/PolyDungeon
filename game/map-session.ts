@@ -1,0 +1,553 @@
+// game/map-session.ts
+// Replacement session for the directly authored 2.5D map. The old SceneCatalog and
+// multi-scene WorldSession are not used here. Generic Actor/World, combat, AI, and
+// FieldSession remain the gameplay layers; boss/elite arenas are retained directly.
+
+import { createDefinitionSet, type DefinitionSet } from '../engine/core/definitions.js';
+import type { CombatPipeline } from '../engine/core/combat-contracts.js';
+import { createCombatPipeline } from '../engine/core/combat.js';
+import { damageEvent, statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
+import { dist } from '../engine/core/math.js';
+import type { MapActorState, MapVec3 } from '../engine/core/map.js';
+import type { InputCommand } from '../engine/sim/input.js';
+import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
+import { addActor, createWorld, removeActor, type World } from '../engine/sim/world.js';
+import {
+  addMapActor,
+  createMap,
+  isMapActorState,
+  restoreMapActorState,
+  type MapRuntime,
+} from '../engine/sim/map.js';
+import {
+  createSimulation,
+  enqueueCommands,
+  FIXED_STEP_MS,
+  stepMapFixed,
+  type Simulation,
+} from '../engine/sim/simulation.js';
+import {
+  activeAttacks,
+  createBossController,
+  tickBoss,
+  type BossController,
+} from '../engine/sim/boss.js';
+import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
+import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engine/sim/pulls.js';
+import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
+import { clearProjectiles } from '../engine/sim/projectiles.js';
+import { cancelDodge } from '../engine/sim/dodge.js';
+import type { MapEvent } from '../engine/core/map.js';
+import { invalidateActorGrid } from '../engine/sim/collision.js';
+import { acquireSkill } from '../engine/sim/skillset.js';
+import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
+import { tickMapDeformation } from './map-manual-deformation.js';
+import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
+import { BOSS_ARENA_SPAWN, FIELD_PATTERNS, FIELD_PLAYER_RANGED_RANGE, FIELD_PROJECTILES } from './content/field.js';
+import { WORLD_SKELETONS } from './content/skeletons.js';
+import { SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
+import {
+  MAP_ACTOR_DEFS,
+  MAP_ABILITIES,
+  MAP_CONTENT,
+  MAP_PLAYER,
+  MAP_PLAYER_ATTACK_RANGE,
+  MAP_STATUSES,
+  type MapContent,
+  type MapGameplayZoneDef,
+  type MapArea,
+} from './content/map.js';
+
+export type CanonicalMapActor = Actor & MapActorState;
+export type MapArenaId = 'boss' | 'elite';
+export type MapPosition = { x: number; y: number; z?: number };
+
+export interface MapZoneRuntime {
+  /** Current membership, used to produce a true entry edge. */
+  active: boolean;
+  /** Next status/damage application; never a negative acquisition latch. */
+  timerMs: number;
+}
+
+export interface MapMainState {
+  world: World;
+  map: MapRuntime;
+  sim: Simulation;
+  defs: DefinitionSet;
+  pipe: CombatPipeline;
+  targets: Actor[];
+  aiControllers: Map<string, BossController>;
+  zoneRuntime: MapZoneRuntime[];
+  attackCooldownMs: number;
+  playerPos: MapPosition;
+  flags: { playerDead: boolean; won: boolean };
+}
+
+export interface MapSession {
+  /** Active world/view state. It is the arena world while an arena is active. */
+  world: World;
+  sim: Simulation;
+  defs: DefinitionSet;
+  pipe: CombatPipeline;
+  player: Actor;
+  targets: Actor[];
+  aiControllers: Map<string, BossController>;
+  /** The canonical test-range map remains available while an arena is active. */
+  map: MapRuntime;
+  content: MapContent;
+  zoneRuntime: MapZoneRuntime[];
+  attackCooldownMs: number;
+  flags: { playerDead: boolean; won: boolean; bossDead?: boolean };
+  main: MapMainState;
+  arenas: Map<MapArenaId, FieldSession>;
+  activeArenaId?: MapArenaId;
+}
+
+function clonePosition(pos: MapPosition): MapPosition {
+  return { x: pos.x, y: pos.y, ...(pos.z !== undefined ? { z: pos.z } : {}) };
+}
+
+function mapActorInit(actor: Actor) {
+  const existingZ = (actor.pos as MapPosition).z;
+  return {
+    id: actor.id,
+    kind: actor.kind,
+    team: actor.team,
+    pos: actor.pos,
+    ...(existingZ !== undefined ? { z: existingZ } : {}),
+    radius: actor.radius,
+    height: Math.max(1, actor.radius * 2),
+    alive: actor.alive,
+    buffed: (actor as Actor & { buffed?: boolean }).buffed === true,
+  };
+}
+
+/** Create one canonical actor and register that exact object with the map core. */
+export function addCanonicalMapActor(world: World, map: MapRuntime, actor: Actor): CanonicalMapActor {
+  if (world.actors.has(actor.id)) throw new Error(`addCanonicalMapActor: duplicate actor '${actor.id}'`);
+  addMapActor(map, mapActorInit(actor), actor as unknown as MapActorState);
+  addActor(world, actor);
+  return actor as CanonicalMapActor;
+}
+
+/** Restore a complete canonical actor without copying or replacing its state. */
+export function restoreCanonicalMapActor(world: World, map: MapRuntime, actor: Actor): CanonicalMapActor {
+  if (world.actors.has(actor.id)) throw new Error(`restoreCanonicalMapActor: duplicate actor '${actor.id}'`);
+  if (!isMapActorState(actor)) throw new Error(`restoreCanonicalMapActor: actor '${actor.id}' has no vertical state`);
+  restoreMapActorState(map, actor as unknown as MapActorState);
+  addActor(world, actor);
+  return actor as CanonicalMapActor;
+}
+
+/** Initialize actors materialized by boss AI or summons before the next map tick. */
+export function ensureCanonicalMapActors(world: World, map: MapRuntime): void {
+  for (const actor of world.actors.values()) {
+    const registered = map.actors.get(actor.id);
+    if (registered) {
+      if ((registered as unknown) !== (actor as unknown)) throw new Error(`ensureCanonicalMapActors: duplicate actor '${actor.id}'`);
+      continue;
+    }
+    addMapActor(map, mapActorInit(actor), actor as unknown as MapActorState);
+  }
+}
+
+/** Restore canonical bodies already present in a deserialized combat world. */
+export function restoreCanonicalMapActors(world: World, map: MapRuntime): void {
+  for (const actor of world.actors.values()) {
+    if (!isMapActorState(actor)) throw new Error(`restoreCanonicalMapActors: actor '${actor.id}' has no vertical state`);
+    restoreMapActorState(map, actor as unknown as MapActorState);
+  }
+}
+
+/** Reinitialize a player body at the saved main-map position after an arena visit. */
+export function respawnCanonicalMapActor(world: World, map: MapRuntime, actor: Actor): CanonicalMapActor {
+  map.actors.delete(actor.id);
+  addMapActor(map, mapActorInit(actor), actor as unknown as MapActorState);
+  addActor(world, actor);
+  return actor as CanonicalMapActor;
+}
+
+function createMapDefinitions(): DefinitionSet {
+  const defs = createDefinitionSet();
+  for (const status of MAP_STATUSES) defs.statuses.register(status);
+  for (const ability of MAP_ABILITIES) defs.abilities.register(ability);
+  for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
+  for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
+  for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
+  for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
+  for (const actor of MAP_ACTOR_DEFS) defs.actors.register(actor);
+  for (const pattern of FIELD_PATTERNS) defs.bossPatterns.register(pattern);
+  const errors = defs.validateReferences();
+  if (errors.length > 0) throw new Error(`map definitions invalid: ${errors.join('; ')}`);
+  return defs;
+}
+
+function validateMapZones(content: MapContent, defs: DefinitionSet): void {
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  for (const zone of content.zones) {
+    if (ids.has(zone.id)) errors.push(`duplicate zone '${zone.id}'`);
+    ids.add(zone.id);
+    if (zone.kind === 'status') {
+      if (!zone.statusId || !defs.statuses.has(zone.statusId)) errors.push(`zone '${zone.id}' has an unknown status`);
+      for (const statusId of zone.removesStatusIds ?? []) {
+        if (!defs.statuses.has(statusId)) errors.push(`zone '${zone.id}' removes unknown status '${statusId}'`);
+      }
+    }
+    if (zone.kind === 'damage' && !zone.damage) errors.push(`damage zone '${zone.id}' has no damage`);
+    if (zone.kind === 'skill' && (!zone.skillId || !defs.skills.has(zone.skillId))) {
+      errors.push(`skill zone '${zone.id}' has an unknown skill`);
+    }
+  }
+  if (errors.length > 0) throw new Error(`map zones invalid: ${errors.join('; ')}`);
+}
+
+function initialZoneRuntime(content: MapContent): MapZoneRuntime[] {
+  return content.zones.map(() => ({ active: false, timerMs: 0 }));
+}
+
+export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261230): MapSession {
+  const defs = createMapDefinitions();
+  validateMapZones(content, defs);
+  const map = createMap(content.definition);
+  const world = createWorld({
+    seed,
+    bounds: content.definition.bounds,
+    obstacles: content.obstacles,
+  });
+  ensureSummonRegistry(world);
+  const pipe = createCombatPipeline({ definitions: defs });
+  const playerDef = defs.actors.tryGet(MAP_PLAYER.id);
+  if (!playerDef) throw new Error(`map player definition '${MAP_PLAYER.id}' is missing`);
+  const player = addCanonicalMapActor(world, map, createActor({ id: 'player', def: playerDef, pos: content.spawn }));
+  const sim = createSimulation(world, pipe);
+  const zoneRuntime = initialZoneRuntime(content);
+  const targets: Actor[] = [];
+  const aiControllers = new Map<string, BossController>();
+  const main: MapMainState = {
+    world,
+    map,
+    sim,
+    defs,
+    pipe,
+    targets,
+    aiControllers,
+    zoneRuntime,
+    attackCooldownMs: 0,
+    playerPos: clonePosition(player.pos),
+    flags: { playerDead: false, won: false },
+  };
+  return {
+    ...main,
+    player,
+    content,
+    flags: { playerDead: false, won: false },
+    main,
+    arenas: new Map(),
+  };
+}
+
+export function activeMapArena(session: MapSession): FieldSession | undefined {
+  return session.activeArenaId ? session.arenas.get(session.activeArenaId) : undefined;
+}
+
+export function ensureMapAiController(session: MapSession, actor: Actor): BossController | undefined {
+  if (session.activeArenaId) return undefined;
+  const def = session.defs.actors.tryGet(actor.defId);
+  if (!def?.ai || (actor.kind !== 'enemy' && actor.kind !== 'boss' && actor.kind !== 'elite')) return undefined;
+  const existing = session.aiControllers.get(actor.id);
+  if (existing) return existing;
+  const controller = createBossController(session.world, {
+    bossId: actor.id,
+    defs: session.defs,
+    actor,
+    aiProfile: def.ai.profile ?? 'basic',
+    patternIds: def.ai.patternIds,
+  });
+  session.aiControllers.set(actor.id, controller);
+  actor.components.ai = { controllerId: actor.id };
+  return controller;
+}
+
+export function registerMapTarget(session: MapSession, actor: Actor): void {
+  if (!session.targets.includes(actor)) session.targets.push(actor);
+  ensureMapAiController(session, actor);
+}
+
+function pointInArea(pos: { x: number; y: number }, area: MapArea): boolean {
+  if (area.shape === 'circle') return Math.hypot(pos.x - area.x, pos.y - area.y) <= area.radius;
+  return Math.abs(pos.x - area.x) <= area.w / 2 && Math.abs(pos.y - area.y) <= area.h / 2;
+}
+
+function tickMapZones(session: MapSession, dtMs: number): void {
+  if (session.activeArenaId) return;
+  const player = session.player;
+  const zones = session.content.zones;
+  const states = session.zoneRuntime;
+  const active = zones.map((zone) => pointInArea(player.pos, zone.area));
+  const entered = zones.map((zone, index) => active[index] && !states[index].active);
+  for (let i = 0; i < zones.length; i += 1) {
+    states[i].active = active[i];
+    if (!active[i]) states[i].timerMs = 0;
+  }
+  const safe = zones.some((zone, index) => zone.kind === 'safe' && active[index]);
+
+  for (let i = 0; i < zones.length; i += 1) {
+    const zone = zones[i];
+    const state = states[i];
+    if (!active[i]) continue;
+    if (zone.kind === 'safe') continue;
+    if (zone.kind === 'skill') {
+      // Acquisition is entry-driven. Restoring an already-active pad does not grant
+      // it again, and there is deliberately no negative zoneTimers latch.
+      if (entered[i] && zone.skillId) acquireSkill(player, session.defs, zone.skillId);
+      continue;
+    }
+    state.timerMs = Math.max(0, state.timerMs - dtMs);
+    const due = entered[i] || state.timerMs <= 0;
+    if (!due) continue;
+    if (zone.kind === 'status' && zone.statusId) {
+      for (const statusId of zone.removesStatusIds ?? []) {
+        session.pipe.resolveEvent(session.world, statusRemoveEvent({
+          sourceId: zone.id, targetId: player.id, statusId,
+        }));
+      }
+      session.pipe.resolveEvent(session.world, statusApplyEvent({
+        sourceId: zone.id, targetId: player.id, statusId: zone.statusId, abilityId: zone.id,
+      }));
+    } else if (zone.kind === 'damage' && zone.damage && !safe) {
+      session.pipe.resolveEvent(session.world, damageEvent({
+        sourceId: zone.id,
+        targetId: player.id,
+        amount: zone.damage.amount,
+        damageType: zone.damage.damageType,
+        ...(zone.damage.element ? { element: zone.damage.element } : {}),
+        abilityId: zone.id,
+      }));
+    }
+    state.timerMs = zone.applyEveryMs ?? (zone.kind === 'damage' ? 600 : 700);
+  }
+}
+
+function mapEnemyCanMove(session: MapSession, actor: Actor): boolean {
+  const controller = session.aiControllers.get(actor.id);
+  if (!controller) return true;
+  return activeAttacks(controller).every((attack) => attack.stage === 'recovery');
+}
+
+function tickMapAiControllers(session: MapSession): void {
+  for (const controller of session.aiControllers.values()) {
+    if (session.world.actors.has(controller.bossId)) tickBoss(session.world, controller, FIXED_STEP_MS, session.pipe);
+  }
+}
+
+function autoAttack(session: MapSession): boolean {
+  const autoCast = {
+    world: session.world,
+    defs: session.defs,
+    pipe: session.pipe,
+    player: session.player,
+    attackCooldownMs: session.attackCooldownMs,
+  };
+  session.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
+  let melee: Actor | null = null;
+  let ranged: Actor | null = null;
+  let meleeDistance = Infinity;
+  let rangedDistance = Infinity;
+  const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
+    distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
+  for (const target of session.targets) {
+    if (!isAlive(target) || session.world.actors.get(target.id) !== target) continue;
+    const distance = dist(session.player.pos, target.pos);
+    if (distance <= MAP_PLAYER_ATTACK_RANGE + session.player.radius + target.radius && closer(target, melee, distance, meleeDistance)) {
+      melee = target;
+      meleeDistance = distance;
+    }
+    if (session.content.rangedAutoAttack && distance <= FIELD_PLAYER_RANGED_RANGE + target.radius && closer(target, ranged, distance, rangedDistance)) {
+      ranged = target;
+      rangedDistance = distance;
+    }
+  }
+  if (melee) {
+    if (session.attackCooldownMs > 0) return false;
+    const accepted = autoCastSlash(autoCast, melee.id);
+    session.attackCooldownMs = autoCast.attackCooldownMs;
+    return accepted;
+  }
+  return session.content.rangedAutoAttack && ranged !== null ? autoCastArcBolt(autoCast, ranged.id) : false;
+}
+
+/** Resolve map intents through the existing combat pipeline, not a second damage path. */
+function resolveMapEvents(session: MapSession, events: readonly MapEvent[]): void {
+  for (const event of events) {
+    if (event.kind === 'actorLiquid' && event.effect === 'damage_respawn' && event.damage) {
+      session.pipe.resolveEvent(session.world, damageEvent({
+        sourceId: event.segmentId,
+        targetId: event.actorId,
+        damageType: event.damage.damageType,
+        amount: event.damage.amount,
+        abilityId: `map:${event.segmentId}`,
+      }));
+    }
+    if (event.kind === 'actorDied') {
+      const actor = session.world.actors.get(event.actorId);
+      if (actor) {
+        actor.hp = 0;
+        actor.alive = false;
+        cancelDodge(actor);
+      }
+    }
+    if (event.kind === 'dodgeEnded' || event.kind === 'actorRespawned') {
+      const actor = session.world.actors.get(event.actorId);
+      const component = actor?.components.dodge;
+      if (component) {
+        delete component.activeUntilMs;
+        delete component.direction;
+        delete component.speed;
+      }
+      if (actor) actor.vel = { x: 0, y: 0 };
+    }
+  }
+  if (events.length > 0) invalidateActorGrid(session.world);
+}
+
+/** Advance one fixed step in either the canonical map or a retained arena. */
+export function stepMapSession(session: MapSession, commands: readonly InputCommand[]): void {
+  const arena = activeMapArena(session);
+  if (arena) {
+    arena.player = session.player;
+    arena.attackCooldownMs = session.attackCooldownMs;
+    stepField(arena, commands);
+    session.attackCooldownMs = arena.attackCooldownMs;
+    session.flags.playerDead = arena.flags.playerDead;
+    session.flags.won = arena.flags.won;
+    session.flags.bossDead = arena.flags.bossDead;
+    return;
+  }
+
+  ensureCanonicalMapActors(session.main.world, session.main.map);
+  enqueueCommands(session.sim, commands);
+  const mapEvents = stepMapFixed(session.sim, session.main.map, FIXED_STEP_MS);
+  resolveMapEvents(session, mapEvents);
+  tickMapDeformation(session.world);
+  ensureCanonicalMapActors(session.main.world, session.main.map);
+  tickEnemyMovement(session.world, FIXED_STEP_MS, {
+    canMove: (actor) => mapEnemyCanMove(session, actor),
+    map: session.main.map,
+  });
+  tickMapAiControllers(session);
+  ensureCanonicalMapActors(session.main.world, session.main.map);
+  tickPulls(session.world, FIXED_STEP_MS, session.main.map);
+  tickKnockbacks(session.world, FIXED_STEP_MS, session.main.map);
+  if (session.attackCooldownMs > 0) session.attackCooldownMs = Math.max(0, session.attackCooldownMs - FIXED_STEP_MS);
+  tickSummons(session.world, session.defs, session.pipe, FIXED_STEP_MS, session.main.map);
+  ensureCanonicalMapActors(session.main.world, session.main.map);
+  tickMapZones(session, FIXED_STEP_MS);
+  autoAttack(session);
+  session.flags.playerDead = !isAlive(session.player);
+  session.flags.won = false;
+  session.main.flags = { ...session.flags };
+  session.main.attackCooldownMs = session.attackCooldownMs;
+  invalidateActorGrid(session.world);
+}
+
+function clearPlayerIntents(sim: Simulation, playerId: string): void {
+  sim.pendingMoves.delete(playerId);
+  sim.pendingActions = sim.pendingActions.filter((entry) => entry.actorId !== playerId);
+  sim.pendingDodges = sim.pendingDodges.filter((entry) => entry.actorId !== playerId);
+}
+
+function activateArena(session: MapSession, id: MapArenaId, field: FieldSession): void {
+  const player = session.player;
+  session.main.playerPos = clonePosition(player.pos);
+  session.main.attackCooldownMs = session.attackCooldownMs;
+  removeActor(session.main.world, player.id);
+  session.main.map.actors.delete(player.id);
+  cancelDodge(player);
+  clearPulls(session.main.world);
+  clearKnockbacks(session.main.world);
+  clearProjectiles(session.main.world);
+  clearPlayerIntents(session.main.sim, player.id);
+
+  const placeholder = field.world.actors.get(field.player.id);
+  if (placeholder && placeholder !== player) removeActor(field.world, placeholder.id);
+  field.player = player;
+  if (!field.world.actors.has(player.id)) addActor(field.world, player);
+  field.attackCooldownMs = session.main.attackCooldownMs;
+  field.flags.playerDead = !isAlive(player);
+  field.flags.bossDead = !isAlive(field.boss);
+  field.flags.won = field.flags.bossDead && !field.flags.playerDead;
+  clearPlayerIntents(field.sim, player.id);
+  player.pos = { ...player.pos, ...BOSS_ARENA_SPAWN };
+  invalidateActorGrid(field.world);
+
+  session.activeArenaId = id;
+  session.world = field.world;
+  session.sim = field.sim;
+  session.defs = field.defs;
+  session.pipe = field.pipe;
+  session.targets = field.targets;
+  session.aiControllers = new Map();
+  session.zoneRuntime = [];
+  session.attackCooldownMs = field.attackCooldownMs;
+  session.flags = {
+    playerDead: field.flags.playerDead,
+    won: field.flags.won,
+    bossDead: field.flags.bossDead,
+  };
+}
+
+/** Enter a retained boss/elite arena directly; no old scene transition is involved. */
+export function enterMapArena(session: MapSession, id: MapArenaId): void {
+  if (session.activeArenaId === id) return;
+  if (session.activeArenaId) leaveMapArena(session);
+  let field = session.arenas.get(id);
+  if (!field) {
+    field = id === 'boss' ? createBossArena() : createEliteArena();
+    session.arenas.set(id, field);
+  }
+  activateArena(session, id, field);
+}
+
+/** Return to the exact canonical test-range world and player position. */
+export function leaveMapArena(session: MapSession): void {
+  const id = session.activeArenaId;
+  if (!id) return;
+  const field = session.arenas.get(id);
+  if (!field) throw new Error(`leaveMapArena: missing '${id}' arena`);
+  session.main.attackCooldownMs = field.attackCooldownMs;
+  removeActor(field.world, session.player.id);
+  clearPlayerIntents(field.sim, session.player.id);
+  session.player.pos = clonePosition(session.main.playerPos);
+  respawnCanonicalMapActor(session.main.world, session.main.map, session.player);
+  invalidateActorGrid(session.main.world);
+
+  session.activeArenaId = undefined;
+  session.world = session.main.world;
+  session.sim = session.main.sim;
+  session.defs = session.main.defs;
+  session.pipe = session.main.pipe;
+  session.targets = session.main.targets;
+  session.aiControllers = session.main.aiControllers;
+  session.zoneRuntime = session.main.zoneRuntime;
+  session.attackCooldownMs = session.main.attackCooldownMs;
+  session.flags = { ...session.main.flags, playerDead: !isAlive(session.player) };
+  session.main.flags = { ...session.flags };
+}
+
+/** The controller exposed by debug UI in either the map or a retained arena. */
+export function activeMapPatternController(session: MapSession): BossController | undefined {
+  const arena = activeMapArena(session);
+  if (arena) return arena.ctl;
+  const controllers = [...session.aiControllers.values()]
+    .filter((controller) => session.world.actors.has(controller.bossId));
+  return controllers.find((controller) => activeAttacks(controller).length > 0) ?? controllers.at(-1);
+}
+
+/** Debug teleport within the current world; arena targets use enterMapArena. */
+export function teleportMapSession(session: MapSession, pos: { x: number; y: number }): void {
+  session.player.pos = { ...session.player.pos, ...pos };
+  session.player.vel = { x: 0, y: 0 };
+  if (!session.activeArenaId) session.main.playerPos = clonePosition(session.player.pos);
+  invalidateActorGrid(session.world);
+}

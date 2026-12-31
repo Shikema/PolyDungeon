@@ -1,66 +1,62 @@
 // tests/unit/persistence.test.ts
-// Full session snapshots include inactive scenes and suspended chunk actors.
+// Version-2 snapshots for the replacement map and retained boss/elite arenas.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks } from '../../game/world.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
-import { worldSessionView } from '../../game/world-view.js';
+import {
+  createMapSession,
+  enterMapArena,
+  leaveMapArena,
+  stepMapSession,
+  teleportMapSession,
+} from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import {
+  loadMapSessionJSON,
+  mapSessionFromJSON,
+  mapSessionToJSON,
+} from '../../game/map-persistence.js';
+import { mapSessionView } from '../../game/map-view.js';
 import { BOSS_COURT } from '../../game/content/field.js';
-import { enqueueCommands, FIXED_STEP_MS, stepFixed } from '../../engine/sim/simulation.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
+import { MAP_CONTENT } from '../../game/content/map.js';
+import { enqueueCommands } from '../../engine/sim/simulation.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
-test('persistence: JSON round-trip restores active and suspended scene state', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunkSize: 12, chunkRadius: 0 });
-  goToWorldScene(session, 'training');
-  const training = session.scenes.get('training')!;
-  const dummy = training.targets.find((target) => target.id === 'training_dummy_0')!;
-  updateWorldChunks(session);
-  assert.equal(training.world.actors.has(dummy.id), false);
+test('persistence: v2 restores terrain, canonical actors, player state and zone timers', () => {
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'training_dummy');
+  assert.equal(summoned.ok, true);
+  const dummy = session.world.actors.get(summoned.id!)!;
   dummy.hp = 17;
   session.player.hp = 73;
-  session.player.pos = { x: -17, y: 10 };
-  training.zoneTimers[0] = 123;
+  teleportMapSession(session, { x: -12, y: 14 });
+  session.zoneRuntime[0].timerMs = 123;
 
-  goToWorldScene(session, 'hub');
-  goToWorldScene(session, 'trial');
-  session.player.pos = { x: 10, y: 0 };
-  updateWorldChunks(session);
-  const json = worldSessionToJSON(session);
-  const restored = worldSessionFromJSON(json, placedEnemyCatalog());
-
-  assert.equal(restored.currentSceneId, 'trial');
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.activeArenaId, undefined);
   assert.equal(restored.player.hp, 73);
-  assert.deepEqual(restored.player.pos, { x: 10, y: 0 });
-  assert.equal(restored.scenes.get('training')!.zoneTimers[0], 123);
-  assert.equal(restored.scenes.get('training')!.suspendedActors.get(dummy.id)!.hp, 17);
-  assert.deepEqual(restored.scenes.get('training')!.actorOrder, training.actorOrder);
-  assert.equal(restored.world.actors.get('player'), restored.player, 'one shared player object');
-
-  goToWorldScene(restored, 'training');
-  assert.equal(restored.targets.find((target) => target.id === dummy.id)!.hp, 17);
-  restored.player.pos = { x: -6, y: 7 };
-  updateWorldChunks(restored);
-  assert.equal(restored.world.actors.get(dummy.id)!.hp, 17, 'suspended actor reloads after restore');
-  const expectedOrder = training.actorOrder.filter((id) => restored.world.actors.has(id));
-  assert.deepEqual([...restored.world.actors.keys()], expectedOrder, 'canonical actor iteration order survives reload');
+  assert.deepEqual(restored.player.pos, session.player.pos);
+  assert.equal(restored.zoneRuntime[0].timerMs, 123);
+  const restoredDummy = restored.world.actors.get(dummy.id)!;
+  assert.equal(restoredDummy.hp, 17);
+  assert.equal(restored.map.actors.get(dummy.id), restoredDummy, 'map and combat share one actor');
+  assert.deepEqual(restored.map.segments.get('test_water_pit')?.liquid, session.map.segments.get('test_water_pit')?.liquid);
 });
 
-test('persistence: legacy boss fight state and deterministic continuation survive JSON', () => {
-  const session = createWorldSession();
-  goToWorldScene(session, 'boss');
-  const field = session.scenes.get('boss')!.field!;
+test('persistence: boss fight state and deterministic continuation survive v2 JSON', () => {
+  const session = createMapSession();
+  enterMapArena(session, 'boss');
+  const field = session.arenas.get('boss')!;
   session.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
-  for (let i = 0; i < 80; i++) stepWorldSession(session, idle);
+  for (let i = 0; i < 80; i++) stepMapSession(session, idle);
   assert.ok(field.fight.armed);
   assert.ok(field.ctl.attack);
 
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
-  const restoredField = restored.scenes.get('boss')!.field!;
-  assert.equal(restored.currentSceneId, 'boss');
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.activeArenaId, 'boss');
+  const restoredField = restored.arenas.get('boss')!;
   assert.equal(restoredField.fight.armed, true);
   assert.equal(restoredField.ctl.current, field.ctl.current);
   assert.equal(restoredField.ctl.attack?.patternId, field.ctl.attack?.patternId);
@@ -70,72 +66,104 @@ test('persistence: legacy boss fight state and deterministic continuation surviv
   assert.equal(restoredField.world.actors.get('player'), restored.player);
 
   for (let i = 0; i < 20; i++) {
-    stepWorldSession(session, idle);
-    stepWorldSession(restored, idle);
+    stepMapSession(session, idle);
+    stepMapSession(restored, idle);
   }
   assert.equal(restoredField.world.timeMs, field.world.timeMs);
   assert.equal(restoredField.boss.hp, field.boss.hp);
   assert.equal(restoredField.ctl.attack?.patternId, field.ctl.attack?.patternId);
-  assert.ok(Math.abs(restored.world.timeMs - 100 * FIXED_STEP_MS) < 1e-6);
 });
 
-test('persistence: ability action queue and cooldown state survive a full session round-trip', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'training');
-  const dummy = session.targets.find((target) => target.id === 'training_dummy_0')!;
-  session.player.pos = { x: dummy.pos.x - 1.5, y: dummy.pos.y };
-  enqueueCommands(session.sim, [
-    {
-      actorId: 'player',
-      moveX: 0,
-      moveY: 0,
-      actions: [{ abilityId: 'slash', targetId: dummy.id }],
-    },
-  ]);
+test('persistence: queued ability actions and cooldowns survive a map round-trip', () => {
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'training_dummy');
+  assert.equal(summoned.ok, true);
+  const dummy = session.world.actors.get(summoned.id!)!;
+  dummy.pos = { x: -23.5, y: 19, z: 0 } as typeof dummy.pos;
+  dummy.speed = 0;
+  teleportMapSession(session, { x: -24.5, y: 19 });
+  enqueueCommands(session.sim, [{
+    actorId: 'player', moveX: 0, moveY: 0,
+    actions: [{ abilityId: 'slash', targetId: dummy.id }],
+  }]);
 
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
   assert.deepEqual(restored.sim.pendingActions[0]?.action, { abilityId: 'slash', targetId: dummy.id });
-  stepFixed(session.sim);
-  stepFixed(restored.sim);
-  assert.equal(restored.targets.find((target) => target.id === dummy.id)?.hp, dummy.hp);
+  stepMapSession(session, idle);
+  stepMapSession(restored, idle);
+  assert.equal(restored.world.actors.get(dummy.id)?.hp, dummy.hp);
   assert.equal(
     restored.player.components.abilities?.cooldowns.slash,
     session.player.components.abilities?.cooldowns.slash,
   );
 
-  const restoredAgain = worldSessionFromJSON(worldSessionToJSON(restored));
+  const restoredAgain = mapSessionFromJSON(mapSessionToJSON(restored));
   assert.equal(
     restoredAgain.player.components.abilities?.cooldowns.slash,
     session.player.components.abilities?.cooldowns.slash,
   );
 });
 
-test('persistence: assembly stays definition-owned and resolves after a session restore', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'trial');
-  const guard = session.world.actors.get('trial_guard_0')!;
+test('persistence: assembly stays definition-owned after a map restore', () => {
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'trial_guard');
+  assert.equal(summoned.ok, true);
+  const guard = session.world.actors.get(summoned.id!)!;
   guard.hp = 17;
-
-  const json = worldSessionToJSON(session);
-  const snapshot = JSON.parse(json) as {
-    scenes: { trial: { world: { actors: Array<Record<string, unknown>> } } };
-  };
-  const savedGuard = snapshot.scenes.trial.world.actors.find((actor) => actor.id === guard.id);
+  const json = mapSessionToJSON(session);
+  const snapshot = JSON.parse(json) as { main: { world: { actors: Array<Record<string, unknown>> } } };
+  const savedGuard = snapshot.main.world.actors.find((actor) => actor.id === guard.id);
   assert.ok(savedGuard);
-  assert.equal('assembly' in savedGuard, false, 'visual content is not duplicated into Actor gameplay state');
+  assert.equal('assembly' in savedGuard, false);
 
-  const restored = worldSessionFromJSON(json, placedEnemyCatalog());
+  const restored = mapSessionFromJSON(json);
   const restoredGuard = restored.world.actors.get(guard.id)!;
-  assert.equal(restoredGuard.hp, 17, 'the existing session snapshot remains lossless');
+  assert.equal(restoredGuard.hp, 17);
   assert.equal('assembly' in restoredGuard, false);
-  const viewGuard = worldSessionView(restored).actors.find((actor) => actor.id === guard.id);
-  assert.equal(viewGuard?.parts?.length, 6, 'fresh definitions restore the primitive assembly view');
+  const viewGuard = mapSessionView(restored).actors.find((actor) => actor.id === guard.id);
+  assert.equal(viewGuard?.parts?.length, 6);
   assert.notEqual(viewGuard?.parts, restored.defs.actors.get(restoredGuard.defId)?.assembly?.parts);
 });
 
-test('persistence: snapshots reject unknown scenes instead of silently losing state', () => {
-  const session = createWorldSession();
-  const snapshot = JSON.parse(worldSessionToJSON(session)) as { scenes: Record<string, unknown> };
-  snapshot.scenes.unknown = snapshot.scenes.hub;
-  assert.throws(() => worldSessionFromJSON(JSON.stringify(snapshot)), /unknown scene/);
+test('persistence: returning from an arena restores the main-map player body', () => {
+  const session = createMapSession();
+  session.player.hp = 77;
+  teleportMapSession(session, { x: -12, y: 14 });
+  const mainPosition = { ...session.player.pos };
+  enterMapArena(session, 'boss');
+  leaveMapArena(session);
+  assert.deepEqual(session.player.pos, mainPosition);
+  assert.equal(session.player.hp, 77);
+  assert.equal(session.map.actors.get('player'), session.player);
+  assert.equal(session.world.actors.get('player'), session.player);
+});
+
+test('persistence: v2 retains authored map content and gameplay flags', () => {
+  const session = createMapSession({
+    ...MAP_CONTENT,
+    zones: [],
+    labels: [{ id: 'custom', text: 'CUSTOM MAP', pos: { x: 1, y: 2 } }],
+    rangedAutoAttack: false,
+    debugSummons: false,
+  });
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.content.zones.length, 0);
+  assert.equal(restored.content.labels[0]?.text, 'CUSTOM MAP');
+  assert.equal(restored.content.rangedAutoAttack, false);
+  assert.equal(restored.content.debugSummons, false);
+  assert.equal((mapSessionView(restored).labels ?? []).some((label) => label.text === 'CUSTOM MAP'), true);
+});
+
+test('persistence: v1 is reset explicitly and malformed v2 cannot silently lose the map', () => {
+  const result = loadMapSessionJSON(JSON.stringify({ version: 1, scenes: {} }));
+  assert.equal(result.action, 'reset');
+  assert.equal(result.version, 1);
+  assert.equal(result.session.activeArenaId, undefined);
+  assert.throws(() => mapSessionFromJSON(JSON.stringify({ version: 1, scenes: {} })), /unsupported snapshot version/);
+  assert.throws(() => loadMapSessionJSON('null'), /malformed snapshot/);
+  assert.throws(() => mapSessionFromJSON('null'), /malformed snapshot/);
+
+  const snapshot = JSON.parse(mapSessionToJSON(createMapSession())) as { main: { map?: unknown } };
+  delete snapshot.main.map;
+  assert.throws(() => mapSessionFromJSON(JSON.stringify(snapshot)), /malformed snapshot/);
 });

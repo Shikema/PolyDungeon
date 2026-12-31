@@ -27,14 +27,14 @@ import {
 import { addActor, createWorld, type World } from '../../engine/sim/world.js';
 import { KeyboardInputAdapter } from '../../engine/adapters/input-keyboard.js';
 import { createField, stepField } from '../../game/field.js';
-import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
+import { createMapSession, enterMapArena, stepMapSession } from '../../game/map-session.js';
 import { FIELD_PERFECT_DODGE_WINDOW_MS } from '../../game/content/field.js';
 import {
   serializeSimulationState,
   restoreSimulationState,
-  worldSessionFromJSON,
-  worldSessionToJSON,
-} from '../../game/persistence.js';
+  mapSessionFromJSON,
+  mapSessionToJSON,
+} from '../../game/map-persistence.js';
 
 function makeDodgeSim(): { sim: Simulation; world: World } {
   const world = createWorld({ seed: 7, bounds: { minX: -100, minY: -100, maxX: 100, maxY: 100 } });
@@ -154,10 +154,10 @@ test('dodge: pending request and actor component survive JSON round-trip', () =>
 });
 
 test('dodge: active window and cooldown survive full session JSON serialization', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  stepWorldSession(session, [{ actorId: 'player', moveX: 0, moveY: -1, dodge: true }]);
+  const session = createMapSession();
+  stepMapSession(session, [{ actorId: 'player', moveX: 0, moveY: -1, dodge: true }]);
   const before = session.player.components.dodge!;
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
   const player = restored.player;
   assert.ok(player.components.dodge);
   assert.equal(player.components.dodge.activeUntilMs, before.activeUntilMs);
@@ -166,11 +166,11 @@ test('dodge: active window and cooldown survive full session JSON serialization'
   assert.equal(isDodgeInvulnerable(player, restored.world.timeMs), true);
 });
 
-test('dodge: scene transition cancels the active window without resetting cooldown', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  stepWorldSession(session, [{ actorId: 'player', moveX: 1, moveY: 0, dodge: true }]);
+test('dodge: arena transition cancels the active window without resetting cooldown', () => {
+  const session = createMapSession();
+  stepMapSession(session, [{ actorId: 'player', moveX: 1, moveY: 0, dodge: true }]);
   const cooldownUntilMs = session.player.components.dodge!.cooldownUntilMs;
-  goToWorldScene(session, 'training');
+  enterMapArena(session, 'boss');
   assert.equal(session.player.components.dodge?.activeUntilMs, undefined);
   assert.equal(session.player.components.dodge?.cooldownUntilMs, cooldownUntilMs);
   assert.equal(isDodgeActive(session.player, session.world.timeMs), false);

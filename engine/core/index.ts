@@ -13,5 +13,5 @@ export * from './skillset.js';
 export * from './combat-contracts.js';
 export * from './combat.js';
 export * from './status.js';
-export * from './scene.js';
 export * from './locomotion.js';
+export * from './map.js';

@@ -19,9 +19,9 @@ import {
   WORLD_QUADRUPED,
   WORLD_SKELETONS,
 } from '../../game/content/skeletons.js';
-import { createWorldSession, goToWorldScene } from '../../game/world.js';
-import { worldSessionView } from '../../game/world-view.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
+import { createMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { mapSessionView } from '../../game/map-view.js';
 
 function closeVec(actual: { x: number; y: number; z: number }, expected: { x: number; y: number; z: number }): void {
   assert.ok(Math.abs(actual.x - expected.x) < 1e-9, `x: ${actual.x} != ${expected.x}`);
@@ -38,24 +38,25 @@ test('skeleton content: all four categories have valid definitions and reference
   }
   assert.equal(WORLD_SKELETONS.length, 4);
 
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
+  const session = createMapSession();
   assert.deepEqual(session.defs.validateReferences(), []);
   assert.equal(session.defs.skeletons.size(), 4);
 });
 
-test('skeleton content: world view resolves attachments and preserves legacy actors', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'trial');
-  const view = worldSessionView(session);
-  const legacy = view.actors.find((actor) => actor.id === 'trial_guard_0')!;
-  const quadruped = view.actors.find((actor) => actor.id === 'trial_guard_1')!;
-  const biped = view.actors.find((actor) => actor.id === 'trial_guard_2')!;
+test('skeleton content: map view resolves summoned attachments without mutating content', () => {
+  const session = createMapSession();
+  const guardSummon = summonMapDebugActor(session, 'trial_guard');
+  const bipedSummon = summonMapDebugActor(session, 'trial_biped');
+  const quadrupedSummon = summonMapDebugActor(session, 'trial_quadruped');
+  assert.equal(guardSummon.ok, true);
+  assert.equal(bipedSummon.ok, true);
+  assert.equal(quadrupedSummon.ok, true);
+  const view = mapSessionView(session);
+  const legacy = view.actors.find((actor) => actor.id === guardSummon.id)!;
+  const quadruped = view.actors.find((actor) => actor.id === quadrupedSummon.id)!;
+  const biped = view.actors.find((actor) => actor.id === bipedSummon.id)!;
 
-  assert.equal(session.targets.length, 3, 'placements do not change target count');
-  assert.equal(legacy.parts?.length, 6, 'legacy guard keeps its original assembly');
-  assert.equal(legacy.name, 'SENTINEL 1');
-  assert.equal(quadruped.name, 'QUADRUPED');
-  assert.equal(biped.name, 'BIPED');
+  assert.equal(legacy.parts?.length, 6, 'guard keeps its original assembly');
   assert.equal(biped.parts?.length, 8);
   assert.equal(quadruped.parts?.length, 8);
   assert.ok(biped.parts?.every((part) => part.socketId === undefined));
@@ -68,12 +69,12 @@ test('skeleton content: world view resolves attachments and preserves legacy act
   closeVec(quadruped.parts!.find((part) => part.id === 'head')!.offset, { x: 0, y: -0.65, z: 0.8 });
   closeVec(quadruped.parts!.find((part) => part.id === 'shell')!.offset, { x: 0, y: 0, z: 1 });
 
-  const bipedActor = session.world.actors.get('trial_guard_2')!;
-  const quadrupedActor = session.world.actors.get('trial_guard_1')!;
+  const bipedActor = session.world.actors.get(bipedSummon.id!)!;
+  const quadrupedActor = session.world.actors.get(quadrupedSummon.id!)!;
   assert.equal(bipedActor.defId, 'trial_biped');
   assert.equal(quadrupedActor.defId, 'trial_quadruped');
-  assert.equal(bipedActor.hp, 80);
-  assert.equal(quadrupedActor.hp, 80);
+  assert.equal(bipedActor.hp, session.defs.actors.get('trial_biped').maxHp);
+  assert.equal(quadrupedActor.hp, session.defs.actors.get('trial_quadruped').maxHp);
   assert.ok(bipedActor.speed > 0);
   assert.ok(quadrupedActor.speed > 0);
 
@@ -82,7 +83,7 @@ test('skeleton content: world view resolves attachments and preserves legacy act
 });
 
 test('skeleton content: flyer and crawler examples resolve without changing gameplay data', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
+  const session = createMapSession();
   const flyerDef = session.defs.actors.get(WORLD_FLYER.id)!;
   const crawlerDef = session.defs.actors.get(WORLD_CRAWLER.id)!;
   const flyer = createActor({ id: 'flyer_preview', def: flyerDef });
@@ -113,8 +114,8 @@ test('skeleton content: flyer and crawler examples resolve without changing game
   const originalWingOffset = flyerDef.assembly!.parts.find((part) => part.id === 'wing_left')!.offset.x;
   flyerParts.find((part) => part.id === 'wing_left')!.offset.x = 99;
   assert.equal(flyerDef.assembly!.parts.find((part) => part.id === 'wing_left')!.offset.x, originalWingOffset);
-  assert.equal(flyer.hp, 80);
-  assert.equal(crawler.hp, 80);
+  assert.equal(flyer.hp, flyerDef.maxHp);
+  assert.equal(crawler.hp, crawlerDef.maxHp);
   assert.ok(flyer.speed > 0);
   assert.ok(crawler.speed > 0);
 });
