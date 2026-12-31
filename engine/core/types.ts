@@ -28,7 +28,8 @@ export type ActorKind =
   | 'elite'
   | 'minion' // future modular actor, not a field forced into a monolith
   | 'deployable' // future modular system
-  | 'hazard'; // future modular system
+  | 'hazard' // future modular system
+  | 'merchant'; // neutral authored room NPC
 
 export type Team = 'player' | 'enemy' | 'neutral';
 

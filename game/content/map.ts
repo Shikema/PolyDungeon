@@ -133,6 +133,8 @@ export interface MapContent {
   obstacles: Obstacle[];
   rangedAutoAttack: boolean;
   debugSummons: boolean;
+  /** Scene-local definitions registered only for this content (for example room NPCs). */
+  actorDefs?: ActorDef[];
 }
 
 function rect(minX: number, minY: number, maxX: number, maxY: number): MapRect {

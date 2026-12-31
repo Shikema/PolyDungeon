@@ -164,6 +164,7 @@ function actorKind(actor: Actor): ViewActor['kind'] {
     case 'minion': return 'minion';
     case 'hazard': return 'hazard';
     case 'deployable': return 'deployable';
+    case 'merchant': return 'merchant';
     default: return 'dummy';
   }
 }
@@ -175,6 +176,7 @@ function actorColor(actor: Actor): number {
     case 'minion': return 0xf97316;
     case 'hazard': return 0x84cc16;
     case 'deployable': return 0x38bdf8;
+    case 'merchant': return 0xfbbf24;
     default: return 0xef4444;
   }
 }
@@ -213,6 +215,20 @@ function attackViews(session: MapSession): ViewZone[] {
     }
   }
   return zones;
+}
+
+function runDoorViews(session: MapSession): ViewZone[] {
+  if (!session.run) return [];
+  const locked = session.run.lockedDoors[session.run.currentRoomId] ?? [];
+  return session.run.doors.map((door) => {
+    const isLocked = locked.includes(door.id);
+    return rectView(
+      door.rect,
+      isLocked ? 'danger' : 'portal',
+      `${door.label}${isLocked ? ' · LOCKED' : ''}`,
+      isLocked ? 0.12 : 0.2,
+    );
+  });
 }
 
 function actorViews(session: MapSession): { actors: ViewActor[]; groundZones: ViewZone[] } {
@@ -293,6 +309,7 @@ export function mapSessionView(session: MapSession): ViewState {
     ...debrisViews(session),
     ...groundZones,
     ...attackViews(session),
+    ...runDoorViews(session),
     ...session.content.zones.map((zone) => {
       const view = areaView(zone.area, zoneColor(zone), zone.label, 0.16);
       const elevation = groundElevation(session, areaCenter(zone.area));
@@ -329,8 +346,10 @@ export function mapSessionView(session: MapSession): ViewState {
     ? [...session.chunkTerrain.manager.chunks.values()].filter((chunk) => chunk.loaded).length
     : 0;
   const lines: Array<[string, string]> = [
-    ['Map', '2.5D CHUNK MAP'],
+    ['Map', session.stress ? 'DEBUG STRESS ROOM' : '2.5D CHUNK MAP'],
     ...(session.chunkTerrain ? [['Chunks', `${loadedChunks} / ${session.chunkTerrain.manager.chunks.size} · ${currentCell?.chunkId ?? '—'}`] as [string, string]] : []),
+    ...(session.stress ? [['Stress', `${session.stress.actorIds.length} full-AI enemies · ${session.stress.fireEveryMs} ms cadence · ${session.stress.shotsFired} shots`] as [string, string]] : []),
+    ...(session.run ? [['Run', `seed ${session.run.seed} · ${session.run.currentPresetId} · ${session.run.currentRoomId} · path ${session.run.path.length}`] as [string, string]] : []),
     ['Enemies', `${enemiesAlive} / ${session.targets.length}`],
     ['Player HP', formatHp(session.player.hp, session.player.maxHp)],
     ['Statuses', statuses.length ? statuses.join(' ') : '—'],

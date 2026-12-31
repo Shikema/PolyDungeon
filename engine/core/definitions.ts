@@ -373,7 +373,7 @@ export interface ActorDef {
   locomotion?: LocomotionDef;
 }
 
-const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'elite', 'minion', 'deployable', 'hazard'];
+const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'elite', 'minion', 'deployable', 'hazard', 'merchant'];
 const TEAMS: readonly Team[] = ['player', 'enemy', 'neutral'];
 
 export function validateActorDef(def: unknown): string[] {

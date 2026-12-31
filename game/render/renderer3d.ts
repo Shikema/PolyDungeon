@@ -412,9 +412,13 @@ function drawActorLabelSprite(status: ActorLabelSprite, actor: ViewActor): void 
   });
 }
 
+export type RendererQualityProfile = 'normal' | 'low';
+
 export interface Renderer3DOptions {
   /** User-controlled multiplier for the automatically fitted camera distance. */
   distance?: number;
+  /** Presentation-only quality preset; simulation and canonical state are unchanged. */
+  qualityProfile?: RendererQualityProfile;
 }
 
 export interface Renderer3D {
@@ -423,6 +427,8 @@ export interface Renderer3D {
   setCameraDistance(distance: number): void;
   getCameraDistance(): number;
   getCameraPosition(): { x: number; y: number; z: number };
+  setQualityProfile(profile: RendererQualityProfile): void;
+  getQualityProfile(): RendererQualityProfile;
   dispose(): void;
 }
 
@@ -433,8 +439,14 @@ export function createRenderer3D(
   canvas: HTMLCanvasElement,
   options: Renderer3DOptions = {},
 ): Renderer3D {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  let qualityProfile: RendererQualityProfile = options.qualityProfile ?? 'normal';
+  const maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: qualityProfile !== 'low',
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(qualityProfile === 'low' ? 1 : maxPixelRatio);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b0f1a);
@@ -451,6 +463,7 @@ export function createRenderer3D(
 
   // Text sprites are rebuilt only when the visible label set changes, not every frame.
   const labelGroup = new THREE.Group();
+  labelGroup.visible = qualityProfile === 'normal';
   scene.add(labelGroup);
   let labelSignature = '';
   function refreshLabels(view: ViewState): void {
@@ -907,6 +920,21 @@ export function createRenderer3D(
     fitCamera();
   }
 
+  function setQualityProfile(profile: RendererQualityProfile): void {
+    qualityProfile = profile;
+    renderer.setPixelRatio(profile === 'low' ? 1 : maxPixelRatio);
+    labelGroup.visible = profile === 'normal';
+    if (profile === 'low') {
+      for (const status of actorLabels.values()) status.sprite.visible = false;
+      for (const ring of targetRings) ring.visible = false;
+    }
+    resize();
+  }
+
+  function getQualityProfile(): RendererQualityProfile {
+    return qualityProfile;
+  }
+
   function render(view: ViewState): void {
     const chunkTerrain = view.terrain !== undefined;
     const terrainPits = chunkTerrain ? [] : pitPresentations(view.zones);
@@ -998,10 +1026,10 @@ export function createRenderer3D(
     }
 
     // ---- Target rings (presentation only; hazards and deployables are excluded) ----
-    ensureTargetRingCapacity(Math.max(1, view.actors.length));
+    ensureTargetRingCapacity(qualityProfile === 'normal' ? Math.max(1, view.actors.length) : 1);
     let ringIndex = 0;
     for (const actor of view.actors) {
-      if (!isTargetViewActor(actor)) continue;
+      if (qualityProfile !== 'normal' || !isTargetViewActor(actor)) continue;
       const ring = targetRings[ringIndex++];
       const radius = Math.max(0.65, actor.half * 1.8 + 0.25);
       ring.visible = true;
@@ -1119,8 +1147,14 @@ export function createRenderer3D(
     for (; ci < circles.length; ci++) circles[ci].group.visible = false;
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
 
-    refreshLabels(view);
-    syncActorLabels(view);
+    if (qualityProfile === 'normal') {
+      labelGroup.visible = true;
+      refreshLabels(view);
+      syncActorLabels(view);
+    } else {
+      labelGroup.visible = false;
+      for (const status of actorLabels.values()) status.sprite.visible = false;
+    }
     renderer.render(scene, camera);
   }
 
@@ -1130,6 +1164,8 @@ export function createRenderer3D(
     setCameraDistance,
     getCameraDistance,
     getCameraPosition,
+    setQualityProfile,
+    getQualityProfile,
     dispose(): void {
       for (const child of [...labelGroup.children]) {
         const sprite = child as THREE.Sprite;

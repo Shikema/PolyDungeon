@@ -47,6 +47,9 @@ import {
 import { acquireSkill } from '../engine/sim/skillset.js';
 import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
+import { tickStressRoom } from './stress-runtime.js';
+import type { StressRoomState } from './content/stress.js';
+import type { RunState } from './run-state.js';
 import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
 import { BOSS_ARENA_SPAWN, FIELD_PATTERNS, FIELD_PLAYER_RANGED_RANGE, FIELD_PROJECTILES } from './content/field.js';
 import { WORLD_SKELETONS } from './content/skeletons.js';
@@ -110,6 +113,10 @@ export interface MapSession {
   main: MapMainState;
   arenas: Map<MapArenaId, FieldSession>;
   activeArenaId?: MapArenaId;
+  /** Present only on the isolated debug stress session; never part of normal gameplay. */
+  stress?: StressRoomState;
+  /** Present on seeded room-run sessions; ordinary test-range sessions leave it undefined. */
+  run?: RunState;
 }
 
 function clonePosition(pos: MapPosition): MapPosition {
@@ -217,6 +224,9 @@ function initialZoneRuntime(content: MapContent): MapZoneRuntime[] {
 
 export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261230): MapSession {
   const defs = createMapDefinitions();
+  for (const def of content.actorDefs ?? []) defs.actors.register(def);
+  const contentReferenceErrors = defs.validateReferences();
+  if (contentReferenceErrors.length > 0) throw new Error(`content definitions invalid: ${contentReferenceErrors.join('; ')}`);
   validateMapZones(content, defs);
   const map = createMap(content.definition);
   const chunkTerrain = content.definition.chunkSize !== undefined && content.definition.cellsPerChunk !== undefined
@@ -466,6 +476,7 @@ export function stepMapSession(session: MapSession, commands: readonly InputComm
   session.main.flags = { ...session.flags };
   session.main.attackCooldownMs = session.attackCooldownMs;
   invalidateActorGrid(session.world);
+  tickStressRoom(session);
 }
 
 function clearPlayerIntents(sim: Simulation, playerId: string): void {
