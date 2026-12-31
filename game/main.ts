@@ -27,10 +27,22 @@ import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
 import { summonMapDebugActor } from './map-debug.js';
 import { clearMapDeformation, raiseMapDeformation } from './map-manual-deformation.js';
 import type { BossController } from '../engine/sim/boss.js';
+import { applyTerrainAction, type TerrainAction } from './terrain-controls.js';
 
 const SAVE_KEY = 'polydungeon.session.v2';
 const LEGACY_SAVE_KEY = 'polydungeon.session.v1';
 const NOTICE_DURATION_MS = 5000;
+const TERRAIN_KEYS: Partial<Record<string, TerrainAction>> = {
+  ']': 'raise-chunk',
+  '[': 'lower-chunk',
+  '+': 'raise-cell',
+  '=': 'raise-cell',
+  '-': 'lower-cell',
+  v: 'water-cell',
+  V: 'water-cell',
+  b: 'restore-cell',
+  B: 'restore-cell',
+};
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---------------------------------------------------------------------------
@@ -127,7 +139,7 @@ function main(): void {
   if (hint) {
     hint.textContent = touch.enabled
       ? 'Drag left — move; DODGE bottom-right — dodge in movement direction. Attack is automatic. ⚙ debug / save / load.'
-      : 'WASD / arrows — move; Space — dodge in movement direction. Attack is automatic. R — restart. F3/` — debug / save / load.';
+      : 'WASD / arrows — move; Space — dodge. [ ] chunk height · -/+ cell height · V water · B restore. F3/` — debug.';
   }
 
   const hudRoot = document.querySelector('.hud');
@@ -340,6 +352,11 @@ function main(): void {
       if (!result.ok) showNotice(`Деформация недоступна: ${result.reason ?? 'unknown error'}`);
       else showNotice(`Деформация очищена (${result.removed ?? 0} блоков).`, 'info');
     },
+    applyTerrain: (action) => {
+      const result = applyTerrainAction(session, action);
+      if (!result.ok) showNotice(result.reason ?? 'Chunk terrain command is unavailable.', 'info');
+      else showNotice(`Terrain: ${action} · ${result.selection?.chunkId ?? ''}/${result.selection?.cell.id ?? ''}`, 'info');
+    },
     applyTestStatus: (statusId, source = 'debug') => {
       let sourceId: string = source;
       let targetId = 'player';
@@ -439,6 +456,15 @@ function main(): void {
       toggleDebug();
       return;
     }
+    const terrainAction = TERRAIN_KEYS[event.key];
+    const editing = event.target instanceof HTMLInputElement
+      || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement;
+    if (terrainAction && !editing && !session.activeArenaId) {
+      event.preventDefault();
+      const result = applyTerrainAction(session, terrainAction);
+      if (!result.ok) showNotice(result.reason ?? 'Chunk terrain command is unavailable.', 'info');
+      return;
+    }
     if (event.key === 'p' || event.key === 'P') {
       paused = !paused;
       return;
@@ -478,6 +504,7 @@ function main(): void {
       getCameraPosition(): { x: number; y: number; z: number };
       save(): void;
       load(): void;
+      terrain(action: TerrainAction): boolean;
     };
   }).__pd = {
     get session(): MapSession {
@@ -492,6 +519,7 @@ function main(): void {
     getCameraPosition: () => renderer.getCameraPosition(),
     save: saveGame,
     load: loadGame,
+    terrain: (action) => applyTerrainAction(session, action).ok,
   };
 
   renderer.resize();

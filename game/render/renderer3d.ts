@@ -13,8 +13,21 @@ import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
 import { actorLabelLines } from '../actor-label.js';
 import { isActorLabelViewActor, isTargetViewActor } from '../view-state.js';
-import type { ViewActor, ViewLabel, ViewState, ViewZone } from '../view-state.js';
+import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from '../view-state.js';
+import { buildTerrainGeometries } from './terrain-geometry.js';
 import { CAMERA_DISTANCE_DEFAULT, cameraOffset, sanitizeCameraDistance } from './camera-settings.js';
+import {
+  createPitVisual,
+  disposePitVisual,
+  makeFloorGeometry,
+  makeGridVertices,
+  pitPresentationKey,
+  pitPresentations,
+  updatePitVisual,
+  type PitFootprint,
+  type PitPresentation,
+  type PitVisual,
+} from './pit.js';
 
 const COLOR_DANGER = 0xef4444;
 const COLOR_SAFE = 0x22c55e;
@@ -293,7 +306,9 @@ function zoneCssColor(zone: ViewZone): string {
 /** Collect both explicit scene labels and labels attached to map zones/portals. */
 function labelDescriptors(view: ViewState): LabelDescriptor[] {
   const labels: LabelDescriptor[] = view.zones.flatMap((zone) => {
-    if (!zone.label) return [];
+    // Terrain liquid ids are data, not floating UI text. The recessed water and
+    // rim communicate the pit without a black square or a blue "water" label.
+    if (!zone.label || zone.color === 'pit') return [];
     const offset = zone.offset ?? { x: 0, y: 0 };
     return [{
       text: zone.label,
@@ -453,60 +468,54 @@ export function createRenderer3D(
     for (const descriptor of descriptors) labelGroup.add(makeLabelSprite(descriptor));
   }
 
-  // Apron: a big dark plane under the arena. The follow-camera on large maps can look
-  // past the arena edge — an apron keeps the horizon consistent instead of raw void.
+  // Apron: a big dark plane under the arena. It stays below the deepest visual
+  // pit so it cannot cover the recessed bottom or liquid surface.
   const apron = new THREE.Mesh(
     new THREE.PlaneGeometry(800, 800),
     new THREE.MeshBasicMaterial({ color: 0x0e1424 }),
   );
   apron.rotation.x = -Math.PI / 2;
-  apron.position.y = -0.02;
+  apron.position.y = -20;
   scene.add(apron);
 
   let floor: THREE.Mesh | null = null;
-  let floorSize = { w: 18, h: 12 };
+  let floorSignature = '';
   const floorMat = new THREE.MeshStandardMaterial({ color: 0x161b2c, roughness: 0.95 });
   let grid: THREE.LineSegments | null = null;
-  let gridSize = { w: 0, h: 0 };
+  let gridSignature = '';
   const gridMat = new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.32 });
 
-  function ensureGrid(w: number, h: number): void {
-    if (grid && gridSize.w === w && gridSize.h === h) return;
+  function terrainSignature(w: number, h: number, pits: PitFootprint[]): string {
+    return JSON.stringify({ w, h, pits });
+  }
+
+  function ensureGrid(w: number, h: number, pits: PitFootprint[]): void {
+    const signature = terrainSignature(w, h, pits);
+    if (grid && gridSignature === signature) return;
     if (grid) {
       scene.remove(grid);
       grid.geometry.dispose();
     }
-    const vertices: number[] = [];
-    const spacing = 4;
-    const minX = -w / 2;
-    const maxX = w / 2;
-    const minY = -h / 2;
-    const maxY = h / 2;
-    for (let x = Math.ceil(minX / spacing) * spacing; x <= maxX; x += spacing) {
-      vertices.push(x, 0.006, minY, x, 0.006, maxY);
-    }
-    for (let y = Math.ceil(minY / spacing) * spacing; y <= maxY; y += spacing) {
-      vertices.push(minX, 0.006, y, maxX, 0.006, y);
-    }
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(makeGridVertices(w, h, pits), 3));
     grid = new THREE.LineSegments(geometry, gridMat);
     grid.frustumCulled = false;
     scene.add(grid);
-    gridSize = { w, h };
+    gridSignature = signature;
   }
 
-  function ensureFloor(w: number, h: number): void {
-    ensureGrid(w, h);
-    if (floor && floorSize.w === w && floorSize.h === h) return;
+  function ensureFloor(w: number, h: number, pits: PitFootprint[]): void {
+    ensureGrid(w, h, pits);
+    const signature = terrainSignature(w, h, pits);
+    if (floor && floorSignature === signature) return;
     if (floor) {
       scene.remove(floor);
       floor.geometry.dispose();
     }
-    floor = new THREE.Mesh(new THREE.PlaneGeometry(w, h), floorMat);
+    floor = new THREE.Mesh(makeFloorGeometry(w, h, pits), floorMat);
     floor.rotation.x = -Math.PI / 2;
     scene.add(floor);
-    floorSize = { w, h };
+    floorSignature = signature;
   }
 
   // Legacy actors use one InstancedMesh (single draw call). Assembled actors use
@@ -636,7 +645,7 @@ export function createRenderer3D(
           status.texture.needsUpdate = true;
           status.signature = signature;
         }
-        const modelTop = new THREE.Vector3(actor.x, actorLabelTop(actor), actor.y);
+        const modelTop = new THREE.Vector3(actor.x, (actor.z ?? 0) + actorLabelTop(actor), actor.y);
         const ppu = Math.max(1, pixelsPerWorld(modelTop));
         const height = textHeight / ppu;
         const width = height * (status.canvas.width / status.canvas.height);
@@ -691,6 +700,91 @@ export function createRenderer3D(
     scene.add(z.group);
     return z;
   });
+
+  // Recessed terrain pits are presentation-only meshes driven by ViewZone data.
+  // They never create collision, liquid damage or respawn state.
+  const pitVisuals: PitVisual[] = [];
+  function syncPitVisuals(presentations: PitPresentation[], timeMs: number): void {
+    for (let i = 0; i < presentations.length; i++) {
+      const presentation = presentations[i];
+      const key = pitPresentationKey(presentation);
+      let visual = pitVisuals[i];
+      if (!visual || visual.key !== key) {
+        if (visual) {
+          scene.remove(visual.group);
+          disposePitVisual(visual);
+        }
+        visual = createPitVisual(presentation);
+        pitVisuals[i] = visual;
+        scene.add(visual.group);
+      }
+      updatePitVisual(visual, presentation, timeMs);
+    }
+    for (let i = presentations.length; i < pitVisuals.length; i++) {
+      const visual = pitVisuals[i];
+      scene.remove(visual.group);
+      disposePitVisual(visual);
+    }
+    pitVisuals.length = presentations.length;
+  }
+
+  // Chunk terrain: one merged heightfield mesh plus one transparent liquid mesh.
+  // Geometry is rebuilt only when a visible cell's canonical state changes.
+  const terrainSolidMesh = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }),
+  );
+  terrainSolidMesh.frustumCulled = false;
+  scene.add(terrainSolidMesh);
+  const terrainLiquidMesh = new THREE.Mesh(
+    new THREE.BufferGeometry(),
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  terrainLiquidMesh.frustumCulled = false;
+  terrainLiquidMesh.renderOrder = 3;
+  scene.add(terrainLiquidMesh);
+  let previousTerrainCells: ViewTerrainCell[] = [];
+
+  function terrainChanged(cells: ViewTerrainCell[]): boolean {
+    let changed = cells.length !== previousTerrainCells.length;
+    for (let i = 0; i < cells.length && !changed; i++) {
+      const previous = previousTerrainCells[i];
+      const cell = cells[i];
+      const previousLiquid = previous?.liquid;
+      const liquid = cell.liquid;
+      changed = !previous
+        || previous.id !== cell.id
+        || previous.chunkId !== cell.chunkId
+        || previous.minX !== cell.minX || previous.minY !== cell.minY
+        || previous.maxX !== cell.maxX || previous.maxY !== cell.maxY
+        || previous.elevation !== cell.elevation
+        || previous.kind !== cell.kind
+        || previous.pitDepth !== cell.pitDepth
+        || previousLiquid?.kind !== liquid?.kind
+        || previousLiquid?.depth !== liquid?.depth
+        || previousLiquid?.surfaceElevation !== liquid?.surfaceElevation;
+    }
+    previousTerrainCells = cells;
+    return changed;
+  }
+
+  function syncChunkTerrain(cells: ViewTerrainCell[]): void {
+    if (terrainChanged(cells)) {
+      const geometries = buildTerrainGeometries(cells);
+      terrainSolidMesh.geometry.dispose();
+      terrainSolidMesh.geometry = geometries.solid;
+      terrainLiquidMesh.geometry.dispose();
+      terrainLiquidMesh.geometry = geometries.liquid;
+    }
+    terrainSolidMesh.visible = true;
+    terrainLiquidMesh.visible = true;
+  }
 
   // Walls: one InstancedMesh (blocks), rebuilt each frame when the count changes.
   const wallGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -814,7 +908,20 @@ export function createRenderer3D(
   }
 
   function render(view: ViewState): void {
-    ensureFloor(view.arena.w, view.arena.h);
+    const chunkTerrain = view.terrain !== undefined;
+    const terrainPits = chunkTerrain ? [] : pitPresentations(view.zones);
+    apron.visible = !chunkTerrain;
+    if (chunkTerrain) {
+      syncChunkTerrain(view.terrain!);
+      if (floor) floor.visible = false;
+      if (grid) grid.visible = false;
+    } else {
+      ensureFloor(view.arena.w, view.arena.h, terrainPits.map((pit) => pit.footprint));
+      if (floor) floor.visible = true;
+      if (grid) grid.visible = true;
+      terrainSolidMesh.visible = false;
+      terrainLiquidMesh.visible = false;
+    }
     const bigMap = view.arena.w > FIT_LIMIT_W || view.arena.h > FIT_LIMIT_H;
     const portrait = viewportAspect() < 1;
     const followsPlayer = bigMap || portrait || cameraDistance < CAMERA_DISTANCE_DEFAULT;
@@ -858,7 +965,7 @@ export function createRenderer3D(
           const index = partIndices[shape]++;
           tmpPosition.set(
             a.x + part.offset.x * planarScale,
-            part.offset.z * verticalScale,
+            (a.z ?? 0) + part.offset.z * verticalScale,
             a.y + part.offset.y * planarScale,
           );
           tmpQuaternion.setFromAxisAngle(upAxis, -((part.rotationYDeg ?? 0) * Math.PI) / 180);
@@ -874,7 +981,7 @@ export function createRenderer3D(
       const baseHeight = isBoss ? 1.6 : a.kind === 'elite' ? 1.2 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7;
       const height = a.alive ? baseHeight * (1 + pulse * 0.18) : 0.08;
       tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
-      tmpMatrix.setPosition(a.x, height / 2, a.y);
+      tmpMatrix.setPosition(a.x, (a.z ?? 0) + height / 2, a.y);
       cubeMesh.setMatrixAt(i, tmpMatrix);
       cubeMesh.setColorAt(i, tmpColor.setHex(a.alive ? a.color : 0x475569));
       i++;
@@ -898,7 +1005,7 @@ export function createRenderer3D(
       const ring = targetRings[ringIndex++];
       const radius = Math.max(0.65, actor.half * 1.8 + 0.25);
       ring.visible = true;
-      ring.position.set(actor.x, 0.07, actor.y);
+      ring.position.set(actor.x, (actor.z ?? 0) + 0.07, actor.y);
       ring.scale.set(radius, radius, 1);
       const material = ring.material as THREE.MeshBasicMaterial;
       material.color.setHex(actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0);
@@ -936,9 +1043,13 @@ export function createRenderer3D(
     if (projectileMesh.instanceColor) projectileMesh.instanceColor.needsUpdate = true;
 
     // ---- Zones: circles first (danger / safe), then other shapes (cones/rings/lines/rects) ----
+    const dedicatedPits = new Set<ViewZone>(chunkTerrain
+      ? view.zones.filter((zone) => zone.color === 'pit')
+      : terrainPits.map((pit) => pit.zone));
     let ci = 0;
     let ri = 0;
     for (const z of view.zones) {
+      if (dedicatedPits.has(z)) continue;
       if (z.shape.shape === 'circle') {
         if (ci >= circles.length) continue;
         const cz = circles[ci++];
@@ -950,7 +1061,7 @@ export function createRenderer3D(
         // Pits use a slightly raised dark floor layer so the arena plane cannot hide
         // the inset. The inner layer is presentation only; physical pit, liquid and
         // respawn rules live in the explicit MapRuntime, not in this renderer.
-        const zoneY = isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0;
+        const zoneY = (z.elevation ?? 0) + (isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0);
         cz.group.position.set(z.offset?.x ?? 0, zoneY, z.offset?.y ?? 0);
         const r = z.radius > 0 ? z.radius : z.shape.radius;
         cz.group.scale.set(r, 1, r);
@@ -982,7 +1093,7 @@ export function createRenderer3D(
         }
         rz.group.visible = true;
         rz.group.renderOrder = zoneOrder(z.color, z.outline);
-        const zoneY = isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? (z.outline === false ? 0.03 : 0.011) : 0.016;
+        const zoneY = (z.elevation ?? 0) + (isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? (z.outline === false ? 0.03 : 0.011) : 0.016);
         rz.group.position.set(z.offset?.x ?? 0, zoneY, z.offset?.y ?? 0);
         rz.group.rotation.y = -((z.shape.rotationDeg ?? 0) * Math.PI) / 180;
         // Telegraph growth: non-circle shapes expand from their anchor point. The
@@ -1004,6 +1115,7 @@ export function createRenderer3D(
         }
       }
     }
+    syncPitVisuals(terrainPits, view.timeMs);
     for (; ci < circles.length; ci++) circles[ci].group.visible = false;
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
 
@@ -1026,6 +1138,11 @@ export function createRenderer3D(
         material.dispose();
       }
       labelGroup.clear();
+      for (const visual of pitVisuals) {
+        scene.remove(visual.group);
+        disposePitVisual(visual);
+      }
+      pitVisuals.length = 0;
       for (const g of shapeGeos.values()) {
         g.fill.dispose();
         g.edge.dispose();
@@ -1039,6 +1156,8 @@ export function createRenderer3D(
       actorLabels.clear();
       if (grid) grid.geometry.dispose();
       gridMat.dispose();
+      if (floor) floor.geometry.dispose();
+      floorMat.dispose();
       targetRingGeometry.dispose();
       for (const ring of targetRings) (ring.material as THREE.Material).dispose();
       targetRings.length = 0;

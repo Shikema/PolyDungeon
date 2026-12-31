@@ -4,6 +4,7 @@
 // It only calls public session APIs — no combat formulas live here.
 
 import type { ViewState } from './view-state.js';
+import type { TerrainAction } from './terrain-controls.js';
 import {
   CAMERA_DISTANCE_DEFAULT,
   CAMERA_DISTANCE_MAX,
@@ -68,6 +69,8 @@ export interface DebugMenuOptions {
   /** Optional manual-only temporary-wall deformation prototype. */
   deformManual?: () => void;
   clearManualDeformation?: () => void;
+  /** Real canonical chunk/cell deformation commands for the current player cell. */
+  applyTerrain?: (action: TerrainAction) => void;
   killPlayer: () => void;
   killTargets: () => void;
   /** Current view (for live coordinates and the shared AI/HUD readout). */
@@ -161,6 +164,17 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   // ---- Map ----
   const mapSec = section('Map');
   btn(mapSec, 'Restart field', () => opts.restart());
+
+  if (opts.applyTerrain) {
+    const terrainSec = section('Chunk terrain', true);
+    btn(terrainSec, 'Raise chunk here', () => opts.applyTerrain!('raise-chunk'));
+    btn(terrainSec, 'Lower chunk here', () => opts.applyTerrain!('lower-chunk'));
+    btn(terrainSec, 'Raise cell here', () => opts.applyTerrain!('raise-cell'));
+    btn(terrainSec, 'Lower cell here', () => opts.applyTerrain!('lower-cell'));
+    btn(terrainSec, 'Water pit cell', () => opts.applyTerrain!('water-cell'));
+    btn(terrainSec, 'Dry pit cell', () => opts.applyTerrain!('dry-cell'));
+    btn(terrainSec, 'Restore cell floor', () => opts.applyTerrain!('restore-cell'));
+  }
 
   // ---- Persistence ----
   if (opts.save || opts.load) {

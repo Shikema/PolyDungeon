@@ -55,7 +55,7 @@ try {
   }));
   ok(errors.length === 0, `no page/console errors${errors.length ? ` (${errors.join(' | ')})` : ''}`);
   ok(boot.hasSession && !boot.hasLegacyScenes, 'browser boots the replacement session without legacy scenes');
-  ok(boot.hud.includes('POLYDUNGEON') && boot.hud.includes('2.5D TEST RANGE'), 'HUD identifies the replacement map');
+  ok(boot.hud.includes('POLYDUNGEON') && boot.hud.includes('2.5D CHUNK MAP'), 'HUD identifies the replacement map');
   ok(boot.canvasW > 0 && boot.canvasH > 0, 'canvas has non-zero size');
   ok(!boot.error.includes('Ошибка запуска'), 'no startup error banner');
 
@@ -76,8 +76,44 @@ try {
 
   const terrain = await page.evaluate(() => window.__pd.getView().zones
     .filter((zone) => zone.color === 'pit')
-    .map((zone) => zone.depth));
-  ok(terrain.length === 1 && terrain[0] === 2, 'the real test water pit exposes canonical terrain depth');
+    .map((zone) => ({ depth: zone.depth, label: zone.label, liquid: zone.liquid })));
+  ok(terrain.length === 1 && terrain[0].depth === 2 && terrain[0].label === ''
+    && terrain[0].liquid?.kind === 'water' && terrain[0].liquid.surfaceElevation === -1,
+  'the real test water pit exposes canonical recessed liquid metadata without a zone label');
+  const waterLabels = await page.evaluate(() => (window.__pd.getView().labels ?? [])
+    .filter((label) => /water/i.test(label.text))
+    .map((label) => label.text));
+  ok(waterLabels.length === 0, 'the water pit has no floating liquid-id or authored water label');
+
+  const chunkBoot = await page.evaluate(() => ({
+    chunks: window.__pd.session.chunkTerrain?.manager.chunks.size ?? 0,
+    cells: window.__pd.session.map.segments.size,
+    visible: window.__pd.getView().terrain?.length ?? 0,
+  }));
+  ok(chunkBoot.chunks === 400 && chunkBoot.cells === 6400 && chunkBoot.visible > 0,
+    'browser boots 400 chunks with 6,400 canonical cells and a visible terrain batch');
+
+  const terrainBefore = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const cell = [...session.chunkTerrain.cells.values()].find((candidate) =>
+      candidate.rect.minX <= session.player.pos.x && session.player.pos.x <= candidate.rect.maxX
+      && candidate.rect.minY <= session.player.pos.y && session.player.pos.y <= candidate.rect.maxY);
+    return { id: cell.id, elevation: session.map.segments.get(cell.id).elevation };
+  });
+  await page.keyboard.press('=');
+  await page.waitForTimeout(450);
+  const terrainAfter = await page.evaluate((id) => {
+    const session = window.__pd.session;
+    return {
+      elevation: session.map.segments.get(id).elevation,
+      viewElevation: window.__pd.getView().terrain?.find((cell) => cell.id === id)?.elevation,
+      playerZ: session.player.pos.z,
+    };
+  }, terrainBefore.id);
+  ok(terrainAfter.elevation > terrainBefore.elevation
+    && terrainAfter.viewElevation === terrainAfter.elevation
+    && Math.abs(terrainAfter.playerZ - terrainAfter.elevation) < 1e-6,
+  'raise-cell changes canonical elevation, rendered terrain and grounded actor Z in real time');
 
   await debugClick(page, 'Test range spawn');
   const beforeDodge = await page.evaluate(() => window.__pd.session.player.pos.x);

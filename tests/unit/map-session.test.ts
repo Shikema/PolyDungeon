@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { moveActor } from '../../engine/sim/collision.js';
+import { moveActor, resolveMove } from '../../engine/sim/collision.js';
 import { requestMapDodge } from '../../engine/sim/map.js';
 import { createMapSession, stepMapSession, teleportMapSession } from '../../game/map-session.js';
 
@@ -28,6 +28,10 @@ test('map session: rejected map movement never falls back to a second world move
   teleportMapSession(session, { x: -5, y: 5 });
   assert.equal(requestMapDodge(session.map, 'player', { x: 1, y: 0 }).accepted, true);
   const duringDodge = { ...session.player.pos };
+  const pureResolved = resolveMove(session.world, session.player, { x: -3, y: 5 }, { map: session.map });
+  assert.deepEqual(pureResolved, { x: duringDodge.x, y: duringDodge.y },
+    'pure resolveMove honors explicit map dodge ownership');
+  assert.deepEqual(session.player.pos, duringDodge, 'pure resolveMove does not commit movement');
   const dodgeResult = moveActor(session.world, session.player, { x: -3, y: 5 }, { map: session.map });
   assert.deepEqual(dodgeResult, { x: duringDodge.x, y: duringDodge.y });
   assert.deepEqual(session.player.pos, duringDodge);

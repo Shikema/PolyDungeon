@@ -9,6 +9,12 @@ import type { World } from '../engine/sim/world.js';
 import type { BossController } from '../engine/sim/boss.js';
 import type { SerializedMap } from '../engine/core/map.js';
 import { deserializeMap, serializeMapTerrain } from '../engine/sim/map.js';
+import {
+  createChunkTerrain,
+  deserializeChunkTerrain,
+  serializeChunkTerrain,
+  type SerializedChunkTerrain,
+} from '../engine/sim/chunks.js';
 import type { SummonInstance } from '../engine/sim/summons.js';
 import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import type { PerceptionState } from '../engine/sim/perception.js';
@@ -111,6 +117,8 @@ export interface SavedMainState {
   world: SavedWorld;
   /** Terrain/debris state; canonical actor bodies share the serialized Actor records. */
   map: SerializedMap;
+  /** Chunk ownership/loading is derived from the map definition and saved separately. */
+  chunkTerrain?: SerializedChunkTerrain;
   targetIds: string[];
   aiControllers: Array<{ actorId: string; controller: SavedBossController }>;
   zoneRuntime: MapZoneRuntime[];
@@ -156,6 +164,7 @@ function saveMain(session: MapSession): SavedMainState {
   return {
     world: serializeWorldState(worldWithoutPlayer(main.world, session.player.id)),
     map: serializeMapTerrain(main.map),
+    ...(main.chunkTerrain ? { chunkTerrain: serializeChunkTerrain(main.chunkTerrain) } : {}),
     targetIds: main.targets.map((actor) => actor.id),
     aiControllers: [...main.aiControllers.entries()].map(([actorId, controller]) => ({
       actorId,
@@ -251,12 +260,21 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
   if (snapshot.version !== 2) {
     throw new Error(`deserializeMapSession: unsupported snapshot version '${String(snapshot.version)}'; v1 scene saves require a new game`);
   }
-  const session = createMapSession(snapshot.content ?? MAP_CONTENT);
+  const savedDefinition = snapshot.main.map?.definition;
+  const content = snapshot.content ?? (savedDefinition ? { ...MAP_CONTENT, definition: savedDefinition } : MAP_CONTENT);
+  const session = createMapSession(content);
   const player = deserializeActor(snapshot.player);
   const mainWorld = deserializeWorldState(snapshot.main.world);
   removeActor(mainWorld, player.id);
   const mainMap = deserializeMap(snapshot.main.map);
   restoreCanonicalMapActors(mainWorld, mainMap);
+  const chunkTerrain = snapshot.main.chunkTerrain
+    ? deserializeChunkTerrain(snapshot.main.chunkTerrain, mainMap)
+    : mainMap.definition.chunkSize !== undefined && mainMap.definition.cellsPerChunk !== undefined
+      ? createChunkTerrain(mainMap, mainMap.definition.chunkSize, mainMap.definition.cellsPerChunk)
+      : undefined;
+  session.main.chunkTerrain = chunkTerrain;
+  session.chunkTerrain = chunkTerrain;
 
   session.main.world = mainWorld;
   session.main.map = mainMap;

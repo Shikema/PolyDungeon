@@ -5,6 +5,20 @@
 
 import type { Bounds } from './world.js';
 import type { Vec2 } from '../core/math.js';
+import {
+  collapseMapSegment,
+  getMapSegmentAt,
+  restoreMapSegment,
+  setMapSegmentElevation,
+  setMapSegmentLiquid,
+  type MapRuntime,
+} from './map.js';
+import {
+  mapRectCenter,
+  type MapEvent,
+  type MapLiquidDef,
+  type MapRect,
+} from '../core/map.js';
 
 export interface ChunkState {
   /** Stable id, also used as the snapshot key. */
@@ -149,4 +163,222 @@ export function deserializeChunkManager(snapshot: SerializedChunkManager): Chunk
     chunk.loaded = saved.loaded === true;
   }
   return manager;
+}
+
+// ---------------------------------------------------------------------------
+// Chunk/cell ownership and real MapRuntime deformation commands.
+//
+// MapSegmentState remains the single source of truth for elevation, pit kind and
+// liquid. ChunkTerrain only owns the spatial relationship between those segments;
+// it never keeps a second height value that could drift from physics or rendering.
+// ---------------------------------------------------------------------------
+
+export interface ChunkCellState {
+  /** Map segment id; stable across save/load. */
+  id: string;
+  chunkId: string;
+  rect: MapRect;
+}
+
+export interface ChunkTerrain {
+  manager: ChunkManager;
+  cellsPerChunk: number;
+  cells: Map<string, ChunkCellState>;
+  byChunk: Map<string, ChunkCellState[]>;
+}
+
+export interface SerializedChunkTerrain {
+  manager: SerializedChunkManager;
+  cellsPerChunk: number;
+}
+
+export function createChunkTerrain(
+  runtime: MapRuntime,
+  chunkSize = runtime.definition.chunkSize,
+  cellsPerChunk = runtime.definition.cellsPerChunk,
+): ChunkTerrain {
+  if (typeof chunkSize !== 'number' || !Number.isFinite(chunkSize) || chunkSize <= 0) {
+    throw new Error('createChunkTerrain: chunkSize must be > 0');
+  }
+  if (typeof cellsPerChunk !== 'number' || !Number.isInteger(cellsPerChunk) || cellsPerChunk <= 0) {
+    throw new Error('createChunkTerrain: cellsPerChunk must be a positive integer');
+  }
+  const manager = createChunkManager(runtime.definition.bounds, chunkSize);
+  const terrain: ChunkTerrain = {
+    manager,
+    cellsPerChunk,
+    cells: new Map(),
+    byChunk: new Map([...manager.chunks.keys()].map((id) => [id, []])),
+  };
+  for (const segment of runtime.segments.values()) {
+    const center = mapRectCenter(segment.rect);
+    const chunk = chunkAt(manager, center);
+    const bounds = chunkBounds(manager, chunk.id);
+    const eps = 1e-7;
+    if (segment.rect.minX < bounds.minX - eps || segment.rect.minY < bounds.minY - eps
+      || segment.rect.maxX > bounds.maxX + eps || segment.rect.maxY > bounds.maxY + eps) {
+      throw new Error(`createChunkTerrain: segment '${segment.id}' crosses a chunk boundary`);
+    }
+    const cell: ChunkCellState = { id: segment.id, chunkId: chunk.id, rect: { ...segment.rect } };
+    if (terrain.cells.has(cell.id)) throw new Error(`createChunkTerrain: duplicate cell '${cell.id}'`);
+    terrain.cells.set(cell.id, cell);
+    terrain.byChunk.get(chunk.id)!.push(cell);
+  }
+  return terrain;
+}
+
+export function requireChunkCells(terrain: ChunkTerrain, id: string): ChunkCellState[] {
+  const cells = terrain.byChunk.get(id);
+  if (!cells) throw new Error(`chunk '${id}' is missing`);
+  return cells;
+}
+
+export function chunkCellAt(terrain: ChunkTerrain, runtime: MapRuntime, pos: Vec2): ChunkCellState | undefined {
+  const segment = getMapSegmentAt(runtime, pos);
+  return segment ? terrain.cells.get(segment.id) : undefined;
+}
+
+export function loadedChunkCells(terrain: ChunkTerrain): ChunkCellState[] {
+  const result: ChunkCellState[] = [];
+  for (const chunk of terrain.manager.chunks.values()) {
+    if (!chunk.loaded) continue;
+    result.push(...(terrain.byChunk.get(chunk.id) ?? []));
+  }
+  return result;
+}
+
+function validateElevationCommand(targetElevation: number, durationMs: number): void {
+  if (!Number.isFinite(targetElevation)) throw new Error('chunk elevation: target must be finite');
+  if (!Number.isFinite(durationMs) || durationMs < 0) throw new Error('chunk elevation: duration must be >= 0');
+}
+
+export function setCellElevation(
+  terrain: ChunkTerrain,
+  runtime: MapRuntime,
+  cellId: string,
+  targetElevation: number,
+  durationMs = 0,
+): MapEvent[] {
+  if (!terrain.cells.has(cellId)) throw new Error(`chunk cell '${cellId}' is missing`);
+  validateElevationCommand(targetElevation, durationMs);
+  return setMapSegmentElevation(runtime, cellId, targetElevation, durationMs);
+}
+
+export function adjustCellElevation(
+  terrain: ChunkTerrain,
+  runtime: MapRuntime,
+  cellId: string,
+  delta: number,
+  durationMs = 0,
+): MapEvent[] {
+  const cell = terrain.cells.get(cellId);
+  if (!cell) throw new Error(`chunk cell '${cellId}' is missing`);
+  const segment = runtime.segments.get(cellId);
+  if (!segment) throw new Error(`map segment '${cellId}' is missing`);
+  return setCellElevation(terrain, runtime, cellId, segment.elevation + delta, durationMs);
+}
+
+export function setChunkElevation(
+  terrain: ChunkTerrain,
+  runtime: MapRuntime,
+  chunkId: string,
+  targetElevation: number,
+  durationMs = 0,
+): MapEvent[] {
+  const cells = requireChunkCells(terrain, chunkId);
+  validateElevationCommand(targetElevation, durationMs);
+  const events: MapEvent[] = [];
+  for (const cell of cells) events.push(...setMapSegmentElevation(runtime, cell.id, targetElevation, durationMs));
+  return events;
+}
+
+export function adjustChunkElevation(
+  terrain: ChunkTerrain,
+  runtime: MapRuntime,
+  chunkId: string,
+  delta: number,
+  durationMs = 0,
+): MapEvent[] {
+  if (!Number.isFinite(delta)) throw new Error('adjustChunkElevation: delta must be finite');
+  const cells = requireChunkCells(terrain, chunkId);
+  validateElevationCommand(0, durationMs);
+  const events: MapEvent[] = [];
+  for (const cell of cells) {
+    const segment = runtime.segments.get(cell.id);
+    if (!segment) throw new Error(`map segment '${cell.id}' is missing`);
+    events.push(...setMapSegmentElevation(runtime, cell.id, segment.elevation + delta, durationMs));
+  }
+  return events;
+}
+
+export interface ChunkPitOptions {
+  pitDepth?: number;
+  /** Omit to leave an existing liquid unchanged; null explicitly makes a dry pit. */
+  liquid?: MapLiquidDef | null;
+}
+
+function applyCellPit(
+  runtime: MapRuntime,
+  cellId: string,
+  pit: boolean,
+  options: ChunkPitOptions,
+): MapEvent[] {
+  const segment = runtime.segments.get(cellId);
+  if (!segment) throw new Error(`map segment '${cellId}' is missing`);
+  if (!pit) return restoreMapSegment(runtime, cellId);
+  const pitDepth = options.pitDepth ?? 2;
+  if (segment.kind === 'pit') {
+    if (options.liquid === undefined) return [];
+    return setMapSegmentLiquid(runtime, cellId, options.liquid);
+  }
+  return collapseMapSegment(runtime, cellId, {
+    pitDepth,
+    ...(options.liquid ? { liquid: options.liquid } : {}),
+  });
+}
+
+export function setCellPit(
+  terrain: ChunkTerrain,
+  runtime: MapRuntime,
+  cellId: string,
+  pit: boolean,
+  options: ChunkPitOptions = {},
+): MapEvent[] {
+  if (!terrain.cells.has(cellId)) throw new Error(`chunk cell '${cellId}' is missing`);
+  return applyCellPit(runtime, cellId, pit, options);
+}
+
+export function setChunkPit(
+  terrain: ChunkTerrain,
+  runtime: MapRuntime,
+  chunkId: string,
+  pit: boolean,
+  options: ChunkPitOptions = {},
+): MapEvent[] {
+  const cells = requireChunkCells(terrain, chunkId);
+  const events: MapEvent[] = [];
+  for (const cell of cells) events.push(...applyCellPit(runtime, cell.id, pit, options));
+  return events;
+}
+
+export function serializeChunkTerrain(terrain: ChunkTerrain): SerializedChunkTerrain {
+  return { manager: serializeChunkManager(terrain.manager), cellsPerChunk: terrain.cellsPerChunk };
+}
+
+export function deserializeChunkTerrain(snapshot: SerializedChunkTerrain, runtime: MapRuntime): ChunkTerrain {
+  if (!snapshot || !snapshot.manager || !Number.isInteger(snapshot.cellsPerChunk) || snapshot.cellsPerChunk <= 0) {
+    throw new Error('deserializeChunkTerrain: malformed snapshot');
+  }
+  if (snapshot.manager.size !== runtime.definition.chunkSize
+    || snapshot.cellsPerChunk !== runtime.definition.cellsPerChunk) {
+    throw new Error('deserializeChunkTerrain: chunk grid does not match map definition');
+  }
+  const terrain = createChunkTerrain(runtime, snapshot.manager.size, snapshot.cellsPerChunk);
+  const manager = deserializeChunkManager(snapshot.manager);
+  if (manager.bounds.minX !== runtime.definition.bounds.minX || manager.bounds.minY !== runtime.definition.bounds.minY
+    || manager.bounds.maxX !== runtime.definition.bounds.maxX || manager.bounds.maxY !== runtime.definition.bounds.maxY) {
+    throw new Error('deserializeChunkTerrain: bounds do not match map definition');
+  }
+  terrain.manager = manager;
+  return terrain;
 }

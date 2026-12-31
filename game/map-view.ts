@@ -3,7 +3,7 @@
 // terrain and gameplay remain in the engine/session rather than in the renderer.
 
 import type { Actor } from '../engine/sim/actor.js';
-import type { MapRect, MapSegmentState } from '../engine/core/map.js';
+import { mapLiquidSurface, type MapRect, type MapSegmentState } from '../engine/core/map.js';
 import { activeAttacks, beatSpinElapsed, patternBeats } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { skillsetView } from '../engine/sim/skillset.js';
@@ -13,11 +13,19 @@ import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
 import { fieldView, toViewZone } from './field-view.js';
 import { activeMapArena, type MapSession } from './map-session.js';
+import { chunkCellAt, loadedChunkCells } from '../engine/sim/chunks.js';
+import { getMapSegmentAt } from '../engine/sim/map.js';
 import type { MapArea, MapGameplayZoneDef } from './content/map.js';
 import { BOSS_COURT } from './content/field.js';
-import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
+import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from './view-state.js';
 
-function rectView(rect: MapRect, color: ViewZone['color'], label = '', opacity = 0.16): ViewZone {
+function rectView(
+  rect: MapRect,
+  color: ViewZone['color'],
+  label = '',
+  opacity = 0.16,
+  elevation?: number,
+): ViewZone {
   return {
     shape: { shape: 'aabb', w: rect.maxX - rect.minX, h: rect.maxY - rect.minY },
     offset: { x: (rect.minX + rect.maxX) / 2, y: (rect.minY + rect.maxY) / 2 },
@@ -26,6 +34,7 @@ function rectView(rect: MapRect, color: ViewZone['color'], label = '', opacity =
     radius: 0,
     opacity,
     outline: true,
+    ...(elevation !== undefined && Math.abs(elevation) > 1e-7 ? { elevation } : {}),
   };
 }
 
@@ -56,20 +65,79 @@ function zoneColor(zone: MapGameplayZoneDef): ViewZone['color'] {
   return 'ideas';
 }
 
-function terrainViews(segments: Iterable<MapSegmentState>): ViewZone[] {
+function terrainViews(segments: Iterable<MapSegmentState>, includeMoving = true): ViewZone[] {
   const zones: ViewZone[] = [];
   for (const segment of segments) {
     if (segment.kind === 'pit') {
+      const surfaceElevation = mapLiquidSurface(segment);
       zones.push({
-        ...rectView(segment.rect, 'pit', segment.liquid?.kind ?? '', 0.96),
+        ...rectView(segment.rect, 'pit', '', 0.96),
         // This is real terrain depth, not the old presentation-only ScenePitDef.
+        // Liquid metadata is presentation-only too: MapRuntime remains authoritative
+        // for the liquid surface, damage and respawn rules.
         depth: segment.pitDepth,
+        rimElevation: segment.elevation,
+        elevation: segment.elevation,
+        ...(surfaceElevation !== null && segment.liquid ? {
+          liquid: {
+            kind: segment.liquid.kind,
+            depth: segment.liquid.depth,
+            surfaceElevation,
+          },
+        } : {}),
       });
-    } else if (Math.abs(segment.elevation - segment.baseElevation) > 1e-7) {
-      zones.push(rectView(segment.rect, 'ideas', 'MOVING FLOOR', 0.12));
+    } else if (includeMoving && Math.abs(segment.elevation - segment.baseElevation) > 1e-7) {
+      zones.push(rectView(segment.rect, 'ideas', 'MOVING FLOOR', 0.12, segment.elevation));
     }
   }
   return zones;
+}
+
+function visibleMapSegments(session: MapSession): MapSegmentState[] {
+  if (!session.chunkTerrain) return [...session.map.segments.values()];
+  const visible = new Set(loadedChunkCells(session.chunkTerrain).map((cell) => cell.id));
+  const authoredPits = new Set(session.map.definition.segments
+    .filter((segment) => segment.kind === 'pit')
+    .map((segment) => segment.id));
+  // Keep authored pit metadata available to view consumers/tests even when its
+  // chunk is outside the render radius. Dynamically created hidden pits stay out
+  // of the view, avoiding unbounded hidden-zone work as the player deforms terrain.
+  return [...session.map.segments.values()]
+    .filter((segment) => visible.has(segment.id) || authoredPits.has(segment.id));
+}
+
+function terrainCellViews(session: MapSession): ViewTerrainCell[] | undefined {
+  if (!session.chunkTerrain) return undefined;
+  return loadedChunkCells(session.chunkTerrain).map((cell) => {
+    const segment = session.map.segments.get(cell.id);
+    if (!segment) throw new Error(`map view: missing chunk cell '${cell.id}'`);
+    const surfaceElevation = mapLiquidSurface(segment);
+    return {
+      id: segment.id,
+      chunkId: cell.chunkId,
+      minX: segment.rect.minX,
+      minY: segment.rect.minY,
+      maxX: segment.rect.maxX,
+      maxY: segment.rect.maxY,
+      elevation: segment.elevation,
+      baseElevation: segment.baseElevation,
+      kind: segment.kind,
+      pitDepth: segment.pitDepth,
+      collapsed: segment.collapsed,
+      ...(segment.liquid && surfaceElevation !== null ? {
+        liquid: {
+          kind: segment.liquid.kind,
+          depth: segment.liquid.depth,
+          surfaceElevation,
+        },
+      } : {}),
+    };
+  });
+}
+
+function groundElevation(session: MapSession, pos: { x: number; y: number }): number | undefined {
+  const segment = getMapSegmentAt(session.map, pos);
+  return segment && Math.abs(segment.elevation) > 1e-7 ? segment.elevation : undefined;
 }
 
 function debrisViews(session: MapSession): ViewZone[] {
@@ -156,10 +224,11 @@ function actorViews(session: MapSession): { actors: ViewActor[]; groundZones: Vi
     return a.id.localeCompare(b.id);
   });
   for (const actor of ordered) {
+    const actorZ = (actor.pos as { z?: number }).z ?? 0;
     if (actor.id !== session.player.id) {
       const ground = groundZoneView(actor, session.defs);
       if (ground) {
-        if (actor.alive) groundZones.push(ground);
+        if (actor.alive) groundZones.push({ ...ground, ...(Math.abs(actorZ) > 1e-7 ? { elevation: actorZ } : {}) });
         continue;
       }
     }
@@ -168,6 +237,7 @@ function actorViews(session: MapSession): { actors: ViewActor[]; groundZones: Vi
       kind: actor.id === session.player.id ? 'player' : actorKind(actor),
       x: actor.pos.x,
       y: actor.pos.y,
+      ...(Math.abs(actorZ) > 1e-7 ? { z: actorZ } : {}),
       half: actor.radius,
       color: actor.id === session.player.id ? 0x3b82f6 : actorColor(actor),
       alive: actor.alive,
@@ -194,6 +264,11 @@ function pointInArea(pos: { x: number; y: number }, area: MapArea): boolean {
   return Math.abs(pos.x - area.x) <= area.w / 2 && Math.abs(pos.y - area.y) <= area.h / 2;
 }
 
+function areaCenter(area: MapArea): { x: number; y: number } {
+  // Both area forms use x/y as their centre in MapGameplayZoneDef.
+  return { x: area.x, y: area.y };
+}
+
 function arenaView(session: MapSession): ViewState {
   const arena = activeMapArena(session)!;
   const view = fieldView(arena);
@@ -211,12 +286,18 @@ function arenaView(session: MapSession): ViewState {
 export function mapSessionView(session: MapSession): ViewState {
   if (session.activeArenaId) return arenaView(session);
   const { actors, groundZones } = actorViews(session);
+  const visibleSegments = visibleMapSegments(session);
+  const terrain = terrainCellViews(session);
   const zones = [
-    ...terrainViews(session.map.segments.values()),
+    ...terrainViews(visibleSegments, !session.chunkTerrain),
     ...debrisViews(session),
     ...groundZones,
     ...attackViews(session),
-    ...session.content.zones.map((zone) => areaView(zone.area, zoneColor(zone), zone.label, 0.16)),
+    ...session.content.zones.map((zone) => {
+      const view = areaView(zone.area, zoneColor(zone), zone.label, 0.16);
+      const elevation = groundElevation(session, areaCenter(zone.area));
+      return elevation === undefined ? view : { ...view, elevation };
+    }),
   ];
   const activeZones = session.content.zones.filter((zone) => pointInArea(session.player.pos, zone.area));
   const safe = activeZones.some((zone) => zone.kind === 'safe');
@@ -241,8 +322,15 @@ export function mapSessionView(session: MapSession): ViewState {
   const aiLine = aiController
     ? `${aiController.bossId} [${aiController.aiProfile}]: ${activeAttacks(aiController)[0]?.patternId ?? 'idle'} · ${activeAttacks(aiController)[0]?.stage ?? 'idle'}`
     : '';
+  const currentCell = session.chunkTerrain
+    ? chunkCellAt(session.chunkTerrain, session.map, session.player.pos)
+    : undefined;
+  const loadedChunks = session.chunkTerrain
+    ? [...session.chunkTerrain.manager.chunks.values()].filter((chunk) => chunk.loaded).length
+    : 0;
   const lines: Array<[string, string]> = [
-    ['Map', '2.5D TEST RANGE'],
+    ['Map', '2.5D CHUNK MAP'],
+    ...(session.chunkTerrain ? [['Chunks', `${loadedChunks} / ${session.chunkTerrain.manager.chunks.size} · ${currentCell?.chunkId ?? '—'}`] as [string, string]] : []),
     ['Enemies', `${enemiesAlive} / ${session.targets.length}`],
     ['Player HP', formatHp(session.player.hp, session.player.maxHp)],
     ['Statuses', statuses.length ? statuses.join(' ') : '—'],
@@ -257,9 +345,10 @@ export function mapSessionView(session: MapSession): ViewState {
     actors,
     projectiles: projectileViews(session.world, session.defs),
     zones,
+    ...(terrain ? { terrain } : {}),
     walls: (session.world.obstacles ?? []).map((obstacle) => ({
-      minX: obstacle.minX, minY: obstacle.minY, maxX: obstacle.maxX, maxY: obstacle.maxY,
-    })),
+        minX: obstacle.minX, minY: obstacle.minY, maxX: obstacle.maxX, maxY: obstacle.maxY,
+      })),
     labels,
     hud: { title: 'POLYDUNGEON', lines, msg },
   };

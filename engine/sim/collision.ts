@@ -9,7 +9,7 @@ import { allocateSpawnId } from './world.js';
 import type { Circle, Vec2 } from '../core/math.js';
 import { dist } from '../core/math.js';
 import type { MapRuntime } from './map.js';
-import { moveMapActor } from './map.js';
+import { moveMapActor, resolveMapActorPosition } from './map.js';
 
 declare module './world.js' {
   interface World {
@@ -270,9 +270,8 @@ function resolveStaticPosition(
  * Ground effects do not participate in actor separation. Pure: returns the resolved position.
  * Movement blocking is positional only — damage/rules stay in the pipeline.
  */
-export function resolveMove(world: World, actor: Actor, to: Vec2, options: ResolveMoveOptions = {}): Vec2 {
+function resolveWorldMove(world: World, actor: Actor, to: Vec2, ignoreObstacles: boolean): Vec2 {
   pruneExpiredObstacles(world);
-  const ignoreObstacles = options.ignoreObstacles === true;
   const desired = resolveStaticPosition(world, actor, to, ignoreObstacles);
 
   // A floor effect has no solid body of its own. Static walls still constrain its
@@ -292,6 +291,21 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
   // moved the actor; ordinary crowd relaxation retains its original behaviour.
   if (!staticProjectionChanged || positionSatisfiesConstraints(world, actor, p, ignoreObstacles)) return p;
   return findConstraintFreePosition(world, actor, desired, p, ignoreObstacles) ?? p;
+}
+
+/**
+ * Pure movement query. With an explicit map, the map core performs the final
+ * horizontal resolution without mutating actor/support state. Live movement uses
+ * `moveActor` below so the map remains authoritative when it rejects a move.
+ */
+export function resolveMove(world: World, actor: Actor, to: Vec2, options: ResolveMoveOptions = {}): Vec2 {
+  const resolved = resolveWorldMove(world, actor, to, options.ignoreObstacles === true);
+  if (!options.map) return resolved;
+  const mapActor = options.map.actors.get(actor.id);
+  if (!mapActor || (mapActor as unknown) !== (actor as unknown)) {
+    throw new Error(`resolveMove: actor '${actor.id}' is not registered in the explicit map runtime`);
+  }
+  return resolveMapActorPosition(options.map, actor.id, resolved);
 }
 
 /** Separate a point from all living solid bodies known to the current broadphase. */
@@ -460,7 +474,7 @@ export function moveActor(
   options: ResolveMoveOptions = {},
 ): Vec2 {
   const previous = { x: actor.pos.x, y: actor.pos.y };
-  const resolved = resolveMove(world, actor, to, options);
+  const resolved = resolveWorldMove(world, actor, to, options.ignoreObstacles === true);
   let finalPosition = resolved;
   if (options.map) {
     const mapActor = options.map.actors.get(actor.id);
