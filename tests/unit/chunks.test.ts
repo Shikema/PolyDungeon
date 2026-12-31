@@ -13,8 +13,6 @@ import {
   serializeChunkManager,
   updateChunkLoading,
 } from '../../engine/sim/chunks.js';
-import { createWorldSession, goToWorldScene, updateWorldChunks } from '../../game/world.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 test('chunks: grid coordinates, bounds and neighbourhood are clamped', () => {
   const manager = createChunkManager({ minX: 0, minY: 0, maxX: 40, maxY: 30 }, 10);
@@ -41,25 +39,4 @@ test('chunks: loading changes only the desired neighbourhood and snapshots round
   assert.deepEqual(serializeChunkManager(restored), serializeChunkManager(manager));
   restored.chunks.get('0:0')!.loaded = true;
   assert.equal(manager.chunks.get('0:0')!.loaded, false, 'snapshot does not alias live chunks');
-});
-
-test('world chunks: unloaded actors retain state and reload in the same scene', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunkSize: 12, chunkRadius: 0 });
-  goToWorldScene(session, 'training');
-  const instance = session.scenes.get('training')!;
-  const dummy = instance.targets.find((target) => target.id === 'training_dummy_0')!;
-  updateWorldChunks(session);
-  assert.equal(instance.world.actors.has(dummy.id), false, 'distant dummy is not live');
-  assert.equal(instance.suspendedActors.get(dummy.id), dummy);
-
-  dummy.hp = 17;
-  session.player.pos = { x: -6, y: 7 };
-  updateWorldChunks(session);
-  assert.equal(instance.world.actors.get(dummy.id), dummy, 'nearby dummy is loaded again');
-  assert.equal(dummy.hp, 17, 'HP survives unload/load');
-
-  session.player.pos = { x: -17, y: 10 };
-  updateWorldChunks(session);
-  assert.equal(instance.world.actors.has(dummy.id), false);
-  assert.equal(instance.suspendedActors.get(dummy.id)!.hp, 17);
 });

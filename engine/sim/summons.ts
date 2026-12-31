@@ -27,6 +27,7 @@ import { speedMultiplier } from '../core/status.js';
 import { moveActor, navigationPoint, segmentBlocked } from './collision.js';
 import { recordSighting, lastKnownPlayerPosition, DEFAULT_PERCEPTION_MEMORY_MS } from './perception.js';
 import { ensureFlowField, flowDirectionAt } from './flowfield.js';
+import type { MapRuntime } from './map.js';
 
 export type SummonKind = 'minion' | 'deployable' | 'hazard';
 
@@ -196,7 +197,7 @@ function hash01(s: string): number {
   return ((h >>> 0) % 10000) / 10000;
 }
 
-export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatPipeline, dtMs: number): void {
+export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatPipeline, dtMs: number, map?: MapRuntime): void {
   const reg = world.summons;
   if (!reg || reg.byId.size === 0) return;
   const now = world.timeMs;
@@ -324,7 +325,7 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
             else actor.facing = { x: ux, y: uy };
             actor.vel.x = ux * eff;
             actor.vel.y = uy * eff;
-            moveActor(world, actor, { x: actor.pos.x + ux * stepLen, y: actor.pos.y + uy * stepLen });
+            moveActor(world, actor, { x: actor.pos.x + ux * stepLen, y: actor.pos.y + uy * stepLen }, map ? { map } : {});
           }
         }
       }

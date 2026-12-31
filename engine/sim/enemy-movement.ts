@@ -13,10 +13,13 @@ import { speedMultiplier } from '../core/status.js';
 import { moveActor, navigationPoint, segmentBlocked } from './collision.js';
 import { isDodgeActive } from './dodge.js';
 import { nearestLivingPlayer } from './targeting.js';
+import type { MapRuntime } from './map.js';
 
 export interface EnemyMovementOptions {
   /** Scene/controller ownership can root an actor without disabling pursuit globally. */
   canMove?: (actor: Actor) => boolean;
+  /** Explicit map runtime for the replacement session. */
+  map?: MapRuntime;
 }
 
 const PURSUIT_KINDS = new Set<string>(['enemy', 'boss', 'elite']);
@@ -47,7 +50,7 @@ export function tickEnemyMovement(world: World, dtMs: number, options: EnemyMove
       continue;
     }
     // A dodge owns movement for its active window; do not erase its velocity here.
-    if (isDodgeActive(actor, world.timeMs)) continue;
+    if (isDodgeActive(actor, world.timeMs) || options.map?.actors.get(actor.id)?.dodge || options.map?.actors.get(actor.id)?.knockback) continue;
     if (options.canMove?.(actor) === false) {
       stop(actor);
       continue;
@@ -91,7 +94,7 @@ export function tickEnemyMovement(world: World, dtMs: number, options: EnemyMove
     const ux = (goal.x - actor.pos.x) / goalDistance;
     const uy = (goal.y - actor.pos.y) / goalDistance;
     const from = { x: actor.pos.x, y: actor.pos.y };
-    const resolved = moveActor(world, actor, { x: from.x + ux * travel, y: from.y + uy * travel });
+    const resolved = moveActor(world, actor, { x: from.x + ux * travel, y: from.y + uy * travel }, options.map ? { map: options.map } : {});
     actor.vel.x = (resolved.x - from.x) / dtSec;
     actor.vel.y = (resolved.y - from.y) / dtSec;
     // Navigation may bend around a wall; the combat facing still points at the target.

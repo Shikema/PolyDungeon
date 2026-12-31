@@ -9,31 +9,34 @@ import { commitStatusTimers } from '../../engine/core/combat.js';
 import { damageDealtMultiplier, damageTakenMultiplier } from '../../engine/core/status.js';
 import type { Actor } from '../../engine/sim/actor.js';
 import type { StatusResult } from '../../engine/core/results.js';
-import { createWorldSession, goToWorldScene, type WorldSession } from '../../game/world.js';
-import { summonDebugActor } from '../../game/debug-content.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
+import { createMapSession, type MapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { loadMapSessionJSON, mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS, MANUAL_ENEMY_DEF_IDS, MANUAL_SUMMON_DEF_IDS } from '../../game/content/manual.js';
+import { MAP_CONTENT } from '../../game/content/map.js';
 import { FIELD_SUMMONS } from '../../game/content/field.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
-function manualSession(): WorldSession {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'manual');
-  session.player.pos = { x: -18, y: -10 };
+function manualSession(): MapSession {
+  const session = createMapSession();
+  session.player.pos = { x: -18, y: -10, z: 0 } as typeof session.player.pos;
+  const summoned = summonMapDebugActor(session, 'trial_guard');
+  assert.equal(summoned.ok, true, summoned.reason);
   return session;
 }
 
-function enemy(session: WorldSession, id = 'manual_guard_0'): Actor {
-  const actor = session.world.actors.get(id);
-  assert.ok(actor, `missing actor ${id}`);
+function enemy(session: MapSession, id?: string): Actor {
+  const actor = id
+    ? session.world.actors.get(id)
+    : session.targets.find((target) => target.defId === 'trial_guard');
+  assert.ok(actor, `missing actor ${id ?? 'trial_guard'}`);
   return actor;
 }
 
-function apply(session: WorldSession, sourceId: string, targetId: string, statusId: string) {
+function apply(session: MapSession, sourceId: string, targetId: string, statusId: string) {
   return session.pipe.resolveEvent(session.world, statusApplyEvent({ sourceId, targetId, statusId })) as StatusResult;
 }
 
-function hit(session: WorldSession, sourceId: string, targetId: string, damageType: 'physical' | 'pure' = 'physical', amount = 10) {
+function hit(session: MapSession, sourceId: string, targetId: string, damageType: 'physical' | 'pure' = 'physical', amount = 10) {
   return session.pipe.resolveEvent(session.world, damageEvent({ sourceId, targetId, damageType, amount }));
 }
 
@@ -42,7 +45,7 @@ function close(actual: number, expected: number): void {
 }
 
 test('cursed/blessed: selected multipliers, 10s duration and refresh-only policy are content', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
+  const session = createMapSession();
   const cursed = session.defs.statuses.get('cursed');
   const blessed = session.defs.statuses.get('blessed');
   assert.deepEqual(cursed.modifiers, { damageDealtMult: 0.8, damageTakenMult: 1.3 });
@@ -139,7 +142,7 @@ test('cursed/blessed: pure damage retains its exemption even with both modifiers
 
 test('cursed/blessed: summoned actors are valid explicit sources with their own team', () => {
   const session = manualSession();
-  const summoned = summonDebugActor(session, 'adjutant');
+  const summoned = summonMapDebugActor(session, 'adjutant');
   assert.equal(summoned.ok, true);
   const summon = session.world.actors.get(summoned.id!);
   assert.ok(summon);
@@ -151,55 +154,44 @@ test('cursed/blessed: summoned actors are valid explicit sources with their own 
   assert.equal(apply(session, summon.id, 'player', 'blessed').applied, false);
 });
 
-test('manual range: every existing enemy and summon has an instance/debug button', () => {
-  const session = manualSession();
-  const manual = session.scenes.get('manual')!;
-  const placed = new Set(manual.targets.map((actor) => actor.defId));
-  for (const defId of MANUAL_ENEMY_DEF_IDS) assert.ok(placed.has(defId), `missing placed enemy ${defId}`);
+test('map range: every existing enemy and summon has a debug button and can spawn', () => {
+  const session = createMapSession();
   const buttons = new Set(MANUAL_DEBUG_ACTOR_BUTTONS.map((button) => button.defId));
   for (const defId of [...MANUAL_ENEMY_DEF_IDS, ...MANUAL_SUMMON_DEF_IDS]) {
     assert.ok(buttons.has(defId), `missing debug button ${defId}`);
   }
   assert.deepEqual(new Set(MANUAL_SUMMON_DEF_IDS), new Set(FIELD_SUMMONS.map((def) => def.id)));
-  assert.equal(manual.def.zones?.filter((zone) => zone.kind === 'status').length, 2);
-  assert.equal(manual.def.zones?.some((zone) => zone.id === 'manual_frozen'), false, 'direct environmental stun zone is removed');
-  assert.ok(manual.def.zones?.some((zone) => zone.kind === 'damage'));
-  assert.ok(manual.def.zones?.some((zone) => zone.kind === 'safe'));
-  assert.equal(manual.def.obstacles?.length, 2);
-  assert.equal(manual.field, undefined, 'regular manual scene does not invent boss AI');
+  assert.equal(MAP_CONTENT.zones.filter((zone) => zone.kind === 'status').length, 2);
+  assert.ok(MAP_CONTENT.zones.some((zone) => zone.kind === 'damage'));
+  assert.ok(MAP_CONTENT.zones.some((zone) => zone.kind === 'safe'));
+  assert.equal(MAP_CONTENT.obstacles.length, 2);
 
-  session.player.pos = { x: -18, y: -10 };
   for (const button of MANUAL_DEBUG_ACTOR_BUTTONS) {
-    const result = summonDebugActor(session, button.defId);
+    const fresh = createMapSession();
+    fresh.player.pos = { x: -18, y: -10, z: 0 } as typeof fresh.player.pos;
+    const result = summonMapDebugActor(fresh, button.defId);
     assert.equal(result.ok, true, `${button.label}: ${result.reason ?? 'failed'}`);
-    assert.ok(session.world.actors.has(result.id!), `${button.label} is in the live world`);
-    assert.ok(session.targets.some((actor) => actor.id === result.id), `${button.label} is an attack/HUD target`);
+    assert.ok(fresh.world.actors.has(result.id!), `${button.label} is in the live world`);
+    assert.ok(fresh.targets.some((actor) => actor.id === result.id), `${button.label} is an attack/HUD target`);
   }
 });
 
-test('manual range: summoned actors and statuses survive a full session snapshot', () => {
+test('map range: summoned actors and statuses survive a full session snapshot', () => {
   const session = manualSession();
-  const summoned = summonDebugActor(session, 'adjutant');
+  const summoned = summonMapDebugActor(session, 'adjutant');
   assert.equal(summoned.ok, true);
   apply(session, summoned.id!, 'player', 'cursed');
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
-  assert.equal(restored.currentSceneId, 'manual');
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.activeArenaId, undefined);
   assert.ok(restored.targets.some((actor) => actor.id === summoned.id));
   assert.equal(restored.world.summons?.byId.has(summoned.id!), true);
   assert.equal(restored.player.components.statuses?.find((status) => status.statusId === 'cursed')?.remainingMs, 10_000);
 });
 
-test('persistence: version-1 saves without the additive manual scene still load', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  const snapshot = JSON.parse(worldSessionToJSON(session)) as { scenes: Record<string, unknown> };
-  delete snapshot.scenes.manual;
-  const restored = worldSessionFromJSON(JSON.stringify(snapshot));
-  assert.equal(restored.currentSceneId, 'hub');
-  const manual = restored.scenes.get('manual');
-  assert.ok(manual);
-  assert.equal(manual.targets.length, 0, 'the fresh additive scene has no ordinary enemy placements');
-  goToWorldScene(restored, 'manual');
-  const summoned = summonDebugActor(restored, 'training_dummy');
-  assert.equal(summoned.ok, true);
-  assert.ok(restored.world.actors.has(summoned.id!), 'the debug roster can spawn AI-test actors');
+test('persistence: version-1 scene saves use the explicit reset policy', () => {
+  const result = loadMapSessionJSON(JSON.stringify({ version: 1, scenes: {} }));
+  assert.equal(result.action, 'reset');
+  assert.equal(result.version, 1);
+  assert.equal(result.session.activeArenaId, undefined);
+  assert.throws(() => mapSessionFromJSON(JSON.stringify({ version: 1, scenes: {} })), /unsupported snapshot version/);
 });

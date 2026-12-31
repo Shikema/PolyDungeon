@@ -15,6 +15,7 @@ import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
 import { moveActor } from './collision.js';
 import { dist } from '../core/math.js';
+import type { MapRuntime } from './map.js';
 
 /** Live pull bookkeeping (stored in world.pulls). */
 export interface PullState {
@@ -111,7 +112,7 @@ export function clearKnockbacks(world: World, sourceId?: string): void {
  * Advance all knockbacks by `dtMs` (call once per simulation step, after movement,
  * like pulls). Movement is resolved with `resolveMove` — a launch stops at walls.
  */
-export function tickKnockbacks(world: World, dtMs: number): void {
+export function tickKnockbacks(world: World, dtMs: number, map?: MapRuntime): void {
   const list = world.knockbacks;
   if (!list || list.length === 0) return;
   const keep: KnockbackState[] = [];
@@ -121,9 +122,10 @@ export function tickKnockbacks(world: World, dtMs: number): void {
     if (!target || !source || !isAlive(target) || !isAlive(source) || world.timeMs >= k.endsAtMs) {
       continue;
     }
+    if (map?.actors.get(target.id)?.knockback) continue;
     const step = (k.speed * dtMs) / 1000;
     const before = { x: target.pos.x, y: target.pos.y };
-    const next = moveActor(world, target, { x: before.x + k.dirX * step, y: before.y + k.dirY * step });
+    const next = moveActor(world, target, { x: before.x + k.dirX * step, y: before.y + k.dirY * step }, map ? { map } : {});
     target.vel.x = k.dirX * k.speed;
     target.vel.y = k.dirY * k.speed;
     if (dist(before, next) < 1e-4) continue; // blocked by geometry: launch ends
@@ -186,7 +188,7 @@ export function clearPulls(world: World, sourceId?: string): void {
  * Advance all pulls by `dtMs` (call once per simulation step, after movement).
  * Order: validate → move toward the anchor (obstacle-aware) → drop finished/blocked.
  */
-export function tickPulls(world: World, dtMs: number): void {
+export function tickPulls(world: World, dtMs: number, map?: MapRuntime): void {
   const list = world.pulls;
   if (!list || list.length === 0) return;
   const keep: PullState[] = [];
@@ -211,7 +213,7 @@ export function tickPulls(world: World, dtMs: number): void {
     const uy = (source.pos.y - target.pos.y) / (d || 1);
     const before = { x: target.pos.x, y: target.pos.y };
     // resolveMove keeps the target out of walls/bounds/other actors — no wall clipping.
-    const next = moveActor(world, target, { x: before.x + ux * step, y: before.y + uy * step });
+    const next = moveActor(world, target, { x: before.x + ux * step, y: before.y + uy * step }, map ? { map } : {});
     target.vel.x = ux * p.speed;
     target.vel.y = uy * p.speed;
     const moved = dist(before, next);

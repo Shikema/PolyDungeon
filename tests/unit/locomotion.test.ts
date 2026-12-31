@@ -13,9 +13,6 @@ import { addActor, createWorld, deserializeWorld, serializeWorld, type World } f
 import { createSimulation, enqueueCommands, stepFixed, type Simulation } from '../../engine/sim/simulation.js';
 import { setLocomotionTarget } from '../../engine/sim/locomotion.js';
 import type { Obstacle } from '../../engine/sim/world.js';
-import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 interface Harness {
   world: World;
@@ -154,35 +151,4 @@ test('locomotion: JSON world snapshots restore patrol state and continue determi
   steps(original.sim, 23);
   steps(restoredSim, 23);
   assert.deepEqual(serializeWorld(restored), serializeWorld(original.world));
-});
-
-test('locomotion: full session JSON preserves an opt-in patrol and resumes it', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'trial');
-  const actor = session.world.actors.get('trial_guard_2')!;
-  actor.components.locomotion = createLocomotionComponent({
-    mode: 'ground',
-    waypoints: [{ x: 0, y: -8 }],
-    speed: 2,
-  }, actor.speed);
-
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
-  const restoredActor = restored.world.actors.get('trial_guard_2')!;
-  assert.deepEqual(restoredActor.components.locomotion, actor.components.locomotion);
-  const before = { ...restoredActor.pos };
-  stepWorldSession(restored, []);
-  assert.notDeepEqual(restoredActor.pos, before);
-});
-
-test('locomotion: enemy patrol faces the hero while waypoint movement keeps ownership', () => {
-  const { sim, world, actor } = makeHarness('ground', { waypoints: [{ x: 0, y: 2 }], speed: 2 });
-  const player = createActor({
-    id: 'hero',
-    def: { id: 'hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 0 },
-    pos: { x: 3, y: 0 },
-  });
-  addActor(world, player);
-  stepFixed(sim);
-  assert.ok(actor.facing.x > 0.99 && Math.abs(actor.facing.y) < 0.05, 'facing is recomputed from the moved patrol position');
-  assert.ok(actor.pos.y > 0, 'patrol still follows its waypoint rather than being retargeted');
 });

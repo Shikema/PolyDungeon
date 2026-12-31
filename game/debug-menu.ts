@@ -16,8 +16,10 @@ export interface TeleportTarget {
   label: string;
   x: number;
   y: number;
-  /** Optional scene id for multi-scene maps. */
+  /** Optional legacy debug label; replacement maps use arenaId instead. */
   sceneId?: string;
+  /** Direct retained-arena target for the replacement session. */
+  arenaId?: 'boss' | 'elite';
 }
 
 export interface DebugSummonTarget {
@@ -53,7 +55,7 @@ export interface DebugMenuOptions {
   getCameraDistance?: () => number;
   setCameraDistance?: (distance: number) => void;
   /** Teleport the player to a world point, optionally changing scene first. */
-  teleportTo: (x: number, y: number, sceneId?: string) => void;
+  teleportTo: (x: number, y: number, sceneId?: string, arenaId?: 'boss' | 'elite') => void;
   /** Named teleport targets (map-specific, provided by the entry point). */
   getTeleports: () => TeleportTarget[];
   /** Apply test actions through the combat pipeline (status/damage). */
@@ -275,7 +277,7 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   // ---- Teleport ----
   const tpSec = section('Teleport (player)');
   for (const target of opts.getTeleports()) {
-    btn(tpSec, target.label, () => opts.teleportTo(target.x, target.y, target.sceneId));
+    btn(tpSec, target.label, () => opts.teleportTo(target.x, target.y, target.sceneId, target.arenaId));
   }
 
   // ---- Tests ----

@@ -23,9 +23,9 @@ import { fieldView } from '../../game/field-view.js';
 import { groundZoneView } from '../../game/ground-zone-view.js';
 import { autoCastSlash } from '../../game/auto-cast.js';
 import { assemblyViewParts } from '../../game/assembly-view.js';
-import { createWorldSession, goToWorldScene } from '../../game/world.js';
-import { summonDebugActor } from '../../game/debug-content.js';
-import { deserializeWorldState, serializeWorldState } from '../../game/persistence.js';
+import { createMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { deserializeWorldState, serializeWorldState } from '../../game/map-persistence.js';
 import { BOSS_COURT } from '../../game/content/field.js';
 
 function body(
@@ -289,9 +289,8 @@ test('foundation: infinite lifetime is per spawn and survives save/load without 
 });
 
 test('foundation: debug lava uses the finite default rather than the ring exception', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  goToWorldScene(session, 'manual');
-  const result = summonDebugActor(session, 'lava_pool');
+  const session = createMapSession();
+  const result = summonMapDebugActor(session, 'lava_pool');
   assert.equal(result.ok, true, result.reason);
   const instance = session.world.summons!.byId.get(result.id!)!;
   assert.equal(instance.infiniteLifetime, false);
@@ -390,8 +389,7 @@ test('foundation: repeated lethal events do not accumulate dead miniatures or re
 });
 
 test('foundation: assembly view rotates the model toward Actor.facing without mutating content', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  goToWorldScene(session, 'trial');
+  const session = createMapSession();
   const actor = createActor({ id: 'quad_preview', def: session.defs.actors.get('trial_quadruped')! });
   const neutral = assemblyViewParts(actor, session.defs, 0)!;
   assert.ok(Math.abs(neutral.find((part) => part.id === 'head')!.offset.y + 0.65) < 1e-9);

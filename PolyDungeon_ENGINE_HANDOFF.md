@@ -1,4 +1,8 @@
 > **Исторический технический документ.** Актуальный статус и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Ниже сохранена техническая спецификация; текущие AI/lifecycle добавления и проверенные числа собраны в начале раздела 0 и в [`AI_REPORT.md`](AI_REPORT.md). Не использовать старые снимки тестов как текущий контракт.
+>
+> **Migration note (2026-12-30):** multi-scene `SceneCatalog`/`WorldSession`, chunk suspension
+> и visual-only boss pits в этом документе — исторический pre-migration contract. Текущий
+> runtime — explicit `MapRuntime` в `game/map-session.ts` с v2 `game/map-persistence.ts`.
 
 # PolyDungeon — техническая спецификация движка и игровой логики
 

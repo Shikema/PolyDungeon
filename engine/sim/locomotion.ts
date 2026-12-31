@@ -11,6 +11,7 @@ import { faceActor } from './facing.js';
 import { nearestLivingPlayer } from './targeting.js';
 import { moveActor } from './collision.js';
 import type { World } from './world.js';
+import type { MapRuntime } from './map.js';
 
 function stop(actor: Actor): void {
   actor.vel.x = 0;
@@ -31,7 +32,7 @@ export function setLocomotionTarget(actor: Actor, target: Vec2): boolean {
  * and actor collision; fly actors ignore static walls but retain bounds and actor
  * separation. Casts root, active dodges retain their velocity, and statuses modify speed.
  */
-export function tickLocomotion(world: World, dtMs: number): void {
+export function tickLocomotion(world: World, dtMs: number, map?: MapRuntime): void {
   if (!(dtMs > 0)) throw new Error(`tickLocomotion: dtMs must be > 0, got ${dtMs}`);
   const dtSec = dtMs / 1000;
 
@@ -49,7 +50,7 @@ export function tickLocomotion(world: World, dtMs: number): void {
       continue;
     }
     // Dodge owns movement for its active window; do not erase its velocity here.
-    if (isDodgeActive(actor, world.timeMs)) continue;
+    if (isDodgeActive(actor, world.timeMs) || map?.actors.get(actor.id)?.dodge || map?.actors.get(actor.id)?.knockback) continue;
 
     const speed = component.speed * speedMultiplier(actor);
     if (!(speed > 0)) {
@@ -81,7 +82,7 @@ export function tickLocomotion(world: World, dtMs: number): void {
       world,
       actor,
       { x: from.x + direction.x * travel, y: from.y + direction.y * travel },
-      { ignoreObstacles: component.mode === 'fly' },
+      { ignoreObstacles: component.mode === 'fly', ...(map ? { map } : {}) },
     );
     // Report actual resolved motion to the view, so a blocked actor does not walk in place.
     actor.vel.x = (resolved.x - from.x) / dtSec;

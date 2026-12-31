@@ -1,4 +1,6 @@
-> **Исторический чек-лист.** Актуальный статус и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md); ручную acceptance-проверку смотри в его разделе 7.
+> **Исторический pre-migration чек-лист.** Он описывает удалённые Hub portals и chunk-suspended scenes,
+> а не текущий explicit-`MapRuntime` runtime. Актуальный статус и приоритеты ведутся в
+> [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md); ручную acceptance-проверку смотри в его разделе 7.
 
 # Manual test range — чек-лист в игре
 

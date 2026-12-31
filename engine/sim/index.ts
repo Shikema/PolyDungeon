@@ -11,7 +11,6 @@ export * from './enemy-movement.js';
 export * from './collision.js';
 export * from './simulation.js';
 export * from './boss.js';
-export * from './scene.js';
-export * from './scene-effects.js';
 export * from './chunks.js';
 export * from '../core/status.js';
+export * from './map.js';

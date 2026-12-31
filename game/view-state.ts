@@ -10,7 +10,7 @@ export interface ViewZone {
   /** World-space center of the zone. */
   offset?: { x: number; y: number };
   color: 'danger' | 'safe' | 'status-slow' | 'status-burn' | 'ideas' | 'link' | 'portal' | 'pit';
-  /** Presentation-only depression cue for `pit` zones; never a collision depth. */
+  /** Canonical terrain depth for a real map pit; never a boss presentation pit. */
   depth?: number;
   label?: string;
   /** Telegraph growth (0..1): radius is shown as fullR * growth. Only for circles. */

@@ -8,6 +8,8 @@ import type { Bounds, Obstacle, World } from './world.js';
 import { allocateSpawnId } from './world.js';
 import type { Circle, Vec2 } from '../core/math.js';
 import { dist } from '../core/math.js';
+import type { MapRuntime } from './map.js';
+import { moveMapActor } from './map.js';
 
 declare module './world.js' {
   interface World {
@@ -238,6 +240,8 @@ export function spawnWallSegment(
 export interface ResolveMoveOptions {
   /** Fly mode ignores static walls, while bounds and actor separation still apply. */
   ignoreObstacles?: boolean;
+  /** Explicit standalone map runtime for the replacement session; never read from World. */
+  map?: MapRuntime;
 }
 
 /** Project a point through the hard bounds/obstacle constraints. */
@@ -457,16 +461,34 @@ export function moveActor(
 ): Vec2 {
   const previous = { x: actor.pos.x, y: actor.pos.y };
   const resolved = resolveMove(world, actor, to, options);
-  actor.pos = resolved;
+  let finalPosition = resolved;
+  if (options.map) {
+    const mapActor = options.map.actors.get(actor.id);
+    if (!mapActor || (mapActor as unknown) !== (actor as unknown)) {
+      throw new Error(`moveActor: actor '${actor.id}' is not registered in the explicit map runtime`);
+    }
+    // Ordinary combat movement resolves walls/bodies first, then the map core owns
+    // debris support and vertical state. Active map dodge/knockback is ticked by the
+    // map runtime and must not be moved a second time here.
+    if (!mapActor.dodge && !mapActor.knockback) {
+      moveMapActor(options.map, actor.id, resolved);
+    }
+    // The map owns the final body position. If it rejected the move (dead body,
+    // active dodge/knockback, debris or a floor rim), never fall back to the
+    // world-only resolved position and move the actor a second time.
+    finalPosition = { x: actor.pos.x, y: actor.pos.y };
+  }
+  const z = (actor.pos as Vec2 & { z?: number }).z;
+  actor.pos = z === undefined ? finalPosition : { ...finalPosition, z } as Vec2;
   const cached = world.actorGrid;
-  if (!cached || cached.stamp !== `${world.tick}:${world.timeMs}`) return resolved;
+  if (!cached || cached.stamp !== `${world.tick}:${world.timeMs}`) return finalPosition;
   if (actor.alive && !isGroundEffectActor(actor)) {
-    cached.grid.move(actor.id, previous, resolved);
+    cached.grid.move(actor.id, previous, finalPosition);
   } else {
     // Dead and floor-effect actors are not solid grid entries.
     invalidateActorGrid(world);
   }
-  return resolved;
+  return finalPosition;
 }
 
 /**

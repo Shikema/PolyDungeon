@@ -948,7 +948,8 @@ export function createRenderer3D(
         cz.group.renderOrder = zoneOrder(z.color, z.outline);
         // Safe zones sit visually above danger fills so both colours read at once.
         // Pits use a slightly raised dark floor layer so the arena plane cannot hide
-        // the inset; the inner layer is presentation, not a physical depression.
+        // the inset. The inner layer is presentation only; physical pit, liquid and
+        // respawn rules live in the explicit MapRuntime, not in this renderer.
         const zoneY = isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0;
         cz.group.position.set(z.offset?.x ?? 0, zoneY, z.offset?.y ?? 0);
         const r = z.radius > 0 ? z.radius : z.shape.radius;

@@ -11,9 +11,9 @@ import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { dist } from '../../engine/core/math.js';
 import { createEliteArena, createField, stepField, type FieldSession } from '../../game/field.js';
 import { BOSS_COURT, FIELD_BOSS_POS } from '../../game/content/field.js';
-import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
+import { createMapSession, stepMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -183,32 +183,36 @@ test('field movement: recovery is a real repositioning window with parallel cast
   assert.equal(checked, true, 'reached a fresh recovery window');
 });
 
-test('world movement: all skeleton-backed ordinary enemies and the manual boss pursue', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'manual');
-  session.player.pos = { x: 0, y: 10 };
-  const ids = ['manual_biped_0', 'manual_quadruped_0', 'manual_flyer_0', 'manual_crawler_0', 'manual_boss_0'];
-  const before = new Map(ids.map((id) => [id, { ...session.world.actors.get(id)!.pos }]));
-  for (let i = 0; i < 3; i++) stepWorldSession(session, idle);
-  for (const id of ids) {
-    assert.notDeepEqual(session.world.actors.get(id)!.pos, before.get(id), `${id} should pursue`);
+test('map movement: skeleton-backed debug enemies pursue through the canonical map', () => {
+  for (const defId of ['trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler']) {
+    const session = createMapSession();
+    session.player.pos = { x: -10, y: 10, z: 0 } as typeof session.player.pos;
+    const summoned = summonMapDebugActor(session, defId);
+    assert.equal(summoned.ok, true, summoned.reason);
+    const actor = session.world.actors.get(summoned.id!)!;
+    actor.pos = { x: -5, y: 10, z: 0 } as typeof actor.pos;
+    const before = { ...actor.pos };
+    for (let i = 0; i < 3; i++) stepMapSession(session, idle);
+    assert.notDeepEqual(actor.pos, before, `${defId} should pursue`);
+    assert.equal(session.map.actors.get(actor.id), actor, 'the same canonical body is used');
   }
 });
 
-test('world movement: positions resume deterministically after a JSON round-trip', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'manual');
-  session.player.pos = { x: 0, y: 10 };
-  for (let i = 0; i < 5; i++) stepWorldSession(session, idle);
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
-  for (const target of session.targets) {
-    assert.deepEqual(restored.world.actors.get(target.id)?.pos, target.pos, `restored ${target.id} position`);
-  }
+test('map movement: positions resume deterministically after a JSON round-trip', () => {
+  const session = createMapSession();
+  session.player.pos = { x: -5, y: 5, z: 0 } as typeof session.player.pos;
+  const summoned = summonMapDebugActor(session, 'training_dummy');
+  assert.equal(summoned.ok, true);
+  const dummy = session.world.actors.get(summoned.id!)!;
+  dummy.pos = { x: 5, y: 5, z: 0 } as typeof dummy.pos;
+  dummy.speed = 0;
+  for (let i = 0; i < 5; i++) stepMapSession(session, idle);
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  const restoredDummy = restored.world.actors.get(dummy.id)!;
+  assert.deepEqual(restoredDummy.pos, dummy.pos);
   for (let i = 0; i < 10; i++) {
-    stepWorldSession(session, idle);
-    stepWorldSession(restored, idle);
+    stepMapSession(session, idle);
+    stepMapSession(restored, idle);
   }
-  for (const target of session.targets) {
-    assert.deepEqual(restored.world.actors.get(target.id)?.pos, target.pos, `continued ${target.id} deterministically`);
-  }
+  assert.deepEqual(restoredDummy.pos, dummy.pos);
 });

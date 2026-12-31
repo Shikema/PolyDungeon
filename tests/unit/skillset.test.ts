@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 
 import { createDefinitionSet } from '../../engine/core/definitions.js';
 import { statusApplyEvent } from '../../engine/core/events.js';
-import type { SceneCatalog } from '../../engine/core/scene.js';
 import { resolveSkillAbilityDef, validateSkillProgressionDef } from '../../engine/core/skillset.js';
 import { createCombatPipeline } from '../../engine/core/combat.js';
 import { damageDealtMultiplier } from '../../engine/core/status.js';
@@ -15,30 +14,28 @@ import { addActor, createWorld } from '../../engine/sim/world.js';
 import { createSimulation, stepFixed } from '../../engine/sim/simulation.js';
 import { acquireSkill, combineOwnedSkills, skillsetView, tickSkillset } from '../../engine/sim/skillset.js';
 import { setAbilityCooldown } from '../../engine/sim/abilities.js';
-import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
-import { summonDebugActor } from '../../game/debug-content.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
+import { createMapSession, stepMapSession, teleportMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
 function manualSession() {
-  const session = createWorldSession(undefined, { chunks: false });
-  goToWorldScene(session, 'manual');
-  session.player.pos = { x: -5, y: 0 };
+  const session = createMapSession();
+  teleportMapSession(session, { x: -5, y: 5 });
   session.player.hp = 100_000;
   session.player.maxHp = 100_000;
   session.attackCooldownMs = 1_000_000_000;
-  // These AI/progression tests deliberately isolate owned skills from the legacy
-  // slash/arc fallback; the projectile suite covers that fallback independently.
+  // Isolate owned skills from the automatic slash/arc fallback.
   setAbilityCooldown(session.player, 'arc_bolt', Number.MAX_SAFE_INTEGER);
   return session;
 }
 
 function summonDummy(session: ReturnType<typeof manualSession>, hp = 1000) {
-  const result = summonDebugActor(session, 'training_dummy');
+  const result = summonMapDebugActor(session, 'training_dummy');
   assert.equal(result.ok, true);
   const dummy = session.world.actors.get(result.id!)!;
-  dummy.pos = { x: 0, y: 0 };
+  dummy.pos = { x: 5, y: 5, z: 0 } as typeof dummy.pos;
   dummy.speed = 0;
   dummy.hp = hp;
   dummy.maxHp = hp;
@@ -66,11 +63,11 @@ test('skill acquisition: automatic frost projectile needs no input and resolves 
   const session = manualSession();
   const dummy = summonDummy(session);
   assert.equal(acquireSkill(session.player, session.defs, 'frost_bolt').ok, true);
-  stepWorldSession(session, idle);
+  stepMapSession(session, idle);
   assert.ok(session.world.projectiles?.some((projectile) => projectile.abilityId === 'frost_bolt'),
     'the owned trigger creates a projectile without an input action');
   const before = dummy.hp;
-  for (let i = 0; i < 45; i++) stepWorldSession(session, idle);
+  for (let i = 0; i < 45; i++) stepMapSession(session, idle);
   assert.ok(dummy.hp < before, 'the automatic projectile damages through the combat pipeline');
   assert.ok(dummy.components.statuses?.some((status) => status.statusId === 'chilled'),
     'the authored frost hit applies its explicit status');
@@ -99,7 +96,7 @@ test('skill synergies: automatic status follow-up and recursive projectile skill
   acquireSkill(session.player, session.defs, 'frost_bolt');
   const seen = new Set<string>();
   for (let i = 0; i < 100; i++) {
-    stepWorldSession(session, idle);
+    stepMapSession(session, idle);
     for (const projectile of session.world.projectiles ?? []) seen.add(projectile.abilityId);
   }
   assert.ok(seen.has('frost_bolt'));
@@ -165,62 +162,23 @@ test('skill triggers: statusActive checks the selected primary target rather tha
   assert.equal(far.hp, 100, 'the farther unmarked target is not hit');
 });
 
-test('manual skill pads acquire on entry and re-entry upgrades without buttons', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  goToWorldScene(session, 'manual');
-  session.player.pos = { x: -22, y: -20 };
-  stepWorldSession(session, idle);
+test('map skill pads acquire on entry, re-entry upgrades, and survive JSON restore', () => {
+  const session = createMapSession();
+  teleportMapSession(session, { x: -22, y: -20 });
+  stepMapSession(session, idle);
   assert.equal(session.player.components.skillset?.skills.ember_ward.level, 1);
-  stepWorldSession(session, idle);
-  for (let i = 0; i < 120; i++) stepWorldSession(session, idle);
+  stepMapSession(session, idle);
+  for (let i = 0; i < 120; i++) stepMapSession(session, idle);
   assert.equal(session.player.components.skillset?.skills.ember_ward.level, 1, 'standing still does not repeatedly grant levels');
-  session.player.pos = { x: 0, y: 0 };
-  stepWorldSession(session, idle);
-  session.player.pos = { x: -22, y: -20 };
-  stepWorldSession(session, idle);
-  assert.equal(session.player.components.skillset?.skills.ember_ward.level, 2, 'leaving and re-entering is explicit reacquisition');
-});
 
-test('skill pads use destination-scene entry and do not duplicate acquisition after JSON restore', () => {
-  const catalog: SceneCatalog = {
-    initialSceneId: 'start',
-    scenes: [
-      {
-        id: 'start', label: 'Start',
-        bounds: { minX: -10, minY: -10, maxX: 10, maxY: 10 }, spawn: { x: 0, y: 0 },
-        portals: [{ id: 'to_destination', label: 'Destination', area: { shape: 'rect', x: 5, y: 0, w: 2, h: 2 }, toSceneId: 'destination', spawn: { x: 0, y: 0 } }],
-      },
-      {
-        id: 'destination', label: 'Destination',
-        bounds: { minX: -10, minY: -10, maxX: 10, maxY: 10 }, spawn: { x: 0, y: 0 },
-        zones: [{ id: 'destination_pad', label: 'Ember pad', area: { shape: 'rect', x: 0, y: 0, w: 4, h: 4 }, kind: 'skill', skillId: 'ember_ward' }],
-        portals: [{ id: 'to_start', label: 'Start', area: { shape: 'rect', x: 8, y: 8, w: 2, h: 2 }, toSceneId: 'start', spawn: { x: 0, y: 0 } }],
-      },
-    ],
-  };
-  const session = createWorldSession(catalog, { chunks: false });
-  const emberLevel = (s: typeof session): number => s.player.components.skillset?.skills.ember_ward?.level ?? 0;
-  session.player.pos = { x: 5, y: 0 };
-  stepWorldSession(session, idle);
-  assert.equal(session.currentSceneId, 'destination');
-  assert.equal(emberLevel(session), 0, 'the transition tick does not invent an extra entry');
-  stepWorldSession(session, idle);
-  assert.equal(emberLevel(session), 1, 'the destination spawn is a real zone entry');
-  stepWorldSession(session, idle);
-  assert.equal(emberLevel(session), 1);
-
-  const restored = worldSessionFromJSON(worldSessionToJSON(session), catalog);
-  stepWorldSession(restored, idle);
-  assert.equal(emberLevel(restored), 1, 'loading while standing still is not reacquisition');
-  restored.player.pos = { x: 8, y: 8 };
-  stepWorldSession(restored, idle);
-  assert.equal(restored.currentSceneId, 'start', 'the return portal really exits the destination scene');
-  stepWorldSession(restored, idle);
-  restored.player.pos = { x: 5, y: 0 };
-  stepWorldSession(restored, idle);
-  assert.equal(restored.currentSceneId, 'destination');
-  stepWorldSession(restored, idle);
-  assert.equal(emberLevel(restored), 2, 'a post-restore portal exit/re-entry is explicit reacquisition');
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  stepMapSession(restored, idle);
+  assert.equal(restored.player.components.skillset?.skills.ember_ward.level, 1, 'loading while standing still is not reacquisition');
+  teleportMapSession(restored, { x: -5, y: 5 });
+  stepMapSession(restored, idle);
+  teleportMapSession(restored, { x: -22, y: -20 });
+  stepMapSession(restored, idle);
+  assert.equal(restored.player.components.skillset?.skills.ember_ward.level, 2, 'leaving and re-entering is explicit reacquisition');
 });
 
 test('skill upgrades change folded ability data and unrelated pairs do not craft', () => {
@@ -256,7 +214,7 @@ test('skill progression and synergy state survive full session JSON restore', ()
   acquireSkill(session.player, session.defs, 'frost_bolt');
   const before = skillsetView(session.player);
   const multiplier = damageDealtMultiplier(session.player);
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
   assert.deepEqual(skillsetView(restored.player), before);
   assert.equal(restored.player.components.skillset?.synergyCrafts, 2);
   assert.ok(Math.abs(damageDealtMultiplier(restored.player) - multiplier) < 1e-9);

@@ -8,8 +8,8 @@ import { createSkeleton } from '../../engine/core/skeleton.js';
 import { BIPED_SKELETON, QUADRUPED_SKELETON } from '../../game/content/skeletons.js';
 import { assemblyViewParts } from '../../game/assembly-view.js';
 import { proceduralSkeletonPose } from '../../game/procedural-animation.js';
-import { createWorldSession, goToWorldScene } from '../../game/world.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
+import { createMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
 
 test('procedural animation: idle is neutral and moving biped swings opposite limbs', () => {
   assert.deepEqual(proceduralSkeletonPose(BIPED_SKELETON, { x: 0, y: 0 }, 0), { joints: {} });
@@ -69,9 +69,10 @@ test('procedural animation: flyer and crawler joint families are supported', () 
 });
 
 test('procedural animation: view pose changes without changing actor gameplay stats', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'trial');
-  const actor = session.world.actors.get('trial_guard_2')!;
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'trial_biped');
+  assert.equal(summoned.ok, true);
+  const actor = session.world.actors.get(summoned.id!)!;
   const idle = assemblyViewParts(actor, session.defs, 0)!;
   actor.vel = { x: 1, y: 0 };
   const moving = assemblyViewParts(actor, session.defs, 250)!;
@@ -79,6 +80,6 @@ test('procedural animation: view pose changes without changing actor gameplay st
     moving.find((part) => part.id === 'leg_left')?.offset,
     idle.find((part) => part.id === 'leg_left')?.offset,
   );
-  assert.equal(actor.hp, 80);
+  assert.equal(actor.hp, session.defs.actors.get(actor.defId)!.maxHp);
   assert.ok(actor.speed > 0, 'gameplay pursuit speed is independent of the view pose');
 });

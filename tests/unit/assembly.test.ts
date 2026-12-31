@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { validateActorDef, type ActorDef } from '../../engine/core/definitions.js';
 import { cloneEnemyAssembly, createEnemyAssembly, validateEnemyAssemblyDef, type EnemyAssemblyDef } from '../../engine/core/assembly.js';
 import { createActor } from '../../engine/sim/actor.js';
-import { WORLD_GUARD } from '../../game/content/scenes.js';
-import { createWorldSession, goToWorldScene } from '../../game/world.js';
-import { worldSessionView } from '../../game/world-view.js';
-import { placedEnemyCatalog } from './placed-enemy-catalog.js';
+import { MAP_GUARD } from '../../game/content/map.js';
+import { createMapSession } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
+import { mapSessionView } from '../../game/map-view.js';
 
 function assembly(): EnemyAssemblyDef {
   return {
@@ -40,7 +40,7 @@ function enemyDef(): ActorDef {
 test('assembly: valid primitive data passes actor validation and the pure constructor', () => {
   assert.deepEqual(validateEnemyAssemblyDef(assembly()), []);
   assert.deepEqual(validateActorDef(enemyDef()), []);
-  assert.deepEqual(validateActorDef(WORLD_GUARD), []);
+  assert.deepEqual(validateActorDef(MAP_GUARD), []);
   const source = assembly();
   const constructed = createEnemyAssembly(source);
   assert.notEqual(constructed, source);
@@ -85,17 +85,18 @@ test('assembly: actors without a definition keep the legacy view path', () => {
   assert.deepEqual(actor.components, {});
 });
 
-test('assembly: crossfire guard is constructed with original parts and exposed to views', () => {
-  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
-  goToWorldScene(session, 'trial');
-  const guard = session.world.actors.get('trial_guard_0')!;
+test('assembly: map debug guard is constructed with original parts and exposed to views', () => {
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'trial_guard');
+  assert.equal(summoned.ok, true);
+  const guard = session.world.actors.get(summoned.id!)!;
   assert.equal(guard.hp, 80);
   assert.ok(guard.speed > 0, 'ordinary enemies can pursue the player');
   const guardDef = session.defs.actors.get(guard.defId);
   assert.equal(guardDef.assembly?.parts.length, 6);
 
-  const view = worldSessionView(session);
-  const viewGuard = view.actors.find((actor) => actor.id === 'trial_guard_0')!;
+  const view = mapSessionView(session);
+  const viewGuard = view.actors.find((actor) => actor.id === guard.id)!;
   assert.equal(viewGuard.parts?.length, 6);
   assert.equal(viewGuard.ai, 'basic', 'compact label exposes the live AI profile');
   assert.equal(viewGuard.base, 'trial_guard_sentinel', 'compact label exposes the assembly base');
@@ -103,8 +104,9 @@ test('assembly: crossfire guard is constructed with original parts and exposed t
   assert.notEqual(viewGuard.parts, guardDef.assembly!.parts);
   assert.notEqual(viewGuard.parts![0].offset, guardDef.assembly!.parts[0].offset);
 
-  goToWorldScene(session, 'training');
-  const dummy = worldSessionView(session).actors.find((actor) => actor.id === 'training_dummy_0')!;
+  const dummySummon = summonMapDebugActor(session, 'training_dummy');
+  assert.equal(dummySummon.ok, true);
+  const dummy = mapSessionView(session).actors.find((actor) => actor.id === dummySummon.id)!;
   assert.equal(dummy.parts, undefined, 'unassembled enemies retain their placeholder rendering');
   assert.equal(dummy.ai, 'basic');
   assert.equal(dummy.base, 'training_dummy', 'unassembled actors use their definition as the base');

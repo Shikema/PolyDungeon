@@ -8,9 +8,9 @@ import { bossAttackEvent, executeEvent } from '../../engine/core/events.js';
 import { isInDanger, requestPhaseTransition, resetBossFight } from '../../engine/sim/boss.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT, FIELD_PATTERNS } from '../../game/content/field.js';
 import { createEliteArena, stepField } from '../../game/field.js';
-import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
-import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
-import { worldSessionView } from '../../game/world-view.js';
+import { createMapSession, enterMapArena, stepMapSession } from '../../game/map-session.js';
+import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
+import { mapSessionView } from '../../game/map-view.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -224,23 +224,23 @@ test('Q10: elite leash reset restores health without inventing a phase', () => {
 });
 
 test('Q10: elite world view and JSON round-trip preserve the controller and actor identity', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  goToWorldScene(session, 'elite');
-  const field = session.scenes.get('elite')!.field!;
+  const session = createMapSession();
+  enterMapArena(session, 'elite');
+  const field = session.arenas.get('elite')!;
   field.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
   field.ctl.forceNextPattern = 'spin_bar_cw';
-  stepWorldSession(session, idle);
+  stepMapSession(session, idle);
   assert.equal(field.ctl.attack?.patternId, 'spin_bar_cw');
 
-  const view = worldSessionView(session);
+  const view = mapSessionView(session);
   const eliteView = view.actors.find((actor) => actor.id === 'elite');
   assert.equal(eliteView?.kind, 'elite');
   assert.equal(eliteView?.name, 'ELITE');
   assert.equal(eliteView?.hp, field.boss.maxHp);
   assert.ok(view.hud.lines.some(([key, value]) => key === 'Elite' && value.includes('no boss phases')));
 
-  const restored = worldSessionFromJSON(worldSessionToJSON(session));
-  const restoredField = restored.scenes.get('elite')!.field!;
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  const restoredField = restored.arenas.get('elite')!;
   assert.equal(restoredField.boss.id, 'elite');
   assert.equal(restoredField.boss.kind, 'elite');
   assert.equal(restoredField.boss.phase, undefined);
@@ -248,17 +248,13 @@ test('Q10: elite world view and JSON round-trip preserve the controller and acto
   assert.equal(restoredField.ctl.attack?.patternId, 'spin_bar_cw');
 });
 
-test('Q10: version-1 snapshots without the elite scene receive a fresh additive arena', () => {
-  const session = createWorldSession(undefined, { chunks: false });
-  const snapshot = JSON.parse(worldSessionToJSON(session)) as { scenes: Record<string, unknown> };
-  delete snapshot.scenes.elite;
-  const restored = worldSessionFromJSON(JSON.stringify(snapshot));
-  const field = restored.scenes.get('elite')!.field!;
+test('Q10: elite arena is created directly without a scene catalog', () => {
+  const session = createMapSession();
+  assert.equal(session.arenas.size, 0);
+  enterMapArena(session, 'elite');
+  const field = session.arenas.get('elite')!;
   assert.equal(field.boss.kind, 'elite');
   assert.equal(field.boss.phase, undefined);
-  assert.equal(field.world.actors.has('player'), false, 'inactive fresh arena has no placeholder player');
-
-  goToWorldScene(restored, 'elite');
-  assert.equal(field.world.actors.get('player'), restored.player);
+  assert.equal(field.world.actors.get('player'), session.player);
   assert.equal(field.ctl.phaseLess, true);
 });
