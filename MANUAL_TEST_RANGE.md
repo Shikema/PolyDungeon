@@ -12,8 +12,9 @@
 
 ## Debug menu and HUD
 
-- Debug категории collapsible: **Map**, **Save / load**, **Simulation**, **Boss AI**, **Teleport (player)**, **Test actions**, **Debug summons**. На телефоне технические rows `Chunks`, `Zone`, `Dummies alive` и `Enemies` скрыты; их можно посмотреть в debug readout.
+- Debug категории collapsible: **Map**, **Save / load**, **Simulation**, **Camera**, **Boss AI**, **Teleport (player)**, **Test actions**, **Debug summons**. На телефоне технические rows `Chunks`, `Zone`, `Dummies alive` и `Enemies` скрыты; их можно посмотреть в debug readout.
 - **Simulation** содержит `Speed 0.25×` и `Speed 0.5×` для настоящего slow motion, а также `1×`, `2×`, `4×`, `8×` и **Pause / resume**.
+- **Camera → Distance** меняет только расстояние перспективной камеры в диапазоне `0.35×–3.00×`; default `0.90×` немного ближе прежнего, а **Reset camera** возвращает его. Близкий zoom следует за игроком; default и дальний zoom сохраняют framing сцены/арены. Угол камеры не становится изометрическим и не вращается.
 - **Boss AI / pattern controls** доступны в boss/elite arena и после debug-summoning AI actor в manual range: actor/profile, текущая фаза, eligible patterns, **Force next main**, **Force next background** и **Clear forced patterns**. Кнопки используют существующие debug hooks controller и не меняют AI правила или content allow-list.
 - **Test actions** дополнены **Damage enemy 25**, **Damage enemy pure 25** и **Clear player statuses**. Урон проходит через combat pipeline; очистка использует explicit `statusRemoveEvent` для активных статусов.
 - HP в HUD остаётся текстовым `current / max`. Большие actor nameplates, прямоугольные HP panels и health bars над врагами убраны по визуальному макету. Компактный четырёхстрочный actor-info label сохраняет live id, HP, AI profile и base/skeleton без прямоугольной подложки; metadata остаётся только для view/debug adapters. Строка `AI` в boss scene показывает текущий pattern и stage.

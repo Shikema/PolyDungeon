@@ -90,6 +90,9 @@ function main(): void {
   interface RendererLike {
     resize(): void;
     render(v: ViewState): void;
+    setCameraDistance(distance: number): void;
+    getCameraDistance(): number;
+    getCameraPosition(): { x: number; y: number; z: number };
   }
   // Always use the Three.js renderer, including on touch devices. Touch controls
   // are independent of the renderer. If WebGL initialization fails, the outer
@@ -281,6 +284,8 @@ function main(): void {
       acc = 0;
       last = performance.now();
     },
+    getCameraDistance: () => renderer.getCameraDistance(),
+    setCameraDistance: (distance) => renderer.setCameraDistance(distance),
     teleportTo: (x, y, sceneId) => {
       if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
       session.player.pos = { x, y };
@@ -491,6 +496,9 @@ function main(): void {
       restart(): void;
       goToScene(sceneId: string): void;
       getView(): ViewState;
+      getCameraDistance(): number;
+      setCameraDistance(distance: number): void;
+      getCameraPosition(): { x: number; y: number; z: number };
       save(): void;
       load(): void;
     };
@@ -501,6 +509,9 @@ function main(): void {
     restart,
     goToScene: (sceneId: string) => goToWorldScene(session, sceneId),
     getView: () => currentView(),
+    getCameraDistance: () => renderer.getCameraDistance(),
+    setCameraDistance: (distance: number) => renderer.setCameraDistance(distance),
+    getCameraPosition: () => renderer.getCameraPosition(),
     save: saveGame,
     load: loadGame,
   };

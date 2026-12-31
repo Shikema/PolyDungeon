@@ -4,6 +4,13 @@
 // It only calls public session APIs — no combat formulas live here.
 
 import type { ViewState } from './view-state.js';
+import {
+  CAMERA_DISTANCE_DEFAULT,
+  CAMERA_DISTANCE_MAX,
+  CAMERA_DISTANCE_MIN,
+  CAMERA_DISTANCE_STEP,
+  sanitizeCameraDistance,
+} from './render/camera-settings.js';
 
 export interface TeleportTarget {
   label: string;
@@ -42,6 +49,9 @@ export interface DebugMenuOptions {
   setPaused: (p: boolean) => void;
   getSpeed: () => number;
   setSpeed: (s: number) => void;
+  /** Optional user-controlled camera distance, independent of simulation state. */
+  getCameraDistance?: () => number;
+  setCameraDistance?: (distance: number) => void;
   /** Teleport the player to a world point, optionally changing scene first. */
   teleportTo: (x: number, y: number, sceneId?: string) => void;
   /** Named teleport targets (map-specific, provided by the entry point). */
@@ -82,6 +92,7 @@ const STATUSES = ['chilled', 'burning', 'frozen'];
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
 
 export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
+  let refreshCamera = (): void => {};
   const root = document.createElement('div');
   root.id = 'debug-menu';
   root.style.cssText = [
@@ -161,6 +172,41 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   btn(simSec, 'Pause / resume', () => opts.setPaused(!opts.isPaused()), () => opts.isPaused());
   for (const speed of SPEEDS) {
     btn(simSec, `Speed ${speed}×`, () => opts.setSpeed(speed), () => opts.getSpeed() === speed);
+  }
+
+  // ---- Camera ----
+  if (opts.getCameraDistance && opts.setCameraDistance) {
+    const cameraSec = section('Camera');
+    const label = document.createElement('label');
+    label.style.cssText = 'display:flex;align-items:center;gap:6px;margin:4px 2px;color:#cbd5e1';
+    label.appendChild(document.createTextNode('Distance'));
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = String(CAMERA_DISTANCE_MIN);
+    input.max = String(CAMERA_DISTANCE_MAX);
+    input.step = String(CAMERA_DISTANCE_STEP);
+    input.dataset.debugCameraDistance = 'true';
+    input.setAttribute('aria-label', 'Camera distance');
+    input.style.cssText = 'flex:1;min-width:80px;accent-color:#60a5fa';
+    const output = document.createElement('output');
+    output.style.cssText = 'min-width:42px;text-align:right;color:#93c5fd;font-variant-numeric:tabular-nums';
+    const sync = () => {
+      const value = sanitizeCameraDistance(opts.getCameraDistance!());
+      input.value = String(value);
+      output.textContent = `${value.toFixed(2)}×`;
+    };
+    refreshCamera = sync;
+    input.addEventListener('input', () => {
+      opts.setCameraDistance!(Number(input.value));
+      sync();
+    });
+    // Arrow keys adjust the slider without also moving the player.
+    input.addEventListener('keydown', (event) => event.stopPropagation());
+    input.addEventListener('keyup', (event) => event.stopPropagation());
+    label.append(input, output);
+    cameraSec.appendChild(label);
+    btn(cameraSec, 'Reset camera', () => opts.setCameraDistance!(CAMERA_DISTANCE_DEFAULT));
+    sync();
   }
 
   // ---- Boss AI ----
@@ -277,6 +323,7 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
       (scene ? `\nscene: ${scene}` : '') +
       (chunks ? ` · chunks: ${chunks}` : '') +
       (opts.getSaveStatus ? `\nsave: ${opts.getSaveStatus()}` : '');
+    refreshCamera();
     // Repaint active states.
     root.querySelectorAll('button').forEach((button) => {
       (button as HTMLButtonElement & { __paint?: () => void }).__paint?.();

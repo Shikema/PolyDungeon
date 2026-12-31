@@ -80,6 +80,42 @@ try {
   ok(boot.playerHp.includes('100 / 100'), 'HUD shows textual current/max player HP');
   ok(boot.chunksDisplay === 'none' && boot.zoneDisplay === 'none', 'phone HUD hides technical chunk/zone rows');
 
+  const camera = await page.evaluate(() => {
+    const input = document.querySelector('input[data-debug-camera-distance]');
+    if (!(input instanceof HTMLInputElement) || !window.__pd) return { found: false };
+    const before = window.__pd.getCameraDistance();
+    const set = (value) => {
+      input.value = String(value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return window.__pd.getCameraDistance();
+    };
+    const far = set(2.5);
+    const near = set(0.35);
+    set(before);
+    return { found: true, before, far, near, restored: window.__pd.getCameraDistance() };
+  });
+  ok(camera.found && camera.before === 0.9, 'camera defaults to a slightly closer distance');
+  ok(camera.found && camera.far === 2.5 && camera.near === 0.35 && camera.restored === camera.before, 'camera slider changes distance and restores it');
+
+  // Landscape near zoom must follow the hero rather than crop the scene centre.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(150);
+  await page.evaluate(() => window.__pd?.setCameraDistance(0.35));
+  await page.waitForTimeout(150);
+  const nearCamera = await page.evaluate(() => ({
+    position: window.__pd?.getCameraPosition(),
+    player: window.__pd ? { ...window.__pd.session.player.pos } : null,
+  }));
+  ok(
+    nearCamera.position && nearCamera.player
+      && Math.abs(nearCamera.position.x - nearCamera.player.x) < 0.001
+      && nearCamera.position.z > nearCamera.player.y,
+    'close camera follows the player in landscape',
+  );
+  await page.evaluate(() => window.__pd?.setCameraDistance(0.9));
+  await page.setViewportSize({ width: 420, height: 860 });
+  await page.waitForTimeout(150);
+
   // Diagnostics are transient and transparent to the game's pointer input.
   const notice = await page.evaluate(() => {
     window.__pd.save();

@@ -117,6 +117,7 @@ LIVE только там, где они явно подключены: debug-onl
 
 - Multi-scene JSON persistence, chunk loading and suspended-actor restoration.
 - Three.js runtime, primitive rendering, labels, HUD, debug menu and browser build.
+- Perspective camera has a user distance slider (`0.35×–3.00×`, default `0.90×`) with reset; close zoom follows the player, while the existing scene/court framing remains the default and high-overview baseline.
 - Large actor name/HP plates and health bars are not rendered over enemies, elites or bosses;
   compact four-line labels retain live id, HP, AI profile and base/skeleton without a rectangular background.
   HP remains textual in the HUD, while metadata remains available to view/debug adapters.
