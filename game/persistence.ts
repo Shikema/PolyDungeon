@@ -4,7 +4,7 @@
 // immutable services, while every mutable gameplay value is restored from the snapshot.
 
 import type { Actor } from '../engine/sim/actor.js';
-import type { BossController } from '../engine/sim/boss.js';
+import { createBossController, type BossController } from '../engine/sim/boss.js';
 import type { FlowField } from '../engine/sim/flowfield.js';
 import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import type { PerceptionState } from '../engine/sim/perception.js';
@@ -37,6 +37,8 @@ import type { SceneCatalog } from '../engine/core/scene.js';
 import {
   createWorldSession,
   currentWorldScene,
+  ensureSceneAiController,
+  reconcileWorldSceneStatuses,
   updateWorldChunks,
   type WorldSceneInstance,
   type WorldSession,
@@ -194,7 +196,10 @@ export function restoreSimulationState(sim: Simulation, saved: SavedSimulation):
 }
 
 /** Controller configuration is supplied by the fresh field; mutable state is saved. */
-export type SavedBossController = Omit<BossController, 'defs'>;
+export type SavedBossController = Omit<BossController, 'defs' | 'patternIds'> & {
+  /** Older snapshots predate content-owned pattern allow-lists. */
+  patternIds?: string[] | null;
+};
 
 function serializeController(controller: BossController): SavedBossController {
   const { defs: _defs, ...state } = controller;
@@ -271,6 +276,8 @@ function restoreFieldState(instance: WorldSceneInstance, saved: SavedFieldState,
 export interface SavedSceneState {
   world: SavedWorld;
   targetIds: string[];
+  /** Scene-owned ordinary/debug pattern controllers; absent in older snapshots. */
+  aiControllers?: Array<{ actorId: string; controller: SavedBossController }>;
   actorOrder: string[];
   suspendedActors: SerializedActor[];
   suspendedSummons: SummonInstance[];
@@ -285,6 +292,10 @@ function serializeSceneState(instance: WorldSceneInstance): SavedSceneState {
   return {
     world: serializeWorldState(instance.world),
     targetIds: instance.targets.map((target) => target.id),
+    aiControllers: [...instance.aiControllers.entries()].map(([actorId, controller]) => ({
+      actorId,
+      controller: serializeController(controller),
+    })),
     actorOrder: [...instance.actorOrder],
     suspendedActors: [...instance.suspendedActors.values()].map(serializeActor),
     suspendedSummons: cloneJson([...instance.suspendedSummons.values()]),
@@ -319,8 +330,36 @@ function restoreSceneState(instance: WorldSceneInstance, saved: SavedSceneState)
   removeActor(instance.world, 'player');
   instance.suspendedActors.delete('player');
 
+  const actors = actorMap(instance);
+  instance.aiControllers = new Map();
   if (!instance.field) {
-    const actors = actorMap(instance);
+    // Restore mutable controller state separately from immutable definitions. The
+    // optional actor argument also supports controllers whose chunk is suspended.
+    for (const entry of saved.aiControllers ?? []) {
+      const actor = actors.get(entry.actorId);
+      if (!actor) continue;
+      const def = instance.defs.actors.tryGet(actor.defId);
+      if (!def?.ai || (actor.kind !== 'enemy' && actor.kind !== 'boss' && actor.kind !== 'elite')) continue;
+      const profile = def.ai.profile ?? 'basic';
+      const patternIds = def.ai.patternIds ? [...def.ai.patternIds] : null;
+      const controller = createBossController(instance.world, {
+        bossId: actor.id,
+        defs: instance.defs,
+        actor,
+        aiProfile: profile,
+        patternIds: patternIds ?? undefined,
+      });
+      restoreController(controller, entry.controller);
+      // Definitions own immutable AI configuration; snapshots restore mutable cast
+      // and memory state, not a stale allow-list/profile from an older content version.
+      controller.aiProfile = profile;
+      controller.patternIds = patternIds;
+      if (actor.kind === 'enemy' && !controller.phaseLess) actor.phase = controller.current;
+      instance.aiControllers.set(actor.id, controller);
+    }
+    // Version-1 snapshots predate scene-owned AI controllers. Rehydrate those
+    // controllers from fresh definitions instead of dropping their live behavior.
+    for (const actor of actors.values()) ensureSceneAiController(instance, actor);
     instance.targets = saved.targetIds.map((id) => {
       const actor = actors.get(id);
       if (!actor) throw new Error(`restoreSceneState: missing target '${id}' in '${instance.def.id}'`);
@@ -346,6 +385,9 @@ export interface WorldSessionSnapshot {
 /** Capture every scene, including actors currently suspended by chunk unloading. */
 export function serializeWorldSession(session: WorldSession): WorldSessionSnapshot {
   updateWorldChunks(session);
+  // A save is a shared-clock snapshot too. Reconcile inactive statuses before
+  // capturing them, without advancing active-scene timers a second time.
+  reconcileWorldSceneStatuses(session);
   const scenes: Record<string, SavedSceneState> = {};
   for (const [id, instance] of session.scenes) {
     if (instance.def.id === MANUAL_SCENE_ID) tickManualDeformation(instance.world);
@@ -454,6 +496,9 @@ export function deserializeWorldSession(
   session.flags = cloneJson(snapshot.flags);
   session.chunkLoading = snapshot.chunkLoading;
   session.chunkRadius = snapshot.chunkRadius;
+  // Older snapshots may have inactive scene clocks from before per-step
+  // reconciliation. Catch those scenes up once before restoring their registries.
+  reconcileWorldSceneStatuses(session);
   updateWorldChunks(session);
   return session;
 }

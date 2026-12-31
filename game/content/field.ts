@@ -462,7 +462,15 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
       farAt: 16,
       cooldownMs: 5000,
       intents: { hook: 1.4, zone: 0.35 },
-      followUp: { patternId: 'cleave', onlyIfPulled: true },
+      // Live recursive plan: a successful hook answers with CLEAVE. If the player
+      // was disabled while that answer resolves, QUAKE is armed as the next step.
+      // The condition keeps the ordinary hook → cleave behavior unchanged when the
+      // player is mobile, while making `followUp.next` reachable in the real fight.
+      followUp: {
+        patternId: 'cleave',
+        onlyIfPulled: true,
+        next: { patternId: 'quake', onlyIfFrozen: true, ttlMs: 4000 },
+      },
     },
     hint: 'HOOK — dodge the line or hide behind a pillar!',
   },

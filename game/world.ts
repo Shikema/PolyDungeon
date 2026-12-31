@@ -6,7 +6,7 @@
 
 import { createDefinitionSet, type DefinitionSet } from '../engine/core/definitions.js';
 import type { CombatPipeline } from '../engine/core/combat-contracts.js';
-import { createCombatPipeline } from '../engine/core/combat.js';
+import { collectDotTicks, commitStatusTimers, createCombatPipeline } from '../engine/core/combat.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
@@ -24,7 +24,13 @@ import { invalidateActorGrid } from '../engine/sim/collision.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, expireSummons, tickSummons } from '../engine/sim/summons.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
-import { resetBossFight } from '../engine/sim/boss.js';
+import {
+  activeAttacks,
+  createBossController,
+  resetBossFight,
+  tickBoss,
+  type BossController,
+} from '../engine/sim/boss.js';
 import { tickManualDeformation } from './manual-deformation.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
@@ -50,12 +56,15 @@ import {
   WORLD_STATUSES,
 } from './content/scenes.js';
 import { WORLD_SKELETONS } from './content/skeletons.js';
+import { FIELD_PATTERNS } from './content/field.js';
 
 export interface WorldSceneInstance {
   def: SceneDef;
   world: World;
   /** Enemy actors placed in this scene; their state survives scene transitions. */
   targets: Actor[];
+  /** Live pattern-AI controllers owned by debug-summoned or explicitly placed actors. */
+  aiControllers: Map<string, BossController>;
   /** Per-zone effect timers, index-aligned with def.zones. */
   zoneTimers: number[];
   /** Definitions and pipeline used by this scene (the boss arena has its own set). */
@@ -109,6 +118,53 @@ export function currentWorldScene(s: WorldSession): WorldSceneInstance {
   return scene;
 }
 
+/**
+ * Attach the scene-owned pattern controller for an actor whose definition opts into
+ * AI. The actor may be chunk-suspended during restore; `actor` is then supplied
+ * explicitly while the fresh definition set remains the source of content config.
+ */
+export function ensureSceneAiController(instance: WorldSceneInstance, actor: Actor): BossController | undefined {
+  const def = instance.defs.actors.tryGet(actor.defId);
+  if (!def?.ai || (actor.kind !== 'enemy' && actor.kind !== 'boss' && actor.kind !== 'elite')) return undefined;
+  const existing = instance.aiControllers.get(actor.id);
+  if (existing) return existing;
+  const controller = createBossController(instance.world, {
+    bossId: actor.id,
+    defs: instance.defs,
+    actor,
+    aiProfile: def.ai.profile ?? 'basic',
+    patternIds: def.ai.patternIds,
+  });
+  instance.aiControllers.set(actor.id, controller);
+  actor.components.ai = { controllerId: actor.id };
+  return controller;
+}
+
+/** Reconcile controllers after chunk loading, debug spawning, or snapshot restore. */
+export function syncSceneAiControllers(instance: WorldSceneInstance): void {
+  const actors = new Map(instance.suspendedActors);
+  for (const actor of instance.world.actors.values()) actors.set(actor.id, actor);
+  for (const id of [...instance.aiControllers.keys()]) {
+    if (!actors.has(id)) instance.aiControllers.delete(id);
+  }
+  for (const actor of actors.values()) ensureSceneAiController(instance, actor);
+}
+
+/** A pattern cast roots its owner; recovery remains a deliberate repositioning window. */
+export function sceneEnemyCanMove(instance: WorldSceneInstance, actor: Actor): boolean {
+  const controller = instance.aiControllers.get(actor.id);
+  if (!controller) return true;
+  return activeAttacks(controller).every((attack) => attack.stage === 'recovery');
+}
+
+/** Tick only live actors; suspended/inactive scene AI remains paused with its actor. */
+export function tickSceneAiControllers(instance: WorldSceneInstance): void {
+  for (const controller of instance.aiControllers.values()) {
+    if (!instance.world.actors.has(controller.bossId)) continue;
+    tickBoss(instance.world, controller, FIXED_STEP_MS, instance.pipe);
+  }
+}
+
 function makeSceneInstances(
   catalog: SceneCatalog,
   defs: DefinitionSet,
@@ -141,10 +197,11 @@ function makeSceneInstances(
     const chunkSize = def.id === BOSS_SCENE_ID || def.id === ELITE_SCENE_ID
       ? Math.max(width, height)
       : options.chunkSize ?? 12;
-    scenes.set(def.id, {
+    const instance: WorldSceneInstance = {
       def,
       world,
       targets,
+      aiControllers: new Map(),
       zoneTimers: (def.zones ?? []).map(() => 0),
       defs,
       pipe,
@@ -154,7 +211,9 @@ function makeSceneInstances(
       suspendedSummons: new Map(),
       suspendedPulls: [],
       suspendedKnockbacks: [],
-    });
+    };
+    scenes.set(def.id, instance);
+    syncSceneAiControllers(instance);
   });
   return scenes;
 }
@@ -206,6 +265,7 @@ export function createWorldSession(
   for (const ability of WORLD_ABILITIES) defs.abilities.register(ability);
   for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of WORLD_ACTOR_DEFS) defs.actors.register(actor);
+  for (const pattern of FIELD_PATTERNS) defs.bossPatterns.register(pattern);
   const referenceErrors = defs.validateReferences();
   for (const scene of catalog.scenes) {
     for (const placement of scene.actors ?? []) {
@@ -362,6 +422,7 @@ export function updateWorldChunks(s: WorldSession): void {
   const instance = currentWorldScene(s);
   syncActorOrder(instance);
   if (!s.chunkLoading) {
+    syncSceneAiControllers(instance);
     reorderWorldActors(instance);
     return;
   }
@@ -382,6 +443,7 @@ export function updateWorldChunks(s: WorldSession): void {
     instance.suspendedActors.delete(actor.id);
   }
   restoreSuspendedRegistries(instance);
+  syncSceneAiControllers(instance);
   reorderWorldActors(instance);
 }
 
@@ -434,10 +496,82 @@ function expireSceneSummons(scene: WorldSceneInstance): void {
   }
 }
 
-function syncSceneClocks(s: WorldSession): void {
+/**
+ * Advance only status/DoT timers for an inactive scene. Movement, pursuit and pattern
+ * casts stay paused, but absolute-time status lifecycle follows the shared session
+ * clock just like summon and manual-deformation TTLs. A temporary combat view includes
+ * suspended actors and the shared player so DoT uses the same source/target modifiers;
+ * scene membership is unchanged and the player's timers are not advanced here.
+ */
+function advanceInactiveSceneStatuses(scene: WorldSceneInstance, elapsedMs: number, player: Actor): void {
+  if (!(elapsedMs > 0)) return;
+  const actorsById = new Map<string, Actor>();
+  for (const actor of scene.world.actors.values()) actorsById.set(actor.id, actor);
+  for (const actor of scene.suspendedActors.values()) {
+    if (!actorsById.has(actor.id)) actorsById.set(actor.id, actor);
+  }
+  // The shared player is combat context only. The active simulation owns its timers.
+  actorsById.set(player.id, player);
+  const order = new Map(scene.actorOrder.map((id, index) => [id, index]));
+  const actors = [...actorsById.values()]
+    .filter((actor) => actor.id !== player.id && actor.alive && actor.components.statuses?.some((status) => status.remainingMs > 0))
+    .sort((a, b) => {
+      const ai = order.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+      const bi = order.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+      return ai - bi || a.id.localeCompare(b.id);
+    });
+  if (actors.length === 0) return;
+
+  // Resolve against a shallow combat view, not by loading suspended actors into the
+  // scene. Actor objects are shared, so damage/status mutations persist, while the
+  // scene's live/suspended membership and actor order remain untouched.
+  const combatWorld: World = { ...scene.world, actors: new Map(actorsById) };
+  // Use the same whole fixed steps as the active simulation. Subtracting two
+  // floating-point clocks can otherwise turn one 60 Hz step into a slightly
+  // shorter/longer step and emit a DoT tick on a different boundary.
+  const rawSteps = elapsedMs / FIXED_STEP_MS;
+  const nearestSteps = Math.round(rawSteps);
+  const onFixedStepBoundary = nearestSteps > 0 && Math.abs(rawSteps - nearestSteps) < 1e-7;
+  let wholeSteps = onFixedStepBoundary ? nearestSteps : Math.floor(rawSteps);
+  let remaining = onFixedStepBoundary ? 0 : elapsedMs - wholeSteps * FIXED_STEP_MS;
+  if (remaining < 0) remaining = 0;
+  while (wholeSteps > 0 || remaining > 0) {
+    const hasActiveStatus = actors.some((actor) =>
+      actor.alive && actor.components.statuses?.some((status) => status.remainingMs > 0));
+    if (!hasActiveStatus) break;
+    const dtMs = wholeSteps > 0 ? FIXED_STEP_MS : Math.min(FIXED_STEP_MS, remaining);
+    scene.world.timeMs += dtMs;
+    combatWorld.timeMs = scene.world.timeMs;
+    for (const actor of actors) {
+      if (!actor.alive || !actor.components.statuses?.some((status) => status.remainingMs > 0)) continue;
+      const ticks = collectDotTicks(actor, dtMs);
+      for (const tick of ticks) scene.pipe.resolveEvent(combatWorld, tick);
+      commitStatusTimers(actor, dtMs);
+    }
+    if (wholeSteps > 0) wholeSteps -= 1;
+    else remaining -= dtMs;
+  }
+}
+
+/**
+ * Bring every inactive scene's status lifecycle up to the shared session clock.
+ * The active scene is deliberately excluded: stepFixed/stepField already advanced
+ * its statuses, so reconciling it here would apply DoT ticks twice.
+ */
+export function reconcileWorldSceneStatuses(s: WorldSession): void {
+  const active = currentWorldScene(s);
   const now = s.world.timeMs;
   for (const scene of s.scenes.values()) {
+    if (scene === active) continue;
+    const elapsedMs = Math.max(0, now - scene.world.timeMs);
+    advanceInactiveSceneStatuses(scene, elapsedMs, s.player);
     scene.world.timeMs = now;
+  }
+}
+
+function syncSceneClocks(s: WorldSession): void {
+  reconcileWorldSceneStatuses(s);
+  for (const scene of s.scenes.values()) {
     expireSceneSummons(scene);
     // Manual deformation is scene-local, but its TTL follows the shared session
     // clock while the player is elsewhere. Expire it before the scene is shown again.
@@ -542,6 +676,7 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
     field.player = s.player;
     field.attackCooldownMs = s.attackCooldownMs;
     stepField(field, commands);
+    reconcileWorldSceneStatuses(s);
     s.attackCooldownMs = field.attackCooldownMs;
     s.flags.playerDead = field.flags.playerDead;
     s.flags.won = field.flags.won;
@@ -555,10 +690,15 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
 
   enqueueCommands(s.sim, commands);
   stepFixed(s.sim, FIXED_STEP_MS);
+  reconcileWorldSceneStatuses(s);
   if (active.def.id === MANUAL_SCENE_ID) tickManualDeformation(s.world);
-  // Regular scenes use the same simple pursuit as field test sites. Boss/elite
-  // arenas delegate to stepField so their fight/leash ownership stays authoritative.
-  tickEnemyMovement(s.world, FIXED_STEP_MS);
+  // Regular scenes use simple pursuit plus each debug actor's own pattern controller.
+  // Boss/elite arenas delegate to stepField so their fight/leash ownership stays
+  // authoritative. A live telegraph/active cast roots only its owning actor.
+  tickEnemyMovement(s.world, FIXED_STEP_MS, {
+    canMove: (actor) => sceneEnemyCanMove(active, actor),
+  });
+  tickSceneAiControllers(active);
   tickPulls(s.world, FIXED_STEP_MS);
   tickKnockbacks(s.world, FIXED_STEP_MS);
   if (s.attackCooldownMs > 0) s.attackCooldownMs = Math.max(0, s.attackCooldownMs - FIXED_STEP_MS);

@@ -14,11 +14,15 @@ import {
   FIELD_ABILITIES,
   FIELD_BOSS,
   FIELD_DUMMY,
+  FIELD_PATTERNS,
   FIELD_SUMMONS,
   bossCourtObstacles,
 } from './field.js';
 import { WORLD_BIPED, WORLD_CRAWLER, WORLD_FLYER, WORLD_QUADRUPED } from './skeletons.js';
 import { CURSE_BLESS_STATUSES } from './statuses.js';
+import { basicAi } from './ai.js';
+
+export { WORLD_BASIC_PATTERN_IDS } from './ai.js';
 
 export const BOSS_SCENE_ID = 'boss';
 export const ELITE_SCENE_ID = 'elite';
@@ -41,6 +45,7 @@ export const WORLD_DUMMY: ActorDef = {
   maxHp: 60,
   radius: 0.6,
   speed: 1.8,
+  ai: basicAi(),
 };
 
 export const WORLD_GUARD: ActorDef = {
@@ -50,6 +55,7 @@ export const WORLD_GUARD: ActorDef = {
   maxHp: 80,
   radius: 0.7,
   speed: 2.4,
+  ai: basicAi(),
   // Original primitive geometry and palette for PolyDungeon; no external model/assets.
   assembly: createEnemyAssembly({
     id: 'trial_guard_sentinel',
@@ -82,18 +88,27 @@ export const WORLD_GUARD: ActorDef = {
   }),
 };
 
+/** World-only wrapper: the legacy field dummy remains definition-identical. */
+export const WORLD_LEGACY_DUMMY: ActorDef = { ...FIELD_DUMMY, ai: basicAi() };
+
+/** Debug boss entity uses the real full profile and the authored recursive chains. */
+export const WORLD_WARDEN: ActorDef = {
+  ...FIELD_BOSS,
+  ai: { profile: 'full', patternIds: FIELD_PATTERNS.map((pattern) => pattern.id) },
+};
+
 export const WORLD_ACTOR_DEFS: ActorDef[] = [
   WORLD_PLAYER,
   WORLD_DUMMY,
+  WORLD_LEGACY_DUMMY,
   WORLD_GUARD,
   WORLD_BIPED,
   WORLD_QUADRUPED,
   WORLD_FLYER,
   WORLD_CRAWLER,
-  // Reuse the existing boss and summon entities in the manual test range. The
-  // legacy boss scene still uses its own FieldSession definitions/controller.
-  FIELD_BOSS,
-  FIELD_DUMMY,
+  // Reuse the existing boss and summon entities through the manual debug buttons.
+  // The legacy boss scene still uses its own FieldSession definitions/controller.
+  WORLD_WARDEN,
   ...FIELD_SUMMONS,
 ];
 
@@ -217,12 +232,12 @@ const training: SceneDef = {
       removesStatusIds: ['chilled', 'frozen'],
       applyEveryMs: 700,
     },
-    { id: 'training_dummies', label: 'Dummy range · auto-attack', area: { shape: 'rect', x: 0, y: 7, w: 20, h: 8 }, kind: 'info' },
+    { id: 'training_dummies', label: 'Status practice · enemies via debug', area: { shape: 'rect', x: 0, y: 7, w: 20, h: 8 }, kind: 'info' },
     { id: 'training_safe', label: 'Safe practice island', area: { shape: 'circle', x: 0, y: 7, radius: 3 }, kind: 'safe' },
   ],
   labels: [
     { id: 'training_title', text: 'TRAINING RANGE', pos: { x: 0, y: -13 }, color: '#fbbf24', size: 1.2 },
-    { id: 'training_range_sign', text: 'DUMMY RANGE · AUTO-ATTACK', pos: { x: 0, y: 11 }, color: '#94a3b8', size: 0.8 },
+    { id: 'training_range_sign', text: 'STATUS PRACTICE · DEBUG ENEMIES IN MANUAL', pos: { x: 0, y: 11 }, color: '#94a3b8', size: 0.8 },
     { id: 'training_cover_sign', text: 'COVER', pos: { x: -4, y: 1 }, color: '#94a3b8', size: 0.7 },
   ],
   portals: [
@@ -238,11 +253,8 @@ const training: SceneDef = {
     { id: 'training_cover_west', minX: -2, minY: -1, maxX: -1, maxY: 3 },
     { id: 'training_cover_east', minX: 1, minY: -1, maxX: 2, maxY: 3 },
   ],
-  actors: [
-    { id: 'training_dummy_0', defId: 'training_dummy', pos: { x: -6, y: 7 } },
-    { id: 'training_dummy_1', defId: 'training_dummy', pos: { x: 0, y: 7 } },
-    { id: 'training_dummy_2', defId: 'training_dummy', pos: { x: 6, y: 7 } },
-  ],
+  // Ordinary enemies are intentionally not placed here. Use the manual range's
+  // debug summon buttons when pattern-AI testing is needed.
 };
 
 const trial: SceneDef = {
@@ -275,12 +287,8 @@ const trial: SceneDef = {
     },
   ],
   obstacles: [{ id: 'trial_cover', minX: -5, minY: -5, maxX: -4, maxY: 5 }],
-  actors: [
-    // Keep placement IDs stable for saves and existing scene tests.
-    { id: 'trial_guard_0', defId: 'trial_guard', pos: { x: 12, y: -6 } },
-    { id: 'trial_guard_1', defId: 'trial_quadruped', pos: { x: 12, y: 6 } },
-    { id: 'trial_guard_2', defId: 'trial_biped', pos: { x: 0, y: -9 } },
-  ],
+  // The crossfire trial is an environmental mechanics scene, not an enemy spawn.
+  // Ordinary enemies are available only through manual debug summoning.
 };
 
 const manual: SceneDef = {
@@ -322,16 +330,16 @@ const manual: SceneDef = {
       kind: 'safe',
     },
     { id: 'manual_practice_safe', label: 'Safe practice island', area: { shape: 'circle', x: -23, y: 10, radius: 3 }, kind: 'safe' },
-    { id: 'manual_dummies', label: 'Existing enemy roster', area: { shape: 'rect', x: 0, y: 2, w: 16, h: 12 }, kind: 'info' },
+    { id: 'manual_dummies', label: 'Debug AI roster · summon enemies', area: { shape: 'rect', x: 0, y: 2, w: 16, h: 12 }, kind: 'info' },
     { id: 'manual_summons', label: 'Debug summon pad · existing summons', area: { shape: 'rect', x: -18, y: -10, w: 16, h: 10 }, kind: 'info' },
-    { id: 'manual_boss_entity', label: 'Boss entity · simple pursuit', area: { shape: 'circle', x: 22, y: -10, radius: 5 }, kind: 'info' },
+    { id: 'manual_boss_entity', label: 'Debug boss · full pattern AI', area: { shape: 'circle', x: 22, y: -10, radius: 5 }, kind: 'info' },
   ],
   labels: [
     { id: 'manual_title', text: 'MANUAL TEST RANGE', pos: { x: 0, y: -22 }, color: '#fbbf24', size: 1.2 },
     { id: 'manual_status_sign', text: 'CHILL · BURN · FROZEN', pos: { x: 0, y: 21 }, color: '#93c5fd', size: 0.8 },
-    { id: 'manual_roster_sign', text: 'EXISTING ENEMIES · AUTO-ATTACK', pos: { x: 0, y: -5 }, color: '#94a3b8', size: 0.7 },
+    { id: 'manual_roster_sign', text: 'DEBUG AI · SUMMON FROM MENU', pos: { x: 0, y: -5 }, color: '#94a3b8', size: 0.7 },
     { id: 'manual_summon_sign', text: 'DEBUG SUMMONS', pos: { x: -18, y: -17 }, color: '#fbbf24', size: 0.8 },
-    { id: 'manual_boss_sign', text: 'BOSS ENTITY · SIMPLE PURSUIT', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
+    { id: 'manual_boss_sign', text: 'DEBUG BOSS · RECURSIVE CHAINS', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
     { id: 'manual_cover_sign', text: 'COVER', pos: { x: -12, y: 5 }, color: '#94a3b8', size: 0.7 },
     { id: 'manual_deformation_sign', text: 'DEFORMATION BAY · TEMP WALL TTL', pos: { x: -20, y: 6 }, color: '#fbbf24', size: 0.65 },
   ],
@@ -348,18 +356,8 @@ const manual: SceneDef = {
     { id: 'manual_cover_west', minX: -14, minY: -2, maxX: -10, maxY: 2 },
     { id: 'manual_cover_south', minX: -1, minY: -9, maxX: 1, maxY: -7 },
   ],
-  actors: [
-    { id: 'manual_dummy_0', defId: 'training_dummy', pos: { x: -5, y: 0 } },
-    { id: 'manual_legacy_dummy_0', defId: 'dummy', pos: { x: -5, y: -3 } },
-    { id: 'manual_guard_0', defId: 'trial_guard', pos: { x: 0, y: 0 } },
-    { id: 'manual_biped_0', defId: 'trial_biped', pos: { x: 5, y: 0 } },
-    { id: 'manual_quadruped_0', defId: 'trial_quadruped', pos: { x: -5, y: 5 } },
-    { id: 'manual_flyer_0', defId: 'trial_flyer', pos: { x: 0, y: 5 } },
-    { id: 'manual_crawler_0', defId: 'trial_crawler', pos: { x: 5, y: 5 } },
-    // This entity has no pattern controller in a regular scene; it uses the same
-    // simple pursuit as other enemies. The real boss AI remains in the boss scene.
-    { id: 'manual_boss_0', defId: 'warden', pos: { x: 22, y: -10 } },
-  ],
+  // Empty by design: the debug menu is the only source of ordinary enemies and
+  // the manual warden. Each summoned actor receives its own live AI controller.
 };
 
 const boss: SceneDef = {

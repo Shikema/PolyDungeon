@@ -14,9 +14,10 @@ import { summonDebugActor } from '../../game/debug-content.js';
 import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS, MANUAL_ENEMY_DEF_IDS, MANUAL_SUMMON_DEF_IDS } from '../../game/content/manual.js';
 import { FIELD_SUMMONS } from '../../game/content/field.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 function manualSession(): WorldSession {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'manual');
   session.player.pos = { x: -18, y: -10 };
   return session;
@@ -41,7 +42,7 @@ function close(actual: number, expected: number): void {
 }
 
 test('cursed/blessed: selected multipliers, 10s duration and refresh-only policy are content', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   const cursed = session.defs.statuses.get('cursed');
   const blessed = session.defs.statuses.get('blessed');
   assert.deepEqual(cursed.modifiers, { damageDealtMult: 0.8, damageTakenMult: 1.3 });
@@ -194,6 +195,11 @@ test('persistence: version-1 saves without the additive manual scene still load'
   delete snapshot.scenes.manual;
   const restored = worldSessionFromJSON(JSON.stringify(snapshot));
   assert.equal(restored.currentSceneId, 'hub');
-  assert.ok(restored.scenes.has('manual'));
-  assert.ok(restored.scenes.get('manual')!.targets.length > 0);
+  const manual = restored.scenes.get('manual');
+  assert.ok(manual);
+  assert.equal(manual.targets.length, 0, 'the fresh additive scene has no ordinary enemy placements');
+  goToWorldScene(restored, 'manual');
+  const summoned = summonDebugActor(restored, 'training_dummy');
+  assert.equal(summoned.ok, true);
+  assert.ok(restored.world.actors.has(summoned.id!), 'the debug roster can spawn AI-test actors');
 });

@@ -27,6 +27,9 @@ export interface DebugAiPattern {
 }
 
 export interface DebugAiState {
+  /** Live actor whose controller is currently exposed by the debug controls. */
+  actorId?: string;
+  profile?: 'basic' | 'full';
   phase: string;
   forcedMain: string | null;
   forcedBackground: string | null;
@@ -219,8 +222,8 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
     if (forceBackgroundBtn) forceBackgroundBtn.disabled = !available;
     if (clearForcedBtn) clearForcedBtn.disabled = !state;
     aiNote.textContent = state
-      ? `phase: ${state.phase}\nforced main: ${state.forcedMain ?? '—'} · forced background: ${state.forcedBackground ?? '—'}`
-      : 'Boss AI: no active boss controller in this scene.';
+      ? `${state.actorId ? `actor: ${state.actorId} · ${state.profile ?? 'pattern'}\n` : ''}phase: ${state.phase}\nforced main: ${state.forcedMain ?? '—'} · forced background: ${state.forcedBackground ?? '—'}`
+      : 'Pattern AI: no active boss/debug controller in this scene.';
   }
 
   // ---- Teleport ----

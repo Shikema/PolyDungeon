@@ -20,6 +20,7 @@ import { statusApplyEvent } from '../../engine/core/events.js';
 import { tickSceneZoneEffects } from '../../engine/sim/scene-effects.js';
 import { navigationPoint, resolveMove, segmentBlocked } from '../../engine/sim/collision.js';
 import { spawnSummons } from '../../engine/sim/summons.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -152,7 +153,7 @@ test('world: replacement map starts in hub and exposes scene view', () => {
 });
 
 test('world: playground view frames scenes and presents retained actors without activating them', () => {
-  const session = createWorldSession(undefined, { chunkRadius: 0 });
+  const session = createWorldSession(placedEnemyCatalog(), { chunkRadius: 0 });
   goToWorldScene(session, 'training');
   const instance = session.scenes.get('training')!;
   assert.equal(instance.world.actors.has('training_dummy_0'), false, 'distant actor starts suspended');
@@ -188,7 +189,7 @@ test('world: playground view frames scenes and presents retained actors without 
 });
 
 test('world: portal transfers player and preserves scene actor state', () => {
-  const session = createWorldSession();
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'training');
   const dummy = session.targets.find((target) => target.id === 'training_dummy_0')!;
   dummy.hp = 17;
@@ -317,7 +318,7 @@ test('world: safe core suppresses danger damage, danger zone still hurts', () =>
 });
 
 test('world: auto-attack damages a nearby training dummy', () => {
-  const session = createWorldSession();
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'training');
   const dummy = session.targets.find((target) => target.id === 'training_dummy_1')!;
   const before = dummy.hp;
@@ -331,7 +332,7 @@ test('world: auto-attack damages a nearby training dummy', () => {
 });
 
 test('world: slash cooldown continues across a positioned scene return', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'training');
   const dummy = session.targets.find((target) => target.id === 'training_dummy_1')!;
   session.player.pos = { x: 0, y: 9 };
@@ -407,7 +408,7 @@ test('world: legacy boss arena arms, telegraphs and leashes through the scene lo
 });
 
 test('world: boss pits are dark depth-styled views with no collision or damage side effects', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, BOSS_SCENE_ID);
   const bossScene = session.scenes.get(BOSS_SCENE_ID)!;
   assert.equal(bossScene.def.pits?.length, 2);
@@ -450,7 +451,7 @@ test('world: boss pits are dark depth-styled views with no collision or damage s
 });
 
 test('world: hundreds of dead enemies stay in state but do not accumulate in the rendered view', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'training');
   const instance = session.scenes.get('training')!;
   const template = instance.targets[0];

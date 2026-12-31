@@ -312,6 +312,14 @@ export interface SummonSpec {
 // Actor definitions (data for enemies/bosses; live state lives in engine/sim/actor)
 // ---------------------------------------------------------------------------
 
+/** Optional bounded pattern-AI configuration for an actor definition. */
+export interface ActorAiDef {
+  /** `basic` scores distance/usage only; `full` also evaluates intents and chains. */
+  profile?: 'basic' | 'full';
+  /** Optional allow-list of registered boss-pattern ids for this actor. */
+  patternIds?: string[];
+}
+
 export interface ActorDef {
   id: string;
   kind: ActorKind;
@@ -320,6 +328,8 @@ export interface ActorDef {
   radius: number; // > 0
   speed: number; // >= 0
   abilityIds?: string[];
+  /** Opt-in live pattern AI. Ordinary enemies use the basic profile; bosses may use full. */
+  ai?: ActorAiDef;
   /** Damage types this actor is immune to. Ordinary immunity remains effective. */
   immuneTo?: DamageType[];
   /** Explicit initial phase id. REQUIRED for kind 'boss'; omitted for phase-less elites. */
@@ -352,6 +362,21 @@ export function validateActorDef(def: unknown): string[] {
   if (d.abilityIds !== undefined) {
     if (!Array.isArray(d.abilityIds) || d.abilityIds.some((s) => typeof s !== 'string' || s.length === 0)) {
       errs.push('abilityIds must be an array of non-empty strings');
+    }
+  }
+  if (d.ai !== undefined) {
+    if (typeof d.ai !== 'object' || d.ai === null || Array.isArray(d.ai)) {
+      errs.push('ai must be an object when present');
+    } else {
+      const ai = d.ai as Record<string, unknown>;
+      if (ai.profile !== undefined && ai.profile !== 'basic' && ai.profile !== 'full') {
+        errs.push("ai.profile must be 'basic' or 'full'");
+      }
+      if (ai.patternIds !== undefined) {
+        if (!Array.isArray(ai.patternIds) || ai.patternIds.length === 0 || ai.patternIds.some((id) => typeof id !== 'string' || id.length === 0)) {
+          errs.push('ai.patternIds must be a non-empty array of non-empty strings');
+        }
+      }
     }
   }
   if (d.immuneTo !== undefined) {
@@ -1076,6 +1101,11 @@ export function createDefinitionSet(): DefinitionSet {
       // actor → abilities
       errs.push(
         ...actors.checkRefs((a) => a.abilityIds ?? [], abilities as unknown as Registry<{ id: string }>),
+      );
+      // actor pattern AI → registered patterns (including recursive follow-up ids,
+      // which are validated again from each pattern below).
+      errs.push(
+        ...actors.checkRefs((a) => a.ai?.patternIds ?? [], bossPatterns as unknown as Registry<{ id: string }>),
       );
       // actor assembly → skeleton, and socketed parts → sockets in that skeleton
       errs.push(

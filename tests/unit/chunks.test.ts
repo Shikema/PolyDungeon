@@ -14,6 +14,7 @@ import {
   updateChunkLoading,
 } from '../../engine/sim/chunks.js';
 import { createWorldSession, goToWorldScene, updateWorldChunks } from '../../game/world.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 test('chunks: grid coordinates, bounds and neighbourhood are clamped', () => {
   const manager = createChunkManager({ minX: 0, minY: 0, maxX: 40, maxY: 30 }, 10);
@@ -43,7 +44,7 @@ test('chunks: loading changes only the desired neighbourhood and snapshots round
 });
 
 test('world chunks: unloaded actors retain state and reload in the same scene', () => {
-  const session = createWorldSession(undefined, { chunkSize: 12, chunkRadius: 0 });
+  const session = createWorldSession(placedEnemyCatalog(), { chunkSize: 12, chunkRadius: 0 });
   goToWorldScene(session, 'training');
   const instance = session.scenes.get('training')!;
   const dummy = instance.targets.find((target) => target.id === 'training_dummy_0')!;

@@ -15,6 +15,7 @@ import { setLocomotionTarget } from '../../engine/sim/locomotion.js';
 import type { Obstacle } from '../../engine/sim/world.js';
 import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 interface Harness {
   world: World;
@@ -156,7 +157,7 @@ test('locomotion: JSON world snapshots restore patrol state and continue determi
 });
 
 test('locomotion: full session JSON preserves an opt-in patrol and resumes it', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'trial');
   const actor = session.world.actors.get('trial_guard_2')!;
   actor.components.locomotion = createLocomotionComponent({
