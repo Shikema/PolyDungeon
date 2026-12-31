@@ -12,9 +12,10 @@ import {
   loadedChunkCells,
   setCellPit,
 } from '../../engine/sim/chunks.js';
-import { createMap, tickMap } from '../../engine/sim/map.js';
+import { createMap, getMapSegmentAt, tickMap } from '../../engine/sim/map.js';
 import { MAP_CONTENT, MAP_DEFINITION } from '../../game/content/map.js';
-import { createMapSession } from '../../game/map-session.js';
+import { createMapSession, MAP_LOAD_RADIUS, setMapSessionChunkLoadRadius } from '../../game/map-session.js';
+import { mapLoadRadiusForCamera } from '../../game/chunk-loading.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { mapSessionView } from '../../game/map-view.js';
 
@@ -72,6 +73,34 @@ test('chunk terrain: cell pit and restore use canonical liquid/floor state', () 
   assert.equal(map.segments.get(cell.id)?.liquid, undefined);
 });
 
+test('chunk loading: camera coverage grows without exposing unloaded terrain cells', () => {
+  const session = createMapSession();
+  setMapSessionChunkLoadRadius(session, 0);
+  assert.equal([...session.chunkTerrain!.manager.chunks.values()].filter((chunk) => chunk.loaded).length, 1);
+  const isolatedView = mapSessionView(session);
+  assert.equal(isolatedView.terrain?.length, loadedChunkCells(session.chunkTerrain!).length);
+  assert.equal(isolatedView.zones.some((zone) => zone.color === 'pit'), false,
+    'an unloaded authored pit cannot leave stale view metadata');
+
+  const mobileRadius = mapLoadRadiusForCamera(0.9, 420 / 860, 8);
+  assert.ok(mobileRadius >= 5);
+  setMapSessionChunkLoadRadius(session, mobileRadius);
+  const mobileLoaded = [...session.chunkTerrain!.manager.chunks.values()].filter((chunk) => chunk.loaded).length;
+  assert.ok(mobileLoaded > 1);
+  const mobileView = mapSessionView(session);
+  assert.equal(mobileView.terrain?.length, loadedChunkCells(session.chunkTerrain!).length);
+  const loadedCells = new Set(loadedChunkCells(session.chunkTerrain!).map((cell) => cell.id));
+  for (const zone of mobileView.zones.filter((candidate) => candidate.color === 'pit')) {
+    const segment = getMapSegmentAt(session.map, { x: zone.offset?.x ?? 0, y: zone.offset?.y ?? 0 });
+    assert.ok(segment && loadedCells.has(segment.id), 'pit view metadata stays inside loaded cells');
+  }
+
+  const zoomedRadius = mapLoadRadiusForCamera(3, 420 / 860, 8);
+  assert.ok(zoomedRadius > mobileRadius);
+  setMapSessionChunkLoadRadius(session, zoomedRadius);
+  assert.ok([...session.chunkTerrain!.manager.chunks.values()].filter((chunk) => chunk.loaded).length >= mobileLoaded);
+});
+
 test('chunk terrain: early v2 snapshots without content keep their saved definition', () => {
   const session = createMapSession();
   const snapshot = JSON.parse(mapSessionToJSON(session));
@@ -80,10 +109,12 @@ test('chunk terrain: early v2 snapshots without content keep their saved definit
   const restored = mapSessionFromJSON(JSON.stringify(snapshot));
   assert.equal(restored.main.map.definition.id, 'saved_without_content');
   assert.equal(restored.content.definition.id, 'saved_without_content');
+  assert.equal(restored.chunkLoadRadius, MAP_LOAD_RADIUS);
 });
 
-test('chunk terrain: v2 restores heights, pit state and loaded chunks', () => {
+test('chunk terrain: v2 restores heights, pit state, loaded chunks and camera radius', () => {
   const session = createMapSession();
+  setMapSessionChunkLoadRadius(session, 7);
   const terrain = session.chunkTerrain!;
   const cell = chunkCellAt(terrain, session.map, session.player.pos)!;
   adjustCellElevation(terrain, session.map, cell.id, 0.75);
@@ -94,5 +125,6 @@ test('chunk terrain: v2 restores heights, pit state and loaded chunks', () => {
   assert.equal(restored.map.segments.get(cell.id)?.kind, 'pit');
   assert.equal(restored.chunkTerrain?.manager.chunks.get(cell.chunkId)?.loaded, false);
   assert.equal(restored.chunkTerrain?.cells.get(cell.id)?.chunkId, cell.chunkId);
+  assert.equal(restored.chunkLoadRadius, 7);
   assert.equal(mapSessionView(restored).terrain?.length, loadedChunkCells(restored.chunkTerrain!).length);
 });

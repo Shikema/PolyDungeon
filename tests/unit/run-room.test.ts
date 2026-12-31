@@ -13,7 +13,7 @@ import {
 import { ROOM_PRESETS, roomActorSpecs, roomPresetById } from '../../game/content/rooms.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { mapSessionView } from '../../game/map-view.js';
-import { teleportMapSession, type MapSession } from '../../game/map-session.js';
+import { setMapSessionChunkLoadRadius, teleportMapSession, type MapSession } from '../../game/map-session.js';
 import { isTargetViewActor } from '../../game/view-state.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
@@ -44,6 +44,39 @@ test('run tutorial: seeded 1–3 stationary dummy actors, four doors, canonical 
     }
     assert.equal(session.map.actors.get(session.player.id), session.player);
   }
+});
+
+test('run rooms: compact 9×9 chunk grid keeps doors close and actors in bounds', () => {
+  const session = createRunSession(42);
+  const definition = session.map.definition;
+  const bounds = definition.bounds;
+  assert.equal((bounds.maxX - bounds.minX) / definition.chunkSize!, 9);
+  assert.equal((bounds.maxY - bounds.minY) / definition.chunkSize!, 9);
+  assert.equal(session.chunkTerrain!.manager.chunks.size, 81);
+  assert.equal(session.map.segments.size, 81 * 16);
+  assert.deepEqual(session.map.segments.get('test_water_pit')?.rect,
+    { minX: 0, minY: 0, maxX: 2, maxY: 2 });
+
+  const spawn = session.content.spawn;
+  for (const door of session.run!.doors) {
+    const nearestX = Math.max(door.rect.minX, Math.min(spawn.x, door.rect.maxX));
+    const nearestY = Math.max(door.rect.minY, Math.min(spawn.y, door.rect.maxY));
+    assert.ok(Math.hypot(nearestX - spawn.x, nearestY - spawn.y) <= 40,
+      `${door.direction} door should be reachable without crossing the old map`);
+  }
+  for (const preset of ROOM_PRESETS) {
+    for (const spec of roomActorSpecs(preset, createRNG(123))) {
+      assert.ok(spec.pos.x >= bounds.minX && spec.pos.x <= bounds.maxX
+        && spec.pos.y >= bounds.minY && spec.pos.y <= bounds.maxY,
+      `${preset.id} actor spawn stays inside the compact room`);
+    }
+  }
+
+  assert.equal(chooseRunDoor(session, 'right').ok, true);
+  assert.equal((session.map.definition.bounds.maxX - session.map.definition.bounds.minX)
+    / session.map.definition.chunkSize!, 9);
+  assert.equal(session.map.segments.size, 81 * 16);
+  assert.equal([...session.map.segments.values()].some((segment) => segment.kind === 'pit'), false);
 });
 
 test('run layout: same seed and door route reproduce rooms, actors and layout RNG', () => {
@@ -107,6 +140,23 @@ test('run transition: old room is unloaded, player is retained, and all old door
   assert.equal(isRunDoorLocked({ ...session.run!, currentRoomId: oldRoomId }, 'right_door'), true);
 });
 
+test('run transition: next room drops inherited test-range visuals and content', () => {
+  const session = createRunSession(42);
+  const oldLabels = mapSessionView(session).labels?.map((label) => label.text) ?? [];
+  setMapSessionChunkLoadRadius(session, 7);
+  assert.equal(chooseRunDoor(session, 'right').ok, true);
+
+  const view = mapSessionView(session);
+  assert.equal(session.chunkLoadRadius, 7);
+  assert.equal(session.content.zones.length, 0);
+  assert.deepEqual(session.content.obstacles, []);
+  assert.equal(session.content.labels.length, 1);
+  assert.equal(view.labels?.some((label) => oldLabels.includes(label.text)), false);
+  assert.equal(view.walls.length, 0);
+  assert.equal([...session.map.segments.values()].some((segment) => segment.kind === 'pit'), false);
+  assert.equal(view.zones.some((zone) => zone.color === 'pit'), false);
+});
+
 test('run transition: locked doors reject without changing the current room', () => {
   const session = createRunSession(42);
   const before = plainRun(session);
@@ -162,6 +212,14 @@ test('run transition: save/load restores route, locks, doors, world RNG and futu
   const earlyRestored = mapSessionFromJSON(JSON.stringify(earlySnapshot));
   assert.equal(earlyRestored.defs.actors.has('room_merchant'), true);
   assert.equal(earlyRestored.defs.actors.has('room_elite'), true);
+
+  const earlyWithoutContent = JSON.parse(mapSessionToJSON(session));
+  delete earlyWithoutContent.content;
+  const cleanEarlyRestored = mapSessionFromJSON(JSON.stringify(earlyWithoutContent));
+  assert.equal(cleanEarlyRestored.content.definition.id, session.content.definition.id);
+  assert.equal(cleanEarlyRestored.content.zones.length, 0);
+  assert.deepEqual(cleanEarlyRestored.content.obstacles, []);
+  assert.equal([...cleanEarlyRestored.map.segments.values()].some((segment) => segment.kind === 'pit'), false);
 
   const a = chooseRunDoor(session, 'north');
   const b = chooseRunDoor(restored, 'north');

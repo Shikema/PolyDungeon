@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 
 import { moveActor, resolveMove } from '../../engine/sim/collision.js';
 import { requestMapDodge } from '../../engine/sim/map.js';
-import { createMapSession, stepMapSession, teleportMapSession } from '../../game/map-session.js';
+import { activeAttacks } from '../../engine/sim/boss.js';
+import { createMapSession, stepMapSession, teleportMapSession, type CanonicalMapActor } from '../../game/map-session.js';
+import { summonMapDebugActor } from '../../game/map-debug.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -42,6 +44,42 @@ test('map session: rejected map movement never falls back to a second world move
   const deadResult = moveActor(session.world, session.player, { x: -3, y: 5 }, { map: session.map });
   assert.deepEqual(deadResult, { x: duringDodge.x, y: duringDodge.y });
   assert.deepEqual(session.player.pos, duringDodge);
+});
+
+test('map session: a large full-AI boss respawns from water without casting below the map', () => {
+  const session = createMapSession();
+  const summoned = summonMapDebugActor(session, 'warden');
+  assert.equal(summoned.ok, true);
+  const boss = session.world.actors.get(summoned.id!) as CanonicalMapActor;
+  assert.equal(boss.kind, 'boss');
+  assert.ok(boss.radius > 1, 'the regression requires a body larger than one authored cell');
+
+  // Start with no last-safe point: the old single-cell check could not find one
+  // for this radius even though the surrounding chunk floor is continuous.
+  boss.pos = { x: 8, y: 8, z: 0 };
+  boss.grounded = true;
+  boss.lastSafe = null;
+  boss.pos = { x: 1, y: 1, z: 0 };
+  boss.grounded = false;
+  delete boss.groundSegmentId;
+  teleportMapSession(session, { x: -70, y: -70 });
+
+  let impacted = false;
+  let castBelowMap = false;
+  for (let i = 0; i < 240; i += 1) {
+    stepMapSession(session, idle);
+    if (boss.hp < boss.maxHp) impacted = true;
+    const casting = [...session.aiControllers.values()].some((controller) =>
+      controller.bossId === boss.id && activeAttacks(controller).length > 0);
+    if (impacted && casting && boss.pos.z < -1e-6) castBelowMap = true;
+  }
+  assert.equal(impacted, true, 'canonical water damage still applies');
+  assert.equal(castBelowMap, false, 'the boss cannot keep casting after falling below the floor');
+  assert.equal(boss.alive, true);
+  assert.equal(boss.grounded, true);
+  assert.ok(boss.pos.z >= 0);
+  const ground = boss.groundSegmentId ? session.map.segments.get(boss.groundSegmentId) : undefined;
+  assert.equal(ground?.kind, 'floor');
 });
 
 test('map session: walking into authored water damages and respawns on safe floor', () => {

@@ -48,6 +48,7 @@ import { acquireSkill } from '../engine/sim/skillset.js';
 import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
+import { MAP_LOAD_RADIUS } from './chunk-loading.js';
 import type { StressRoomState } from './content/stress.js';
 import type { RunState } from './run-state.js';
 import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
@@ -67,7 +68,7 @@ import {
 } from './content/map.js';
 
 export type CanonicalMapActor = Actor & MapActorState;
-export const MAP_LOAD_RADIUS = 2;
+export { MAP_LOAD_RADIUS } from './chunk-loading.js';
 export type MapArenaId = 'boss' | 'elite';
 export type MapPosition = { x: number; y: number; z?: number };
 
@@ -103,9 +104,11 @@ export interface MapSession {
   player: Actor;
   targets: Actor[];
   aiControllers: Map<string, BossController>;
-  /** The canonical test-range map remains available while an arena is active. */
+  /** The canonical main-map state remains available while an arena is active. */
   map: MapRuntime;
   chunkTerrain?: ChunkTerrain;
+  /** Camera-driven neighbourhood; optional for legacy handcrafted sessions. */
+  chunkLoadRadius?: number;
   content: MapContent;
   zoneRuntime: MapZoneRuntime[];
   attackCooldownMs: number;
@@ -264,6 +267,7 @@ export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261
   return {
     ...main,
     player,
+    chunkLoadRadius: MAP_LOAD_RADIUS,
     content,
     flags: { playerDead: false, won: false },
     main,
@@ -450,7 +454,11 @@ export function stepMapSession(session: MapSession, commands: readonly InputComm
   }
 
   if (session.main.chunkTerrain) {
-    updateChunkLoading(session.main.chunkTerrain.manager, session.player.pos, MAP_LOAD_RADIUS);
+    updateChunkLoading(
+      session.main.chunkTerrain.manager,
+      session.player.pos,
+      session.chunkLoadRadius ?? MAP_LOAD_RADIUS,
+    );
   }
   ensureCanonicalMapActors(session.main.world, session.main.map);
   enqueueCommands(session.sim, commands);
@@ -572,6 +580,17 @@ export function activeMapPatternController(session: MapSession): BossController 
   return controllers.find((controller) => activeAttacks(controller).length > 0) ?? controllers.at(-1);
 }
 
+/** Update the camera-driven chunk neighbourhood without touching canonical terrain. */
+export function setMapSessionChunkLoadRadius(session: MapSession, radius: number): void {
+  if (!Number.isFinite(radius) || radius < 0) throw new Error('chunk load radius must be a finite non-negative number');
+  const next = Math.floor(radius);
+  session.chunkLoadRadius = next;
+  const terrain = session.main.chunkTerrain;
+  if (!terrain) return;
+  const pos = session.activeArenaId ? session.main.playerPos : session.player.pos;
+  updateChunkLoading(terrain.manager, pos, next);
+}
+
 /** Debug teleport within the current world; arena targets use enterMapArena. */
 export function teleportMapSession(session: MapSession, pos: { x: number; y: number }): void {
   session.player.pos = { ...session.player.pos, ...pos };
@@ -579,7 +598,11 @@ export function teleportMapSession(session: MapSession, pos: { x: number; y: num
   if (!session.activeArenaId) {
     session.main.playerPos = clonePosition(session.player.pos);
     if (session.main.chunkTerrain) {
-      updateChunkLoading(session.main.chunkTerrain.manager, session.player.pos, MAP_LOAD_RADIUS);
+      updateChunkLoading(
+        session.main.chunkTerrain.manager,
+        session.player.pos,
+        session.chunkLoadRadius ?? MAP_LOAD_RADIUS,
+      );
     }
   }
   invalidateActorGrid(session.world);

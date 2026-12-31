@@ -22,6 +22,7 @@ import type {
   MapDebrisState,
   MapEvent,
   MapLiquidDef,
+  MapRect,
   MapSegmentState,
   MapVec3,
   SerializedMap,
@@ -245,6 +246,81 @@ function positionBlockedByDebris(
   return false;
 }
 
+function rectsOverlap(a: MapRect, b: MapRect): boolean {
+  return a.minX < b.maxX - EPS && a.maxX > b.minX + EPS
+    && a.minY < b.maxY - EPS && a.maxY > b.minY + EPS;
+}
+
+/** Return only segments that can intersect a query rectangle, using the same index as segmentAt. */
+function overlappingSegments(runtime: MapRuntime, rect: MapRect): MapSegmentState[] {
+  const index = segmentIndexFor(runtime);
+  if (!index) {
+    return [...runtime.segments.values()].filter((segment) => rectsOverlap(segment.rect, rect));
+  }
+  const b = runtime.definition.bounds;
+  const minBucketX = Math.max(0, Math.min(index.cols - 1, Math.floor((rect.minX - b.minX) / index.cellSize)));
+  const maxBucketX = Math.max(0, Math.min(index.cols - 1, Math.ceil((rect.maxX - b.minX) / index.cellSize) - 1));
+  const minBucketY = Math.max(0, Math.min(index.rows - 1, Math.floor((rect.minY - b.minY) / index.cellSize)));
+  const maxBucketY = Math.max(0, Math.min(index.rows - 1, Math.ceil((rect.maxY - b.minY) / index.cellSize) - 1));
+  const ids = new Set<string>();
+  for (let y = minBucketY; y <= maxBucketY; y += 1) {
+    for (let x = minBucketX; x <= maxBucketX; x += 1) {
+      for (const id of index.buckets.get(bucketKey(x, y)) ?? []) ids.add(id);
+    }
+  }
+  const result: MapSegmentState[] = [];
+  for (const id of ids) {
+    const segment = runtime.segments.get(id);
+    if (segment && rectsOverlap(segment.rect, rect)) result.push(segment);
+  }
+  return result;
+}
+
+/**
+ * Check the complete body footprint, including across touching floor cells. A
+ * large boss must not be stranded merely because one authored cell is smaller
+ * than its radius; conversely, a pit or an uncovered gap below any part of the
+ * body still makes the candidate unsafe.
+ */
+function bodySupportedByFloor(
+  runtime: MapRuntime,
+  segment: MapSegmentState,
+  body: MapRect,
+): boolean {
+  const nearby = overlappingSegments(runtime, body);
+  if (nearby.some((candidate) => candidate.kind !== 'floor'
+    || Math.abs(candidate.elevation - segment.elevation) > SUPPORT_EPS)) return false;
+
+  // Segments are non-overlapping by definition. Split the body at their vertical
+  // edges, then verify that each vertical slab is covered by floor intervals.
+  const xs = [body.minX, body.maxX];
+  for (const candidate of nearby) {
+    if (candidate.rect.minX > body.minX && candidate.rect.minX < body.maxX) xs.push(candidate.rect.minX);
+    if (candidate.rect.maxX > body.minX && candidate.rect.maxX < body.maxX) xs.push(candidate.rect.maxX);
+  }
+  xs.sort((a, b) => a - b);
+  for (let i = 0; i + 1 < xs.length; i += 1) {
+    const minX = xs[i];
+    const maxX = xs[i + 1];
+    if (maxX - minX <= EPS) continue;
+    const intervals = nearby
+      .filter((candidate) => candidate.rect.minX <= minX + EPS && candidate.rect.maxX >= maxX - EPS)
+      .map((candidate) => ({
+        minY: Math.max(body.minY, candidate.rect.minY),
+        maxY: Math.min(body.maxY, candidate.rect.maxY),
+      }))
+      .filter((interval) => interval.maxY > interval.minY + EPS)
+      .sort((a, b) => a.minY - b.minY);
+    let coveredTo = body.minY;
+    for (const interval of intervals) {
+      if (interval.minY > coveredTo + EPS) return false;
+      coveredTo = Math.max(coveredTo, interval.maxY);
+    }
+    if (coveredTo < body.maxY - EPS) return false;
+  }
+  return true;
+}
+
 function safePosition(
   runtime: MapRuntime,
   actor: MapActorState,
@@ -253,18 +329,30 @@ function safePosition(
   requireClearance = false,
 ): boolean {
   if (!segment || segment.kind !== 'floor') return false;
-  const r = segment.rect;
-  // Every safe point supports the whole body. Last-safe recording additionally
-  // requires clearance from the rim: a centre exactly on a floor/pit lip would
-  // immediately fall back into the liquid when movement continues. A narrow but
-  // valid floor may exactly fit a body, so respawn fallback still allows that case.
+  // Last-safe recording additionally requires clearance from a pit/rim: a centre
+  // exactly on a lip would immediately fall back into the liquid. Respawn fallback
+  // may use a narrow floor that exactly fits the body.
   const clearance = actor.radius + (requireClearance ? SUPPORT_EPS : 0);
-  if (requireClearance) {
-    if (pos.x - clearance <= r.minX || pos.x + clearance >= r.maxX
-      || pos.y - clearance <= r.minY || pos.y + clearance >= r.maxY) return false;
-  } else if (pos.x - clearance < r.minX - EPS || pos.x + clearance > r.maxX + EPS
-    || pos.y - clearance < r.minY - EPS || pos.y + clearance > r.maxY + EPS) return false;
-  return !positionBlockedByDebris(runtime, actor, pos);
+  const r = segment.rect;
+  // Keep the common single-segment case allocation-free. The union check below
+  // is only needed when a large body or a cell boundary crosses segments.
+  const insideOneSegment = requireClearance
+    ? pos.x - clearance > r.minX && pos.x + clearance < r.maxX
+      && pos.y - clearance > r.minY && pos.y + clearance < r.maxY
+    : pos.x - clearance >= r.minX - EPS && pos.x + clearance <= r.maxX + EPS
+      && pos.y - clearance >= r.minY - EPS && pos.y + clearance <= r.maxY + EPS;
+  if (insideOneSegment) return !positionBlockedByDebris(runtime, actor, pos);
+  const body = {
+    minX: pos.x - clearance,
+    minY: pos.y - clearance,
+    maxX: pos.x + clearance,
+    maxY: pos.y + clearance,
+  };
+  const bounds = runtime.definition.bounds;
+  if (body.minX < bounds.minX - EPS || body.minY < bounds.minY - EPS
+    || body.maxX > bounds.maxX + EPS || body.maxY > bounds.maxY + EPS) return false;
+  return bodySupportedByFloor(runtime, segment, body)
+    && !positionBlockedByDebris(runtime, actor, { ...pos, z: segment.elevation });
 }
 
 function updateLastSafe(runtime: MapRuntime, actor: MapActorState, segment: MapSegmentState | undefined): void {
