@@ -67,6 +67,12 @@ export interface SkillSynergyDef {
   id: string;
   inputs: string[];
   resultAbilityId: string;
+  /**
+   * Authored level costs for owned inputs. Keys are skill ids and values are the
+   * minimum current level required to craft this recipe. Inputs remain owned.
+   * Omitting this field preserves the original ownership-only recipe contract.
+   */
+  requiredLevels?: Record<string, number>;
   /** Maximum recursive depth allowed for this recipe (base skills have depth 0). */
   maxDepth?: number;
 }
@@ -214,6 +220,20 @@ export function validateSkillSynergyDef(def: unknown): string[] {
   if (d.maxDepth !== undefined && (!Number.isInteger(d.maxDepth) || (d.maxDepth as number) < 1)) {
     errs.push('maxDepth must be a positive integer when present');
   }
+  if (d.requiredLevels !== undefined) {
+    const required = record(d.requiredLevels);
+    if (!required) {
+      errs.push('requiredLevels must be an object when present');
+    } else {
+      const entries = Object.entries(required);
+      if (entries.length === 0) errs.push('requiredLevels must contain at least one skill level when present');
+      for (const [skillId, level] of entries) {
+        if (skillId.length === 0 || !Number.isInteger(level) || (level as number) < 1) {
+          errs.push(`requiredLevels.${skillId || '<empty>'} must be a positive integer level`);
+        }
+      }
+    }
+  }
   return errs;
 }
 
@@ -277,6 +297,14 @@ export function validateSkillSynergyGraph(defs: Pick<DefinitionSet, 'skills' | '
     return result;
   };
   for (const recipe of synergies) {
+    for (const [skillId, minLevel] of Object.entries(recipe.requiredLevels ?? {})) {
+      const required = defs.skills.tryGet(skillId);
+      if (!required) {
+        errs.push(`synergy '${recipe.id}' requires unknown skill '${skillId}'`);
+      } else if (minLevel > required.maxLevel) {
+        errs.push(`synergy '${recipe.id}' requires ${skillId} level ${minLevel}, above its cap ${required.maxLevel}`);
+      }
+    }
     const progression = defs.skills.tryGet(recipe.id);
     if (progression && progression.synergyOnly !== true) {
       errs.push(`synergy '${recipe.id}' result must be marked synergyOnly`);

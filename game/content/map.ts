@@ -74,7 +74,7 @@ export const MAP_STATUSES: StatusDef[] = [
   },
   { id: 'frozen', kind: 'stun', durationMs: 1200, modifiers: { speedMult: 0 } },
   {
-    id: 'burning', kind: 'burn', durationMs: 3000,
+    id: 'burning', kind: 'burn', durationMs: 3000, maxStacks: 5,
     tick: { everyMs: 1000, amount: 2, damageType: 'magical' },
   },
   ...CURSE_BLESS_STATUSES,

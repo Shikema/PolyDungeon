@@ -36,7 +36,8 @@
 - Получение способностей может открывать authored синергии: две или более owned-способности
   объединяются в новый скилл, который сам может участвовать в последующих синергиях.
   Граф рецептов ограничен по глубине и количеству, детерминирован и не порождает все пары
-  автоматически. Рекурсивный AI `followUp.next` — отдельная система, не синергии способностей.
+  автоматически. Authored `requiredLevels` задают минимальные уровни входов; inputs не
+  потребляются. Рекурсивный AI `followUp.next` — отдельная система, не синергии способностей.
 - **Projectile core и типы атак, отличные от ближнего боя, — отдельный фундаментальный
   milestone.** Существующее `bolt_hit` — только damage-definition для boss pattern, не
   projectile simulation и не player ranged attack.
@@ -48,11 +49,14 @@
 | Ability/projectile runtime | **PARTIAL / LIVE в replacement map** — `attackType: projectile`, swept collision, obstacles, range/lifetime, explicit hit statuses и JSON state подключены к обычному ability pipeline; не финальный projectile design. |
 | Player ranged fallback | **LIVE в replacement map** — если `slash` недоступен, `arc_bolt` выбирает ближайшую eligible цель. Это automatic combat, не отдельная player ability. |
 | Owned skills | **LIVE (debug-only pads)** — `ember_ward` passive-only, `frost_bolt` automatic projectile с `chilled`, уровня/origin/depth/cooldowns сохраняются. Production drops, rewards и economy ещё отсутствуют. |
-| Authored recursive synergies | **LIVE (debug-only pads)** — `ember_ward + frost_bolt → arc_surge`, затем `arc_surge + frost_bolt → tempest_surge`; исходные skills не потребляются. |
-| Engine bounds | **LIVE** — max 12 owned skills, depth 3, 8 crafts, 4 automatic casts/step; caps и trigger cooldowns enforced. |
+| Authored recursive synergies | **LIVE (debug-only pads)** — `arc_surge` требует `ember_ward ≥2` и `frost_bolt ≥1`; `tempest_surge` дополнительно требует `frost_bolt ≥2` (и сохраняет base cost `ember_ward ≥2`). Inputs не потребляются; старые уже полученные synergy results сохраняются при load, а level costs gate новые crafts. |
+| Engine bounds | **LIVE** — max 12 owned skills, depth 3, 8 crafts, 4 automatic casts/step; recipe levels, caps и trigger cooldowns enforced. |
 
-Следующий шаг — не новый engine, а согласованная production acquisition economy и balance review.
-Не реализованный в этом increment: финальный AAA/projectile design, полная reward economy.
+В этом P1 balance/abuse increment зафиксированы `burning maxStacks: 5` в обоих content
+profiles, normalization старых saves и общие boss/elite controller profiles для retained/map/room
+сцен. Следующий шаг — production acquisition economy; числовой tuning damage/status/modifier/
+cooldown и ручной playthrough остаются открытыми. Финальный AAA/projectile design и полная
+reward economy в этом increment не реализованы.
 
 ## 2. Продукт и архитектура
 
@@ -73,7 +77,7 @@
 
 | Система | Уровень | Где реально используется / граница проверки |
 |---|---|---|
-| Full boss/elite pattern AI | **LIVE** | direct `boss` и `elite` арены; controller, scoring, intents and authored chains run in the field loop. The debug `warden` in the replacement map also uses the full profile with the current phase pool |
+| Full boss/elite pattern AI | **LIVE** | direct `boss` и `elite` арены, а также map/room boss/elite spawns use the shared content controller profiles: phased boss triggers/recovery and phase-less elite parallel threats are preserved through v2 restore |
 | Simple pursuit | **LIVE** | replacement map and debug-summoned actors; boss/elite movement is gated by fight/cast state. Ordinary map placements are intentionally empty |
 | Basic AI profile | **LIVE (debug-only)** | replacement-map debug-summoned dummy/legacy dummy/Sentinel/Biped/Quadruped/Flyer/Crawler; map-owned basic controller, pattern allow-list, telegraphs and damage |
 | Recursive `followUp.next` | **LIVE** | authored `hook → cleave → quake` content in the retained field and debug `warden`; continuation is armed only after the preceding `viaChain` cast |
@@ -85,7 +89,7 @@
 | Session JSON persistence | **LIVE** | explicit map terrain/chunk ownership/loading, canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
 | Non-melee projectile combat | **PARTIAL / LIVE (replacement map)** | automatic `arc_bolt` fallback and authored frost/surge/tempest projectiles use swept hits, obstacles, lifetime/range and combat events; broader projectile design remains open |
 | Passive owned skills | **PARTIAL / LIVE (map debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
-| Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain; inputs remain owned and per-session craft/depth/skill caps remain enforced |
+| Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain with authored level costs; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
 ## 4. Уже реализовано
 
@@ -93,7 +97,8 @@
 
 - Definitions/registries/validation, seeded RNG and deterministic fixed-step simulation.
 - Combat events with `preview → apply`, damage/status execution paths and attribution.
-- Status modifiers, DoT, cursed/blessed and explicit status removal.
+- Status modifiers, DoT, cursed/blessed and explicit status removal. `burning` has an authored
+  five-stack cap in both map and field content; old snapshots are clamped to current caps.
 - Movement, collision, spatial hash, navigation and opt-in line of sight.
 - Explicit `MapRuntime` session, authored terrain/liquid pits, zone effects, auto-attack, dodge and touch/keyboard input; retained boss/elite arenas use the ordinary field loop.
 
@@ -114,7 +119,9 @@
 
 - `ember_ward` — passive-only, level-capped outgoing-damage amplification (×1.10 / ×1.20 / ×1.35).
 - `frost_bolt` — automatic non-melee projectile that applies `chilled`; upgrades use folded ability data rather than duplicated runtime rules.
-- Explicit recipes: `ember_ward + frost_bolt → arc_surge`, then `arc_surge + frost_bolt → tempest_surge`. Inputs stay owned; results cannot be acquired directly.
+- Explicit recipes with level costs: `arc_surge` requires `ember_ward ≥2` and `frost_bolt ≥1`;
+  `tempest_surge` additionally requires `frost_bolt ≥2` (and retains the base `ember_ward ≥2` cost).
+  Inputs stay owned; results cannot be acquired directly.
 - Skill-zone pads in the replacement map acquire/reacquire skills only on a real zone entry. Standing still or loading while already inside does not grant another level; post-restore exit/re-entry is covered. Pads are debug-only test content, not player-facing buttons or a production loot/reward economy.
 - Owned levels, origin/depth, folded passives/overrides, trigger/ability cooldowns and synergy crafts serialize through v2 JSON save/load.
 - Skill HUD rows are compact; automatic owned abilities require no input beyond normal movement/combat.
@@ -170,14 +177,18 @@
 - P0 persistence/assembly boundary is verified: Actor/world snapshots retain gameplay
   state and `defId`, not a duplicate assembly; a map/arena session round-trip restores HP
   and the primitive view parts from fresh definitions.
+- P1 balance/abuse review: authored recipe level costs, bounded burning stacks (including
+  old-save normalization), and shared boss/elite controller profiles are covered by new
+  regressions. Numeric combat tuning and human balance acceptance remain open.
 
 ## 5. Приоритетный backlog
 
 Приоритет задан по зависимости: сначала интеграция и фундамент, затем контент и только
 после него более широкие системы.
 
-**Текущий следующий шаг после этого increment:** P1 production acquisition economy и
-balance/abuse review. Deep AI remains a separate P3 milestone and is not started.
+**Текущий следующий шаг после этого increment:** P1 production acquisition economy.
+Balance/abuse review продолжится числовым tuning и ручным playthrough; Deep AI remains
+a separate P3 milestone and is not started.
 
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
@@ -197,8 +208,9 @@ balance/abuse review. Deep AI remains a separate P3 milestone and is not started
 
 1. **Production acquisition economy:** определить, как player получает skills вне manual
    debug pads; текущий vertical slice не означает готовую loot/reward систему.
-2. **Balance/abuse review:** согласовать authored damage/status/modifier values, cooldowns,
-   recursive recipe costs и engagement с существующими boss/elite fights. Engine limits уже enforced.
+2. **Balance/abuse review:** recipe costs, burning cap and boss/elite engagement profiles
+   зафиксированы и проверены. Осталось согласовать authored damage/status/modifier values
+   и cooldowns по ручному playthrough; engine limits уже enforced.
 3. **Q8 stagger:** принять решение и либо реализовать автоматическое правило, либо
    зафиксировать `DEFERRED`; perfect dodge уже готов.
 4. **Q9 LOS scope:** решить, оставить opt-in для `bolt_hit`/`hook_hit` или расширять
@@ -243,7 +255,8 @@ balance/abuse review. Deep AI remains a separate P3 milestone and is not started
 ## 7. Manual acceptance — минимальный набор
 
 - Replacement map boots directly; debug boss/elite transitions work without legacy portals or instant-bounce.
-- Map chill/burn/damage/safe zones apply status/damage/safe effects through the combat pipeline.
+- Map chill/burn/damage/safe zones apply status/damage/safe effects through the combat pipeline;
+  burning stops at five stacks, including after loading an older snapshot.
 - Boss arena arms, telegraphs, phases, summons and leash reset work in the retained field loop.
 - Test range starts empty of ordinary enemies; debug buttons summon basic-AI ordinary enemies
   and the full-AI `warden`. Verify `hook → cleave → quake` with a frozen target; boss/elite
@@ -258,7 +271,8 @@ balance/abuse review. Deep AI remains a separate P3 milestone and is not started
   real time; `V`/`B` toggle water/dry pit/restore cell. Verify independent neighboring cells,
   grounded actor Z, water damage/respawn and v2 save/load of heights and loaded chunks.
 - Map skill pads: verify `ember_ward` passive levels, automatic `frost_bolt` hits/chill,
-  both recursive crafts, cap/cooldown behavior and a compact Skills HUD; no ability buttons are added.
+  level-gated recursive crafts, cap/cooldown behavior and a compact Skills HUD; no ability
+  buttons are added.
 - Run-room doors: living enemies block direct and physical exits; after clearing them, every door
   arrives on the opposite side without reusing the default spawn or retriggering a door. Save/restart/load
   preserves the route and arrival position.
@@ -274,11 +288,12 @@ balance/abuse review. Deep AI remains a separate P3 milestone and is not started
 
 На момент обновления документа:
 
-- `npm test` — **417/417** unit tests passed, including canonical/compact chunk geometry,
+- `npm test` — **422/422** unit tests passed, including canonical/compact chunk geometry,
   timed elevation and pit/restore, deterministic combat and AI replay, projectile and owned-skill
-  persistence, living-enemy door gating, opposite-side arrivals, physical entry and save/load.
+  persistence, P1 recipe/status/controller balance regressions, living-enemy door gating,
+  opposite-side arrivals, physical entry and save/load.
 - `npm run typecheck` — passed.
-- `npm run build` — passed (`release/polydungeon.html`, approximately 845 KB; ignored artifact).
+- `npm run build` — passed (`release/polydungeon.html`, approximately 846 KB; ignored artifact).
 - `npm run test:browser` — **36/36** browser smoke checks passed with Chromium NSS/NSPR
   libraries supplied through the sandbox `LD_LIBRARY_PATH` workaround; the standard runner
   still requires those system libraries. Coverage includes canonical 400 chunks/6,400 cells,
@@ -291,6 +306,14 @@ balance/abuse review. Deep AI remains a separate P3 milestone and is not started
 
 ## 9. Changelog
 
+- **2026-12-30:** P1 balance/abuse review: добавлены authored `requiredLevels` для
+  recursive skill recipes (`arc_surge`: ember_ward ≥2 + frost_bolt ≥1; `tempest_surge`:
+  дополнительно frost_bolt ≥2), `burning maxStacks: 5` в map/field content и normalization
+  старых saves. Boss/elite map/room controllers теперь используют те же phase/recovery/
+  parallel-threat profiles, что retained arenas; content settings не перезаписываются
+  stale v2 snapshot. Added `tests/unit/balance.test.ts` and updated skill regressions.
+  Typecheck, **422/422** unit tests, production build (**846 KB**) и **36/36** browser
+  smoke checks passed; numeric balance tuning and human manual playthrough remain open.
 - **2026-12-30:** добавлены компактные 9×9 run rooms, противоположные стороны прибытия через
   двери, living-enemy гейтинг и save/load позиций; завершён deterministic combat/performance
   refactor без persistent player-actor/global pattern caches; overhead HP переведён на bar-only

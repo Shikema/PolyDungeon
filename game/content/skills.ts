@@ -103,6 +103,14 @@ export const SKILL_PROGRESSIONS: SkillProgressionDef[] = [
 ];
 
 export const SKILL_SYNERGIES: SkillSynergyDef[] = [
-  { id: 'arc_surge', inputs: ['ember_ward', 'frost_bolt'], resultAbilityId: 'arc_surge', maxDepth: 1 },
-  { id: 'tempest_surge', inputs: ['arc_surge', 'frost_bolt'], resultAbilityId: 'tempest_surge', maxDepth: 2 },
+  {
+    id: 'arc_surge', inputs: ['ember_ward', 'frost_bolt'], resultAbilityId: 'arc_surge', maxDepth: 1,
+    requiredLevels: { ember_ward: 2, frost_bolt: 1 },
+  },
+  {
+    id: 'tempest_surge', inputs: ['arc_surge', 'frost_bolt'], resultAbilityId: 'tempest_surge', maxDepth: 2,
+    // Keep the base-skill cost explicit as well as the recursive input: an old save
+    // cannot bypass the arc_surge gate by already owning its result.
+    requiredLevels: { ember_ward: 2, frost_bolt: 2 },
+  },
 ];

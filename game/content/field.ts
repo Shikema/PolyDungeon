@@ -302,7 +302,7 @@ export const FIELD_STATUSES: StatusDef[] = [
   // applied through the same statusApply path.
   { id: 'chilled', kind: 'slow', durationMs: 2500, modifiers: { speedMult: 0.85 }, perStack: true, stunAtStacks: 5, freezeStatusId: 'frozen' },
   { id: 'frozen', kind: 'stun', durationMs: 1200, modifiers: { speedMult: 0 } },
-  { id: 'burning', kind: 'burn', durationMs: 3000, tick: { everyMs: 1000, amount: 2, damageType: 'magical' } },
+  { id: 'burning', kind: 'burn', durationMs: 3000, maxStacks: 5, tick: { everyMs: 1000, amount: 2, damageType: 'magical' } },
   // Perfect dodge (Q8): +30% speed and an instant attack-cooldown refund.
   { id: 'adrenaline', kind: 'buff', durationMs: 2000, modifiers: { speedMult: 1.3 } },
   ...CURSE_BLESS_STATUSES,
@@ -697,4 +697,23 @@ export const FIELD_PHASE_TRANSITION_MS = 1200;
 /** Per-phase tempo: the punish window (recovery) shrinks — phase 3 swaps patterns faster. */
 export const FIELD_RECOVERY_SCALE: Partial<Record<'phase_1' | 'phase_2' | 'phase_3', number>> = {
   phase_3: 0.6,
+};
+
+/**
+ * Canonical controller profiles shared by retained arenas and map/room spawns.
+ * Keeping these as content data prevents a debug/run actor from silently losing
+ * phases, recovery tempo, or background threats when its session is recreated.
+ */
+export const FIELD_BOSS_CONTROLLER_SETTINGS = {
+  phaseTriggers: FIELD_PHASE_TRIGGERS,
+  phaseTransitionMs: FIELD_PHASE_TRANSITION_MS,
+  recoveryScaleByPhase: FIELD_RECOVERY_SCALE,
+  parallelThreats: true,
+};
+
+export const FIELD_ELITE_CONTROLLER_SETTINGS = {
+  phaseTriggers: [] as typeof FIELD_PHASE_TRIGGERS,
+  phaseTransitionMs: 0,
+  recoveryScaleByPhase: {},
+  parallelThreats: true,
 };

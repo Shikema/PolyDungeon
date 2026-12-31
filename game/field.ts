@@ -34,9 +34,8 @@ import {
   FIELD_STATUSES,
   FIELD_PATTERNS,
   FIELD_SUMMONS,
-  FIELD_PHASE_TRIGGERS,
-  FIELD_PHASE_TRANSITION_MS,
-  FIELD_RECOVERY_SCALE,
+  FIELD_BOSS_CONTROLLER_SETTINGS,
+  FIELD_ELITE_CONTROLLER_SETTINGS,
   FIELD_ZONES,
   FIELD_PLAYER_ATTACK_RANGE,
   FIELD_PLAYER_RANGED_RANGE,
@@ -158,15 +157,13 @@ export function createField(options: FieldOptions = {}): FieldSession {
   });
   ensureSummonRegistry(world);
   const sim = createSimulation(world, pipe);
+  const controllerSettings = elite ? FIELD_ELITE_CONTROLLER_SETTINGS : FIELD_BOSS_CONTROLLER_SETTINGS;
   const ctl = createBossController(world, {
+    ...controllerSettings,
     bossId: controlledId,
     defs,
     fixedPhase: elite ? 'phase_1' : undefined,
-    phaseTriggers: elite ? [] : FIELD_PHASE_TRIGGERS,
-    phaseTransitionMs: elite ? 0 : FIELD_PHASE_TRANSITION_MS,
-    parallelThreats: true,
     echoEverySecondCast: elite ? false : modifier?.echo === true,
-    recoveryScaleByPhase: elite ? {} : FIELD_RECOVERY_SCALE,
   });
 
   if (modifier?.slippery) world.slippery = true;

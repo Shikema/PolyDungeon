@@ -73,13 +73,19 @@ test('skill acquisition: automatic frost projectile needs no input and resolves 
     'the authored frost hit applies its explicit status');
 });
 
-test('skill synergies: only authored recipes craft, recursively and within bounds', () => {
+test('skill synergies: authored level costs gate recursive recipes without consuming inputs', () => {
   const session = manualSession();
   const player = session.player;
   assert.equal(acquireSkill(player, session.defs, 'ember_ward').ok, true);
-  const acquired = acquireSkill(player, session.defs, 'frost_bolt');
-  assert.deepEqual(acquired.synergies, ['arc_surge', 'tempest_surge']);
+  assert.deepEqual(acquireSkill(player, session.defs, 'frost_bolt').synergies, [],
+    'level 1 ember ward is not enough for arc_surge');
+  assert.deepEqual(acquireSkill(player, session.defs, 'ember_ward').synergies, ['arc_surge'],
+    'ember ward level 2 unlocks only the first recipe');
+  assert.deepEqual(acquireSkill(player, session.defs, 'frost_bolt').synergies, ['tempest_surge'],
+    'frost bolt level 2 unlocks the recursive recipe');
   const skills = player.components.skillset!.skills;
+  assert.equal(skills.ember_ward.level, 2);
+  assert.equal(skills.frost_bolt.level, 2, 'recipe inputs remain owned and upgradeable');
   assert.equal(skills.arc_surge.origin, 'synergy');
   assert.equal(skills.arc_surge.depth, 1);
   assert.equal(skills.tempest_surge.depth, 2);
@@ -93,6 +99,8 @@ test('skill synergies: automatic status follow-up and recursive projectile skill
   const session = manualSession();
   const dummy = summonDummy(session);
   acquireSkill(session.player, session.defs, 'ember_ward');
+  acquireSkill(session.player, session.defs, 'ember_ward');
+  acquireSkill(session.player, session.defs, 'frost_bolt');
   acquireSkill(session.player, session.defs, 'frost_bolt');
   const seen = new Set<string>();
   for (let i = 0; i < 100; i++) {
@@ -211,6 +219,8 @@ test('skill definition validation rejects malformed levels and cyclic authored g
 test('skill progression and synergy state survive full session JSON restore', () => {
   const session = manualSession();
   acquireSkill(session.player, session.defs, 'ember_ward');
+  acquireSkill(session.player, session.defs, 'ember_ward');
+  acquireSkill(session.player, session.defs, 'frost_bolt');
   acquireSkill(session.player, session.defs, 'frost_bolt');
   const before = skillsetView(session.player);
   const multiplier = damageDealtMultiplier(session.player);
@@ -218,5 +228,5 @@ test('skill progression and synergy state survive full session JSON restore', ()
   assert.deepEqual(skillsetView(restored.player), before);
   assert.equal(restored.player.components.skillset?.synergyCrafts, 2);
   assert.ok(Math.abs(damageDealtMultiplier(restored.player) - multiplier) < 1e-9);
-  assert.equal(restored.player.components.skillset?.skills.frost_bolt.level, 1);
+  assert.equal(restored.player.components.skillset?.skills.frost_bolt.level, 2);
 });

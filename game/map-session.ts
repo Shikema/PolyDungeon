@@ -31,6 +31,7 @@ import {
   createBossController,
   tickBoss,
   type BossController,
+  type CreateBossControllerOptions,
 } from '../engine/sim/boss.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engine/sim/pulls.js';
@@ -52,7 +53,14 @@ import { MAP_LOAD_RADIUS } from './chunk-loading.js';
 import type { StressRoomState } from './content/stress.js';
 import type { RunState } from './run-state.js';
 import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
-import { BOSS_ARENA_SPAWN, FIELD_PATTERNS, FIELD_PLAYER_RANGED_RANGE, FIELD_PROJECTILES } from './content/field.js';
+import {
+  BOSS_ARENA_SPAWN,
+  FIELD_BOSS_CONTROLLER_SETTINGS,
+  FIELD_ELITE_CONTROLLER_SETTINGS,
+  FIELD_PATTERNS,
+  FIELD_PLAYER_RANGED_RANGE,
+  FIELD_PROJECTILES,
+} from './content/field.js';
 import { WORLD_SKELETONS } from './content/skeletons.js';
 import { SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
 import {
@@ -279,6 +287,16 @@ export function activeMapArena(session: MapSession): FieldSession | undefined {
   return session.activeArenaId ? session.arenas.get(session.activeArenaId) : undefined;
 }
 
+/** Content-owned controller profile for boss/elite actors in any map session. */
+export function mapAiControllerSettings(
+  actor: Actor,
+): Partial<Pick<CreateBossControllerOptions,
+  'phaseTriggers' | 'phaseTransitionMs' | 'recoveryScaleByPhase' | 'parallelThreats'>> {
+  if (actor.kind === 'boss') return FIELD_BOSS_CONTROLLER_SETTINGS;
+  if (actor.kind === 'elite') return FIELD_ELITE_CONTROLLER_SETTINGS;
+  return {};
+}
+
 export function ensureMapAiController(session: MapSession, actor: Actor): BossController | undefined {
   if (session.activeArenaId) return undefined;
   const def = session.defs.actors.tryGet(actor.defId);
@@ -286,6 +304,7 @@ export function ensureMapAiController(session: MapSession, actor: Actor): BossCo
   const existing = session.aiControllers.get(actor.id);
   if (existing) return existing;
   const controller = createBossController(session.world, {
+    ...mapAiControllerSettings(actor),
     bossId: actor.id,
     defs: session.defs,
     actor,

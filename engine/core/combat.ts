@@ -340,8 +340,8 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       // Expired records are retained for serialization/history, but they are not
       // active stack containers. Reapplication must start a fresh buildup.
       const existing = target.components.statuses?.find((s) => s.statusId === event.statusId && s.remainingMs > 0);
-      // Live status caps are UNDECIDED. Only an explicitly defined cap on the DEF is
-      // honored here; no proposal value is applied as live balance.
+      // Only an explicitly defined cap on the content DEF is honored here. There is
+      // no implicit global cap and no inactive proposal value applied as live balance.
       if (def.maxStacks !== undefined && existing && def.stacking !== 'refresh') {
         if (existing.stacks + stacks > def.maxStacks) {
           return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'stack cap reached', sourceId: event.sourceId, abilityId: event.abilityId, attribution };

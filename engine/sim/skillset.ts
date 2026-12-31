@@ -120,6 +120,10 @@ function canCraft(
   if (!progression || progression.synergyOnly !== true) return { ok: false, reason: 'recipe result is not a synergy-only skill' };
   if (progression.abilityId !== recipe.resultAbilityId) return { ok: false, reason: 'recipe result ability does not match its progression definition' };
   if (skills[recipe.id]) return { ok: false, reason: 'recipe result is already owned' };
+  for (const [skillId, minLevel] of Object.entries(recipe.requiredLevels ?? {})) {
+    const level = skills[skillId]?.level ?? 0;
+    if (level < minLevel) return { ok: false, reason: `recipe requires '${skillId}' level ${minLevel}` };
+  }
   if (Object.keys(skills).length >= SKILLSET_LIMITS.maxOwnedSkills) return { ok: false, reason: 'owned-skill cap reached' };
   if (component.synergyCrafts >= SKILLSET_LIMITS.maxSynergyCrafts) return { ok: false, reason: 'synergy craft cap reached' };
   const depth = recipeDepth(recipe, skills);
@@ -132,7 +136,9 @@ function canCraft(
  * Craft only explicitly authored recipes. The loop deliberately revisits the
  * catalog after each craft so a synergy result can feed a later authored recipe;
  * the depth, owned-skill and craft caps make that recursion finite. Inputs remain
- * owned and each result recipe can craft only once per actor.
+ * owned, authored requiredLevels are minimum current levels (not consumption costs),
+ * and each result recipe can craft only once per actor. Existing owned synergies are
+ * retained during JSON normalization; level costs gate new crafts, not old saves.
  */
 export function combineOwnedSkills(actor: Actor, defs: DefinitionSet): SkillCombinationResult {
   const component = ensureSkillset(actor);

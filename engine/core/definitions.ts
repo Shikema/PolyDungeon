@@ -47,7 +47,7 @@ export interface StatusDef {
   durationMs: number; // > 0
   /** Present = periodic damage. DoT ticks flow through the dotTick event path. */
   tick?: StatusTickDef;
-  /** undefined = uncapped. LIVE CAPS ARE UNDECIDED; see config.INACTIVE_PROPOSAL only. */
+  /** undefined = uncapped. Stacking DoT content must choose an explicit authored cap. */
   maxStacks?: number;
   /**
    * Optional stack policy. `refresh` keeps one stack and renews the duration;
