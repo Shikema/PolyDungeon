@@ -39,6 +39,11 @@ import { clearProjectiles } from '../engine/sim/projectiles.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import type { MapEvent } from '../engine/core/map.js';
 import { invalidateActorGrid } from '../engine/sim/collision.js';
+import {
+  createChunkTerrain,
+  updateChunkLoading,
+  type ChunkTerrain,
+} from '../engine/sim/chunks.js';
 import { acquireSkill } from '../engine/sim/skillset.js';
 import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
@@ -59,6 +64,7 @@ import {
 } from './content/map.js';
 
 export type CanonicalMapActor = Actor & MapActorState;
+export const MAP_LOAD_RADIUS = 2;
 export type MapArenaId = 'boss' | 'elite';
 export type MapPosition = { x: number; y: number; z?: number };
 
@@ -72,6 +78,8 @@ export interface MapZoneRuntime {
 export interface MapMainState {
   world: World;
   map: MapRuntime;
+  /** Optional spatial ownership for chunk-based terrain; heights stay in map. */
+  chunkTerrain?: ChunkTerrain;
   sim: Simulation;
   defs: DefinitionSet;
   pipe: CombatPipeline;
@@ -94,6 +102,7 @@ export interface MapSession {
   aiControllers: Map<string, BossController>;
   /** The canonical test-range map remains available while an arena is active. */
   map: MapRuntime;
+  chunkTerrain?: ChunkTerrain;
   content: MapContent;
   zoneRuntime: MapZoneRuntime[];
   attackCooldownMs: number;
@@ -210,6 +219,10 @@ export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261
   const defs = createMapDefinitions();
   validateMapZones(content, defs);
   const map = createMap(content.definition);
+  const chunkTerrain = content.definition.chunkSize !== undefined && content.definition.cellsPerChunk !== undefined
+    ? createChunkTerrain(map, content.definition.chunkSize, content.definition.cellsPerChunk)
+    : undefined;
+  if (chunkTerrain) updateChunkLoading(chunkTerrain.manager, content.spawn, MAP_LOAD_RADIUS);
   const world = createWorld({
     seed,
     bounds: content.definition.bounds,
@@ -227,6 +240,7 @@ export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261
   const main: MapMainState = {
     world,
     map,
+    chunkTerrain,
     sim,
     defs,
     pipe,
@@ -425,6 +439,9 @@ export function stepMapSession(session: MapSession, commands: readonly InputComm
     return;
   }
 
+  if (session.main.chunkTerrain) {
+    updateChunkLoading(session.main.chunkTerrain.manager, session.player.pos, MAP_LOAD_RADIUS);
+  }
   ensureCanonicalMapActors(session.main.world, session.main.map);
   enqueueCommands(session.sim, commands);
   const mapEvents = stepMapFixed(session.sim, session.main.map, FIXED_STEP_MS);
@@ -548,6 +565,11 @@ export function activeMapPatternController(session: MapSession): BossController 
 export function teleportMapSession(session: MapSession, pos: { x: number; y: number }): void {
   session.player.pos = { ...session.player.pos, ...pos };
   session.player.vel = { x: 0, y: 0 };
-  if (!session.activeArenaId) session.main.playerPos = clonePosition(session.player.pos);
+  if (!session.activeArenaId) {
+    session.main.playerPos = clonePosition(session.player.pos);
+    if (session.main.chunkTerrain) {
+      updateChunkLoading(session.main.chunkTerrain.manager, session.player.pos, MAP_LOAD_RADIUS);
+    }
+  }
   invalidateActorGrid(session.world);
 }

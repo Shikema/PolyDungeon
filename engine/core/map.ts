@@ -67,6 +67,10 @@ export interface MapDefinition {
   bounds: MapRect;
   /** Nominal width of one traversable cell, in world units. */
   cellSize: number;
+  /** Optional chunk grid metadata. When present, each segment belongs to one chunk/cell. */
+  chunkSize?: number;
+  /** Number of cells along each chunk edge (cellsPerChunk² cells per chunk). */
+  cellsPerChunk?: number;
   physics: MapPhysicsDef;
   segments: MapSegmentDef[];
 }
@@ -265,6 +269,15 @@ export function validateMapDefinition(def: unknown): string[] {
   if (typeof d.id !== 'string' || d.id.length === 0) errs.push('id must be a non-empty string');
   if (!validRect(d.bounds)) errs.push('bounds must be a finite min<max rectangle');
   if (!finite(d.cellSize) || d.cellSize <= 0) errs.push('cellSize must be > 0');
+  if (d.chunkSize !== undefined && (!finite(d.chunkSize) || d.chunkSize <= 0)) {
+    errs.push('chunkSize must be > 0 when present');
+  }
+  if (d.cellsPerChunk !== undefined && (!finite(d.cellsPerChunk) || !Number.isInteger(d.cellsPerChunk) || d.cellsPerChunk <= 0)) {
+    errs.push('cellsPerChunk must be a positive integer when present');
+  }
+  if ((d.chunkSize === undefined) !== (d.cellsPerChunk === undefined)) {
+    errs.push('chunkSize and cellsPerChunk must be supplied together');
+  }
 
   const physics = record(d.physics);
   if (!physics) {
@@ -339,14 +352,20 @@ export function validateMapDefinition(def: unknown): string[] {
   });
 
   // Overlapping segments make floor/liquid queries ambiguous. Touching edges are OK.
-  for (let i = 0; i < rects.length; i += 1) {
-    for (let j = i + 1; j < rects.length; j += 1) {
-      const a = rects[i];
-      const b = rects[j];
-      const overlapX = Math.min(a.rect.maxX, b.rect.maxX) - Math.max(a.rect.minX, b.rect.minX);
-      const overlapY = Math.min(a.rect.maxY, b.rect.maxY) - Math.max(a.rect.minY, b.rect.minY);
-      if (overlapX > 1e-9 && overlapY > 1e-9) errs.push(`segments '${a.id}' and '${b.id}' overlap`);
+  // Sweep by minX instead of comparing every pair: chunk maps can contain thousands
+  // of cells, while a normal authored range still gets exactly the same diagnostics.
+  const ordered = [...rects].sort((a, b) => a.rect.minX - b.rect.minX || a.rect.minY - b.rect.minY);
+  const active: Array<{ id: string; rect: MapRect }> = [];
+  for (const current of ordered) {
+    for (let i = active.length - 1; i >= 0; i -= 1) {
+      if (active[i].rect.maxX <= current.rect.minX + 1e-9) active.splice(i, 1);
     }
+    for (const previous of active) {
+      const overlapX = Math.min(current.rect.maxX, previous.rect.maxX) - Math.max(current.rect.minX, previous.rect.minX);
+      const overlapY = Math.min(current.rect.maxY, previous.rect.maxY) - Math.max(current.rect.minY, previous.rect.minY);
+      if (overlapX > 1e-9 && overlapY > 1e-9) errs.push(`segments '${previous.id}' and '${current.id}' overlap`);
+    }
+    active.push(current);
   }
   return errs;
 }

@@ -5,6 +5,25 @@
 import type { ZoneShape } from '../engine/core/definitions.js';
 import type { EnemyPartDef } from '../engine/core/assembly.js';
 
+export interface ViewTerrainCell {
+  id: string;
+  chunkId: string;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  elevation: number;
+  baseElevation: number;
+  kind: 'floor' | 'pit';
+  pitDepth: number;
+  collapsed: boolean;
+  liquid?: {
+    kind: string;
+    depth: number;
+    surfaceElevation: number;
+  };
+}
+
 export interface ViewZone {
   shape: ZoneShape;
   /** World-space center of the zone. */
@@ -12,6 +31,18 @@ export interface ViewZone {
   color: 'danger' | 'safe' | 'status-slow' | 'status-burn' | 'ideas' | 'link' | 'portal' | 'pit';
   /** Canonical terrain depth for a real map pit; never a boss presentation pit. */
   depth?: number;
+  /** Rim/top elevation for a real map pit, in the map's Z/height coordinates. */
+  rimElevation?: number;
+  /** Ground height for gameplay overlays; defaults to zero for legacy arenas. */
+  elevation?: number;
+  /** Liquid presentation metadata. The renderer never changes liquid rules. */
+  liquid?: {
+    kind: string;
+    /** Depth measured upward from the canonical pit bottom. */
+    depth: number;
+    /** Absolute liquid-surface elevation from the map runtime. */
+    surfaceElevation: number;
+  };
   label?: string;
   /** Telegraph growth (0..1): radius is shown as fullR * growth. Only for circles. */
   radius: number;
@@ -37,6 +68,8 @@ export interface ViewActor {
   kind: 'player' | 'boss' | 'elite' | 'dummy' | 'minion' | 'hazard' | 'deployable';
   x: number;
   y: number;
+  /** Feet height from the canonical MapRuntime; zero for legacy arena actors. */
+  z?: number;
   /** Half-size in world units (visual square). */
   half: number;
   color: number; // hex
@@ -105,6 +138,8 @@ export interface ViewState {
   /** Transient shots are presentation-only; simulation remains in World.projectiles. */
   projectiles?: ViewProjectile[];
   zones: ViewZone[];
+  /** Present for chunk maps; absent for legacy/arena views. */
+  terrain?: ViewTerrainCell[];
   walls: ViewWall[];
   labels?: ViewLabel[];
   hud: { title: string; lines: Array<[string, string]>; msg: string };

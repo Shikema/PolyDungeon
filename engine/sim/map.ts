@@ -107,12 +107,105 @@ function requireDebris(runtime: MapRuntime, id: string): MapDebrisState {
   return debris;
 }
 
-function segmentAt(runtime: MapRuntime, pos: Vec2): MapSegmentState | undefined {
-  // Map insertion order is the deterministic tie-breaker for touching rectangles.
-  for (const segment of runtime.segments.values()) {
-    if (mapRectContains(segment.rect, pos)) return segment;
+interface MapSegmentIndex {
+  source: Map<string, MapSegmentState>;
+  size: number;
+  cellSize: number;
+  cols: number;
+  rows: number;
+  buckets: Map<string, string[]>;
+  order: Map<string, number>;
+}
+
+const segmentIndexes = new WeakMap<MapRuntime, MapSegmentIndex>();
+
+function bucketKey(x: number, y: number): string {
+  return `${x},${y}`;
+}
+
+/** Build a spatial index only for large maps; small authored maps keep the simple path. */
+function rebuildSegmentIndex(runtime: MapRuntime): void {
+  const segments = [...runtime.segments.values()];
+  const cellSize = runtime.definition.cellSize;
+  const b = runtime.definition.bounds;
+  const cols = Math.max(1, Math.ceil((b.maxX - b.minX) / cellSize));
+  const rows = Math.max(1, Math.ceil((b.maxY - b.minY) / cellSize));
+  // Avoid pathological memory use for a tiny cellSize and a few enormous rectangles.
+  if (segments.length < 64 || cols * rows > 200_000) {
+    segmentIndexes.delete(runtime);
+    return;
   }
-  return undefined;
+  const index: MapSegmentIndex = {
+    source: runtime.segments,
+    size: runtime.segments.size,
+    cellSize,
+    cols,
+    rows,
+    buckets: new Map(),
+    order: new Map(),
+  };
+  segments.forEach((segment, order) => {
+    index.order.set(segment.id, order);
+    const r = segment.rect;
+    const minX = Math.max(0, Math.min(cols - 1, Math.floor((r.minX - b.minX) / cellSize)));
+    const maxX = Math.max(0, Math.min(cols - 1, Math.ceil((r.maxX - b.minX) / cellSize) - 1));
+    const minY = Math.max(0, Math.min(rows - 1, Math.floor((r.minY - b.minY) / cellSize)));
+    const maxY = Math.max(0, Math.min(rows - 1, Math.ceil((r.maxY - b.minY) / cellSize) - 1));
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const key = bucketKey(x, y);
+        const bucket = index.buckets.get(key);
+        if (bucket) bucket.push(segment.id);
+        else index.buckets.set(key, [segment.id]);
+      }
+    }
+  });
+  segmentIndexes.set(runtime, index);
+}
+
+function segmentIndexFor(runtime: MapRuntime): MapSegmentIndex | undefined {
+  const existing = segmentIndexes.get(runtime);
+  if (existing && existing.source === runtime.segments && existing.size === runtime.segments.size) return existing;
+  rebuildSegmentIndex(runtime);
+  return segmentIndexes.get(runtime);
+}
+
+function segmentAt(runtime: MapRuntime, pos: Vec2): MapSegmentState | undefined {
+  const index = segmentIndexFor(runtime);
+  if (!index) {
+    // Map insertion order is the deterministic tie-breaker for touching rectangles.
+    for (const segment of runtime.segments.values()) {
+      if (mapRectContains(segment.rect, pos)) return segment;
+    }
+    return undefined;
+  }
+  const b = runtime.definition.bounds;
+  const x = Math.floor((pos.x - b.minX) / index.cellSize);
+  const y = Math.floor((pos.y - b.minY) / index.cellSize);
+  const localX = (pos.x - b.minX) / index.cellSize - x;
+  const localY = (pos.y - b.minY) / index.cellSize - y;
+  const onXEdge = localX <= 1e-7 || localX >= 1 - 1e-7;
+  const onYEdge = localY <= 1e-7 || localY >= 1 - 1e-7;
+  let best: MapSegmentState | undefined;
+  let bestOrder = Infinity;
+  // A containing rectangle is inserted into every bucket it overlaps. Away from
+  // an edge only the current bucket is needed; at an inclusive edge inspect the
+  // neighbours and retain the original insertion-order tie-breaker.
+  for (let dy = onYEdge ? -1 : 0; dy <= (onYEdge ? 1 : 0); dy++) {
+    for (let dx = onXEdge ? -1 : 0; dx <= (onXEdge ? 1 : 0); dx++) {
+      const ids = index.buckets.get(bucketKey(x + dx, y + dy));
+      for (const id of ids ?? []) {
+        const order = index.order.get(id) ?? Infinity;
+        if (order >= bestOrder) continue;
+        const segment = runtime.segments.get(id);
+        if (segment && mapRectContains(segment.rect, pos)) {
+          best = segment;
+          bestOrder = order;
+        }
+      }
+    }
+  }
+  return best;
 }
 
 function clampPoint(runtime: MapRuntime, point: Vec2, radius: number): Vec2 {
@@ -265,7 +358,7 @@ export function createMap(definition: MapDefinition): MapRuntime {
     };
     segments.set(segment.id, segment);
   }
-  return {
+  const runtime: MapRuntime = {
     definition: def,
     timeMs: 0,
     tick: 0,
@@ -274,6 +367,8 @@ export function createMap(definition: MapDefinition): MapRuntime {
     actors: new Map(),
     nextDebrisIndex: 0,
   };
+  rebuildSegmentIndex(runtime);
+  return runtime;
 }
 
 /**
@@ -513,6 +608,19 @@ function resolveHorizontal(runtime: MapRuntime, actor: MapActorState, to: Vec2):
   const yOnly = { x: from.x, y: desired.y };
   if (canOccupy(yOnly)) return yOnly;
   return from;
+}
+
+/**
+ * Pure map-side horizontal resolution for callers that need a query without
+ * committing movement. Inactive/dodge/knockback bodies keep their current position;
+ * support, gravity, liquid and events remain the tick runtime's responsibility.
+ */
+export function resolveMapActorPosition(runtime: MapRuntime, actorId: string, to: Vec2): Vec2 {
+  const actor = requireActor(runtime, actorId);
+  if (!actor.alive || actor.dodge || actor.knockback || !finite(to.x) || !finite(to.y)) {
+    return { x: actor.pos.x, y: actor.pos.y };
+  }
+  return resolveHorizontal(runtime, actor, to);
 }
 
 /** Refresh grounded state after external movement or a terrain command. */
@@ -982,5 +1090,6 @@ export function deserializeMap(snapshot: SerializedMap): MapRuntime {
     if (runtime.actors.has(copy.id)) throw new Error(`deserializeMap: duplicate actor '${copy.id}'`);
     runtime.actors.set(copy.id, copy);
   }
+  rebuildSegmentIndex(runtime);
   return runtime;
 }

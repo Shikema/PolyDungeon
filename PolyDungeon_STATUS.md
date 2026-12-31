@@ -20,7 +20,7 @@
 Формулировка «реализовано» без указания сцены и проверки считается некорректной.
 Например: full boss AI — LIVE в прямых `boss`/`elite` аренах; basic AI и recursive
 `followUp.next` — LIVE только там, где они явно подключены: debug-only ordinary enemies
-и `warden` в replacement 2.5D test range.
+и `warden` в replacement 2.5D chunk map.
 
 ### P1 контракт: пассивный skillset, прогрессия и синергии
 
@@ -56,13 +56,16 @@
 
 ## 2. Продукт и архитектура
 
-- Браузерная action/RPG: authored 2.5D test range с debug-only boss/elite transitions;
-  legacy multi-scene hub, portals и chunk suspension удалены.
+- Браузерная action/RPG: interactive 2.5D chunk map (20×20 chunks, 4×4 independent cells
+  per chunk) с debug-only boss/elite transitions; legacy multi-scene hub, portals и old
+  suspended-scene lifecycle удалены.
 - Целевой артефакт — автономный HTML для ПК и touch-устройств; native/APK вне скоупа.
 - `engine/core`: definitions, validation, events и combat pipeline.
 - `engine/sim`: deterministic simulation, explicit `MapRuntime`, movement, collision, statuses, AI и boss controller.
 - `game/content`: data-driven map, actors, abilities and boss patterns.
 - `game/map-session.ts` + `game/map-persistence.ts`: explicit map session, retained arenas и v2 JSON save/load.
+- Explicit-map argument audit: replacement-map movement call sites pass `MapRuntime` explicitly;
+  there is no `World.map` or actor-component map attachment. Retained arenas keep the ordinary field loop.
 - `game/render`: Three.js runtime; Canvas2D remains an alternate adapter.
 - `tests/unit` и `tests/browser`: executable specification and live smoke coverage.
 
@@ -78,7 +81,8 @@
 | Ground/fly locomotion component | **ENGINE_ONLY** | runtime exists; current map content does not activate it |
 | Primitive assemblies and procedural view poses | **LIVE** | presentation in map/debug content; this is not skeleton AI |
 | Canvas2D renderer | **ALTERNATE** | adapter exists; main runtime always uses Three.js |
-| Session JSON persistence | **LIVE** | explicit map terrain/canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
+| Chunk/cell terrain | **LIVE** | 400 chunks × 16 independent cells; canonical elevation/pit/liquid state, timed raise/lower, loaded-chunk rendering, keyboard/debug commands and v2 persistence |
+| Session JSON persistence | **LIVE** | explicit map terrain/chunk ownership/loading, canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
 | Non-melee projectile combat | **PARTIAL / LIVE (replacement map)** | automatic `arc_bolt` fallback and authored frost/surge/tempest projectiles use swept hits, obstacles, lifetime/range and combat events; broader projectile design remains open |
 | Passive owned skills | **PARTIAL / LIVE (map debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
 | Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain; inputs remain owned and per-session craft/depth/skill caps remain enforced |
@@ -99,7 +103,7 @@
 - Boss phases at 60% and 30% HP, deferred transitions, parallel attack slots and leash reset.
 - Minions, hazards, deployables, hook/pull, arena modifiers and phase-3 lava.
 - Phase-less elite arena using the existing controller and pattern catalog.
-- Ordinary/debug pattern AI is connected to the replacement 2.5D test range: debug buttons are the only
+- Ordinary/debug pattern AI is connected to the replacement 2.5D chunk map: debug buttons are the only
   source of ordinary enemy placements; each AI actor receives a map-owned controller.
   Basic enemies use `cleave`/`quake`/`cross`; the full debug `warden` uses the authored
   recursive `hook → cleave → quake` chain. Telegraphs and the AI readout use the map view.
@@ -117,8 +121,19 @@
 
 ### Инфраструктура и визуал
 
-- Explicit-map v2 JSON persistence for terrain, canonical actors, retained arenas and simulation state; no chunk/suspended-actor path remains.
+- Explicit-map v2 JSON persistence for terrain/chunk ownership/loading, canonical actors,
+  retained arenas and simulation state. The old suspended-scene lifecycle remains removed;
+  chunk loading is only a live terrain/render boundary, not a second actor engine.
 - Three.js runtime, primitive rendering, labels, HUD, debug menu and browser build.
+- Interactive chunk terrain: `[ ]` raises/lowers the current chunk, `-/+` changes the current
+  cell, `V` creates a water pit and `B` restores a cell floor. Debug menu exposes the same
+  canonical commands. Elevation uses existing timed `MapRuntime` motion and carries grounded actors.
+- Chunk rendering uses a merged heightfield mesh with exposed transition sides and a separate
+  liquid batch; only the active neighbourhood is rendered. The full-screen apron is disabled
+  for chunk maps to avoid a large software-WebGL overdraw cost.
+- Authored water pits are real cell geometry with a recessed bottom, side walls and a visible
+  blue liquid surface. The floating `water` label and black-square treatment are removed.
+  Canonical depth/liquid-surface metadata and all damage, gravity and respawn rules remain in `MapRuntime`.
 - Perspective camera has a user distance slider (`0.35×–3.00×`, default `0.90×`) with reset; close zoom follows the player, while the existing scene/court framing remains the default and high-overview baseline.
 - Large actor name/HP plates and health bars are not rendered over enemies, elites or bosses;
   compact four-line labels retain live id, HP, AI profile and base/skeleton without a rectangular background.
@@ -168,7 +183,7 @@
 3. **Закрыть persistence/assembly gap.** Assembly не дублируется в Actor JSON; view
    восстанавливается из fresh definitions. Map/terrain, canonical actors, authored content,
    arena controllers and simulation state are covered by session regressions; the old
-   chunk/suspended-actor contract is intentionally removed.
+   suspended-scene actor contract is intentionally removed. Live chunk terrain loading is separate.
 
 ### P1 — закрыть balance/economy, не расширять engine вслепую
 
@@ -228,7 +243,12 @@
 - Dodge works with keyboard and touch; attack remains automatic.
 - Legacy boss/elite visual pits are absent. The authored test water pit causes gravity,
   liquid damage and safe respawn; walking into it must not carry the player through the far floor.
+  Visually it must read as a recessed 2.5D water opening with side walls and a liquid surface,
+  not a black square or a floating blue `water` label.
 - Map deformation walls expire, reopen navigation and survive v2 save/arena-return handling.
+- Chunk map: `[ ]` and `-/+` change real canonical elevation and rendered heightfield in
+  real time; `V`/`B` toggle water/dry pit/restore cell. Verify independent neighboring cells,
+  grounded actor Z, water damage/respawn and v2 save/load of heights and loaded chunks.
 - Map skill pads: verify `ember_ward` passive levels, automatic `frost_bolt` hits/chill,
   both recursive crafts, cap/cooldown behavior and a compact Skills HUD; no ability buttons are added.
 - Save/restart/load during active projectiles and owned-skill progression: levels, origin/depth,
@@ -243,19 +263,40 @@
 
 На момент обновления документа:
 
-- `npm test` — **382/382** unit tests passed, including explicit-map movement/rejection,
-  water/edge and narrow-floor respawn, projectile lifetime/timed-cast/status regressions, owned-skill progression/synergy
-  validation, authored-content restore and arena persistence coverage.
+- `npm test` — **392/392** unit tests passed, including chunk ownership/independent cells,
+  timed chunk/cell elevation, pit/restore and heightfield geometry, explicit-map movement/rejection,
+  water/edge and narrow-floor respawn, projectile lifetime/timed-cast/status regressions,
+  owned-skill progression/synergy validation, authored-content restore and arena persistence coverage.
 - `npm run typecheck` — passed.
 - `npm run build` — passed.
-- `npm run test:browser` — **21/21** browser smoke checks passed with Chromium NSS/NSPR
+- `npm run test:browser` — **25/25** browser smoke checks passed with Chromium NSS/NSPR
   libraries supplied through the sandbox `LD_LIBRARY_PATH` workaround; the standard runner
-  still requires those system libraries.
+  still requires those system libraries. Browser coverage includes 400 chunks/6,400 cells,
+  real-time raise-cell state/view/actor-Z synchronization, canonical liquid metadata and
+  the absence of floating water labels.
+- Separate validation of the merged PR #30 archive (`6dc09a2`) also passed typecheck/build,
+  **382/382** unit tests and **21/21** browser checks. The current water-pit follow-up adds
+  two unit regressions and one browser regression on top of that baseline.
 
 Числа в старых документах являются историческими снимками, а не текущим контрактом.
 
 ## 9. Changelog
 
+- **2026-12-30:** заменён authored test range на interactive 20×20 chunk map с 4×4
+  independent cells per chunk (6,400 canonical cells). Added real timed chunk/cell
+  raise/lower, cell pit/restore commands, keyboard/debug controls, loaded-chunk heightfield
+  rendering, spatial segment lookup and v2 chunk-state persistence. Retained boss/elite
+  arenas and canonical actor/combat pipelines are unchanged. Typecheck, **392/392** unit
+  tests, production build and **25/25** browser smoke checks passed.
+- **2026-12-30:** водяные ямы переведены на recessed 2.5D presentation: floor cutout,
+  side walls, blue liquid surface and clipped grid instead of a black square and floating
+  `water` label. Added view metadata plus floor-hole/grid and browser regressions; physics
+  and respawn remain in `MapRuntime`. Typecheck, **384/384** unit tests, production build and
+  **22/22** browser smoke checks passed.
+- **2026-12-30:** завершён аудит optional explicit-map arguments: pure `resolveMove` now honors
+  an explicitly supplied `MapRuntime` through a pure map resolver, while live `moveActor`
+  remains authoritative and never falls back to a second world move. Added a dodge-ownership
+  regression; no `World.map` or actor-component attachment was introduced.
 - **2026-12-30:** завершён explicit-`MapRuntime` migration: legacy scene/`WorldSession`,
   chunk suspension and visual-only boss pits удалены; replacement map uses canonical
   map actors and direct boss/elite arenas. v2 snapshots preserve authored content, terrain,

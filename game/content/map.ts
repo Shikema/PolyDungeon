@@ -4,7 +4,7 @@
 // presentation labels describe only those triggers and the real terrain.
 
 import type { Vec2 } from '../../engine/core/math.js';
-import type { MapDefinition, MapRect } from '../../engine/core/map.js';
+import type { MapDefinition, MapRect, MapSegmentDef } from '../../engine/core/map.js';
 import type { DamageType, Element } from '../../engine/core/types.js';
 import type { Obstacle } from '../../engine/sim/world.js';
 import { createEnemyAssembly } from '../../engine/core/assembly.js';
@@ -139,38 +139,61 @@ function rect(minX: number, minY: number, maxX: number, maxY: number): MapRect {
   return { minX, minY, maxX, maxY };
 }
 
+export const MAP_CHUNK_SIZE = 8;
+export const MAP_CELLS_PER_CHUNK = 4;
+export const MAP_CELL_SIZE = MAP_CHUNK_SIZE / MAP_CELLS_PER_CHUNK;
+export const MAP_CHUNK_COLS = 20;
+export const MAP_CHUNK_ROWS = 20;
+
 /**
- * One authored pit cell in the selected test range. The four floor rectangles
- * surround it without overlapping, so the pit is real collision/liquid geometry,
- * not a visual depression. No boss pit is present in this content.
+ * A real 20×20 chunk grid. Each chunk owns 4×4 independent MapRuntime segments;
+ * the water pit is one authored cell, not a visual overlay. The central authored
+ * gameplay coordinates stay valid while the outer world becomes substantially larger.
  */
-export const MAP_DEFINITION: MapDefinition = {
-  id: 'polydungeon_2_5d_test_range',
-  bounds: rect(-30, -24, 30, 24),
-  cellSize: 1,
-  physics: {
-    gravity: 20,
-    dodgeDistance: 1.25,
-    dodgeDurationMs: 200,
-    dodgeArcHeight: 0.8,
-    coyoteTimeMs: 120,
-    dodgeCooldownMs: 2000,
-  },
-  segments: [
-    { id: 'floor_west', rect: rect(-30, -24, 0, 24), elevation: 0 },
-    { id: 'floor_east', rect: rect(1, -24, 30, 24), elevation: 0 },
-    { id: 'floor_south', rect: rect(0, -24, 1, 0), elevation: 0 },
-    { id: 'floor_north', rect: rect(0, 1, 1, 24), elevation: 0 },
-    {
-      id: 'test_water_pit',
-      rect: rect(0, 0, 1, 1),
-      elevation: 0,
-      kind: 'pit',
-      pitDepth: 2,
-      liquid: { kind: 'water', depth: 1, damage: 7, damageType: 'magical' },
+function makeChunkMapDefinition(): MapDefinition {
+  const segments: MapSegmentDef[] = [];
+  const minX = -80;
+  const minY = -80;
+  for (let cy = 0; cy < MAP_CHUNK_ROWS; cy++) {
+    for (let cx = 0; cx < MAP_CHUNK_COLS; cx++) {
+      for (let cellY = 0; cellY < MAP_CELLS_PER_CHUNK; cellY++) {
+        for (let cellX = 0; cellX < MAP_CELLS_PER_CHUNK; cellX++) {
+          const x = minX + cx * MAP_CHUNK_SIZE + cellX * MAP_CELL_SIZE;
+          const y = minY + cy * MAP_CHUNK_SIZE + cellY * MAP_CELL_SIZE;
+          const water = cx === 10 && cy === 10 && cellX === 0 && cellY === 0;
+          segments.push({
+            id: water ? 'test_water_pit' : `cell_${cx}_${cy}_${cellX}_${cellY}`,
+            rect: rect(x, y, x + MAP_CELL_SIZE, y + MAP_CELL_SIZE),
+            elevation: 0,
+            ...(water ? {
+              kind: 'pit' as const,
+              pitDepth: 2,
+              liquid: { kind: 'water', depth: 1, damage: 7, damageType: 'magical' as const },
+            } : {}),
+          });
+        }
+      }
+    }
+  }
+  return {
+    id: 'polydungeon_2_5d_chunks',
+    bounds: rect(minX, minY, minX + MAP_CHUNK_COLS * MAP_CHUNK_SIZE, minY + MAP_CHUNK_ROWS * MAP_CHUNK_SIZE),
+    cellSize: MAP_CELL_SIZE,
+    chunkSize: MAP_CHUNK_SIZE,
+    cellsPerChunk: MAP_CELLS_PER_CHUNK,
+    physics: {
+      gravity: 20,
+      dodgeDistance: 2.5,
+      dodgeDurationMs: 200,
+      dodgeArcHeight: 0.8,
+      coyoteTimeMs: 120,
+      dodgeCooldownMs: 2000,
     },
-  ],
-};
+    segments,
+  };
+}
+
+export const MAP_DEFINITION: MapDefinition = makeChunkMapDefinition();
 
 export const MAP_SPAWN: Vec2 = { x: -25, y: 19 };
 
@@ -205,9 +228,8 @@ export const MAP_ZONES: MapGameplayZoneDef[] = [
 ];
 
 export const MAP_LABELS: MapLabelDef[] = [
-  { id: 'map_title', text: '2.5D TEST RANGE', pos: { x: 0, y: -22 }, color: '#fbbf24', size: 1.2 },
+  { id: 'map_title', text: '2.5D CHUNK MAP', pos: { x: 0, y: -22 }, color: '#fbbf24', size: 1.2 },
   { id: 'map_status_sign', text: 'CHILL · BURN · FROZEN', pos: { x: 0, y: 21 }, color: '#93c5fd', size: 0.8 },
-  { id: 'map_pit_sign', text: 'WATER · DAMAGE + SAFE RESPAWN', pos: { x: 0.5, y: -2 }, color: '#67e8f9', size: 0.65 },
   { id: 'map_skill_sign', text: 'SKILL PADS · ENTER TO ACQUIRE', pos: { x: -18, y: -16 }, color: '#fbbf24', size: 0.65 },
 ];
 

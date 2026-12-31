@@ -102,10 +102,43 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.restore();
   }
 
+  function drawChunkTerrain(cells: NonNullable<ViewState['terrain']>): void {
+    for (const cell of cells) {
+      const w = (cell.maxX - cell.minX) * scale;
+      const h = (cell.maxY - cell.minY) * scale;
+      const x = wx(cell.minX);
+      const elevationOffset = cell.elevation * scale * 0.24;
+      const y = wy(cell.minY) - elevationOffset;
+      ctx!.save();
+      if (cell.kind === 'floor') {
+        const light = Math.max(0, Math.min(1, 0.5 + cell.elevation * 0.08));
+        ctx!.fillStyle = `rgb(${Math.round(32 + light * 18)}, ${Math.round(43 + light * 22)}, ${Math.round(62 + light * 28)})`;
+        ctx!.fillRect(x, y, w, h);
+        ctx!.strokeStyle = 'rgba(100,116,139,0.28)';
+        ctx!.lineWidth = 1;
+        ctx!.strokeRect(x, y, w, h);
+      } else {
+        const bottomOffset = (cell.elevation - cell.pitDepth) * scale * 0.24;
+        ctx!.fillStyle = '#334155';
+        ctx!.fillRect(x, y, w, h);
+        const inset = Math.max(2, Math.min(w, h) * 0.12);
+        ctx!.fillStyle = '#111827';
+        ctx!.fillRect(x + inset, wy(cell.minY) - bottomOffset + inset, w - inset * 2, h - inset * 2);
+        if (cell.liquid) {
+          ctx!.fillStyle = cell.liquid.kind === 'water' ? '#0ea5e9' : '#f97316';
+          ctx!.globalAlpha = 0.78;
+          ctx!.fillRect(x + inset * 2, wy(cell.minY) - cell.liquid.surfaceElevation * scale * 0.24 + inset * 2,
+            w - inset * 4, h - inset * 4);
+        }
+      }
+      ctx!.restore();
+    }
+  }
+
   function renderZone(z: ViewZone, t: number): void {
     const col = COLORS[z.color] ?? COLORS.ideas;
     const ox = wx(z.offset?.x ?? 0);
-    const oy = wy(z.offset?.y ?? 0);
+    const oy = wy(z.offset?.y ?? 0) - (z.elevation ?? 0) * scale * 0.24;
     const rot = ((z.shape.rotationDeg ?? 0) * Math.PI) / 180;
     ctx!.save();
     ctx!.translate(ox, oy);
@@ -119,9 +152,11 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     const sh = z.shape;
     const drawOutline = z.outline !== false;
     if (z.color === 'pit' && (sh.shape === 'circle' || sh.shape === 'aabb')) {
-      // Two inset floor layers read as a dark depression in the top-down adapter.
-      // This is presentation only: no obstacle or damage zone is created here.
+      // The alternate adapter uses a blue liquid inset and a slate rim rather than
+      // a black square. This is presentation only: no obstacle or damage zone is
+      // created here; MapRuntime remains authoritative for liquid behavior.
       const inset = Math.max(0.58, 1 - (z.depth ?? 0.65) * 0.18);
+      const liquidColor = z.liquid?.kind === 'water' ? '#0ea5e9' : z.liquid ? '#f97316' : '#111827';
       const paint = (factor: number, fill: string, stroke: string, alpha: number, width: number): void => {
         ctx!.globalAlpha = alpha;
         ctx!.fillStyle = fill;
@@ -140,8 +175,9 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
           if (drawOutline) ctx!.strokeRect(-w / 2, -h / 2, w, h);
         }
       };
-      paint(1, '#020617', '#475569', z.opacity, 3);
-      paint(inset, '#000000', '#111827', 1, 1.5);
+      paint(1, '#334155', '#64748b', z.opacity, 3);
+      paint(inset, liquidColor, z.liquid ? '#67e8f9' : '#475569', 1, 1.5);
+      if (z.liquid) paint(inset * 0.72, '#38bdf8', 'transparent', 0.22, 1);
       ctx!.globalAlpha = 1;
       ctx!.restore();
       return;
@@ -383,13 +419,18 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.fillStyle = '#0b0f1a';
     ctx!.fillRect(0, 0, cssW, cssH);
 
-    // Arena floor
-    ctx!.fillStyle = '#161b2c';
-    ctx!.fillRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
-    drawFloorGrid();
-    ctx!.strokeStyle = '#334155';
-    ctx!.lineWidth = 2;
-    ctx!.strokeRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
+    // Arena floor / real chunk terrain
+    const chunkTerrain = view.terrain !== undefined;
+    if (chunkTerrain) {
+      drawChunkTerrain(view.terrain!);
+    } else {
+      ctx!.fillStyle = '#161b2c';
+      ctx!.fillRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
+      drawFloorGrid();
+      ctx!.strokeStyle = '#334155';
+      ctx!.lineWidth = 2;
+      ctx!.strokeRect(wx(-arenaW / 2), wy(-arenaH / 2), arenaW * scale, arenaH * scale);
+    }
 
     // Walls (blocking geometry): dark solid blocks
     for (const w of view.walls) {
@@ -401,9 +442,10 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     }
 
     // Zones: static fields → danger → safe (safe always drawn last: both colours read)
-    for (const z of view.zones) if (z.color !== 'danger' && z.color !== 'safe') renderZone(z, view.timeMs);
-    for (const z of view.zones) if (z.color === 'danger') renderZone(z, view.timeMs);
-    for (const z of view.zones) if (z.color === 'safe') renderZone(z, view.timeMs);
+    const zones = view.zones.filter((zone) => !chunkTerrain || zone.color !== 'pit');
+    for (const z of zones) if (z.color !== 'danger' && z.color !== 'safe') renderZone(z, view.timeMs);
+    for (const z of zones) if (z.color === 'danger') renderZone(z, view.timeMs);
+    for (const z of zones) if (z.color === 'safe') renderZone(z, view.timeMs);
     drawTargetRings(view);
 
     // Explicit map labels (scene names, location signs and arena instructions).
