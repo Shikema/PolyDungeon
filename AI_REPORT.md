@@ -1,3 +1,5 @@
+> **Исторический отчёт.** Актуальную live/engine-матрицу и приоритеты смотри в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md).
+
 # AI report — live session vs unit tests
 
 Date: 2026-12-30

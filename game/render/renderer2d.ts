@@ -16,6 +16,7 @@ const COLORS: Record<string, string> = {
   ideas: '#64748b',
   link: '#93c5fd',
   portal: '#a78bfa',
+  pit: '#020617',
 };
 
 export interface Renderer2D {
@@ -117,6 +118,34 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     let labelY = 0;
     const sh = z.shape;
     const drawOutline = z.outline !== false;
+    if (z.color === 'pit' && (sh.shape === 'circle' || sh.shape === 'aabb')) {
+      // Two inset floor layers read as a dark depression in the top-down adapter.
+      // This is presentation only: no obstacle or damage zone is created here.
+      const inset = Math.max(0.58, 1 - (z.depth ?? 0.65) * 0.18);
+      const paint = (factor: number, fill: string, stroke: string, alpha: number, width: number): void => {
+        ctx!.globalAlpha = alpha;
+        ctx!.fillStyle = fill;
+        ctx!.strokeStyle = stroke;
+        ctx!.lineWidth = width;
+        if (sh.shape === 'circle') {
+          const r = (z.radius > 0 ? z.radius : sh.radius) * scale * factor;
+          ctx!.beginPath();
+          ctx!.arc(0, 0, r, 0, Math.PI * 2);
+          ctx!.fill();
+          if (drawOutline) ctx!.stroke();
+        } else {
+          const w = sh.w * scale * factor;
+          const h = sh.h * scale * factor;
+          ctx!.fillRect(-w / 2, -h / 2, w, h);
+          if (drawOutline) ctx!.strokeRect(-w / 2, -h / 2, w, h);
+        }
+      };
+      paint(1, '#020617', '#475569', z.opacity, 3);
+      paint(inset, '#000000', '#111827', 1, 1.5);
+      ctx!.globalAlpha = 1;
+      ctx!.restore();
+      return;
+    }
     if (sh.shape === 'circle') {
       const r = (z.radius > 0 ? z.radius : sh.radius) * scale;
       ctx!.globalAlpha = z.opacity;

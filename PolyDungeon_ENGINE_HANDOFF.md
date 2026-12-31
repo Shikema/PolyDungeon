@@ -1,11 +1,14 @@
+> **Исторический технический документ.** Актуальный статус и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Не использовать снимки тестов и статусы ниже как текущий контракт.
+
 # PolyDungeon — техническая спецификация движка и игровой логики
 
 **Назначение:** описание контрактов, алгоритмов, формул, чисел контента, порядка шагов
 симуляции, сборки и тестов по состоянию кода на 2026-12-30.
 
 **Как читать:** код в `engine/`, `game/`, `tests/` — источник истины; этот документ —
-его карта и спецификация. При расхождении верен код. Связанный документ:
-`PolyDungeon_PLAN.md` (этапы разработки и очередь идей Q1–Q11).
+его карта и спецификация. При расхождении верен код. Актуальный статус:
+`PolyDungeon_STATUS.md`. Исторический план и очередь идей Q1–Q11:
+`PolyDungeon_PLAN.md`.
 
 ---
 
@@ -338,9 +341,11 @@ export function readInactiveProposal(): Readonly<InactiveProposal>;
 - `MinionSpawnEvent {kind:'minionSpawn', sourceId, minionDefId, pos}`
 - `DeployablePlaceEvent {kind:'deployablePlace', sourceId, deployableDefId, pos}`
 - `HazardArmEvent {kind:'hazardArm', sourceId, hazardDefId, pos}`
+- `SummonRemoveEvent {kind:'summonRemove', sourceId, targetId, reason}` — expiry, owner death,
+  dead/missing actor/definition, or fight reset; removal mutates through this event/result path.
 - `BossAttackEvent {kind:'bossAttack', sourceId, patternId, phase}`
 Фабрики: `damageEvent, dotTickEvent, counterattackEvent, statusApplyEvent, statusRemoveEvent,
-executeEvent, minionSpawnEvent, deployablePlaceEvent, hazardArmEvent, bossAttackEvent`.
+executeEvent, minionSpawnEvent, deployablePlaceEvent, hazardArmEvent, summonRemoveEvent, bossAttackEvent`.
 
 ### 4.8 `results.ts` — результаты пайплайна
 - `Attribution {sourceId, abilityId?, damageType, element?, isExecution, tick?}`
@@ -350,6 +355,7 @@ executeEvent, minionSpawnEvent, deployablePlaceEvent, hazardArmEvent, bossAttack
   tickAmount?, tickDamageType?, modifiers?, perStack?, stunAtStacks?, freeze?: {statusId, durationMs, modifiers?},
   sourceId, abilityId?, attribution:{sourceId, abilityId?}}`
 - `StatusRemoveResult {kind:'statusRemove', targetId, statusId, removed, reason?}`
+- `SummonRemoveResult {kind:'summonRemove', targetId, removed, reason?}`
 - `SpawnResult {kind:'spawn', spawnedId, actorKind:'minion'|'deployable'|'hazard', defId, ownerId, pos, spawnIndex, phase?}`
 - `BossAttackResult {kind:'bossAttack', sourceId, patternId, phase, accepted, reason?}`
 - `NoopResult {kind:'noop', reason}`
@@ -375,9 +381,13 @@ animationId?, isExecution?, appliesStatusIds?}`. Execution и наложение
 кулдауны и один cast на актора. `isExecution` в общем activation отклоняется: execution остаётся
 только через явный `ExecuteEvent` с boss/pattern/phase/danger-zone контекстом.
 
-**`SummonBehavior`**: `{armMs?, pulseMs?, lifespanMs?, abilityId?, statusId?, effectRange?, attackEveryMs?}`
-(все числа >0 при наличии). **`SummonSpec`**: `{defId, count (целое ≥1), radius? (≥0, default 5),
-jitter? (≥0, default 1.5), placement?: 'ring'|'random' (default 'ring')}`.
+**`SummonBehavior`**: `{armMs?, pulseMs?, lifespanMs?, infiniteLifetime?, groundZone?, abilityId?,
+statusId?, effectRange?, attackEveryMs?}` (все числа >0 при наличии). `infiniteLifetime` is an
+explicit definition-wide opt-in; scene-specific effects should use the spawn-spec override instead.
+**`SummonSpec`**: `{defId, count (целое ≥1), radius? (≥0, default 5), jitter? (≥0, default 1.5),
+placement?: 'ring'|'random'|'forward', offsets?, infiniteLifetime?}`. The per-spawn flag overrides
+the definition choice; absent hazard/deployable lifetime uses the finite 6000 ms default (plus the
+existing hazard arming delay).
 
 **`ActorDef`**: `{id, kind: ActorKind, team: Team, maxHp>0, radius>0, speed≥0, abilityIds?, immuneTo?: DamageType[], phase?: PhaseId (обязателен для kind 'boss'), summonBehavior?}`.
 
@@ -739,9 +749,9 @@ throw); `initialPhase = current = boss.phase`. `phaseTransitionMs` (по умо�
 - `aimAtFirstPlayer(world, origin)` — угол в градусах к первому живому player-актору (нет — 0).
 
 **Жизненный цикл.**
-- `resetBossFight(world, controller)`: `current = initialPhase; attack=null; pendingPhase=null;
+- `resetBossFight(world, controller, pipeline)`: `current = initialPhase; attack=null; pendingPhase=null;
   patternCursor=0; lastPatternId=null; aiMemory=createAiMemory(); lastDecision=null;`
-  боссу: `hp=maxHp; phase=initialPhase; invulnerable=false`; `clearSummons(world, bossId)`;
+  боссу: `hp=maxHp; phase=initialPhase; invulnerable=false`; `clearSummons(world, pipeline, bossId)`;
   `clearPulls(world, bossId)`.
 - `requestPhaseTransition(world, controller, to): {ok, deferred?, reason?}`:
   `to === current` → отказ (дубликат); `to !== nextPhase(current)` → отказ (пропуск/назад);
@@ -960,7 +970,8 @@ hook; адды живы → adjutants не перекастовывается; n
 
 ### 5.9 `summons.ts` — миньоны / деплои / хазарды
 `SummonKind = 'minion'|'deployable'|'hazard'`;
-`SummonInstance {id, kind, ownerId, spawnedAtMs, nextPulseAtMs, expiresAtMs: number|null, pulses}`;
+`SummonInstance {id, kind, ownerId, spawnedAtMs, nextPulseAtMs, expiresAtMs: number|null,
+infiniteLifetime?: boolean, pulses}`;
 `SummonRegistry {byId: Map}` (в `world.summons`, module augmentation);
 `ensureSummonRegistry(world)`; `summonBehaviorOf(def)` → `{effectRange: sb.effectRange ?? def.radius, ...sb}`.
 
@@ -973,13 +984,19 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
 если актёра ещё нет — `createActor({id: res.spawnedId, def, pos: res.pos})`, `world.actors.set(...)`
 (напрямую, не addActor), запись в реестр:
 `spawnedAtMs = now`, `nextPulseAtMs = now + (kind==='hazard' ? armMs ?? 600 : pulseMs ?? 800)`,
-`expiresAtMs = lifespanMs !== undefined ? now + (hazard ? armMs ?? 600 : 0) + lifespanMs : null`,
+`expiresAtMs` = owner-scoped `null` for minions without a lifespan; for hazards/deployables,
+`null` only when the effective `infiniteLifetime` choice is true, otherwise
+`now + (hazard ? armMs ?? 600 : 0) + (lifespanMs ?? 6000)`. The per-instance choice is saved
+so a ring's infinite lifetime survives JSON restoration without affecting other spawns.
 `pulses = 0`.
 
 `tickSummons(world, defs, pipeline, dtMs)` (порядок по копии `[...byId.values()]`):
-нет реестра/пусто → return; для каждого инстанса: актёра нет → удалить запись; владелец мёртв/пропал →
-`killSummon`; актёр мёртв → удалить запись; `expiresAtMs !== null && now >= expiresAtMs` →
-`killSummon`; def не найден → killSummon; `b = summonBehaviorOf(def)`.
+нет реестра/пусто → return; для каждого инстанса: актёра нет → `summonRemove(missingActor)`;
+владелец мёртв/пропал → `summonRemove(ownerDead)`; актёр мёртв → `summonRemove(dead)`;
+`expiresAtMs !== null && now >= expiresAtMs` → `summonRemove(expired)`; def не найден →
+`summonRemove(definitionMissing)`; `b = summonBehaviorOf(def)`. Old null-lifetime ground records
+are migrated to the finite default unless their saved instance or current definition explicitly
+opts into infinite presence.
 - **minion**: восприятие общее (`perception.ts`): видит игрока сам (LOS по стенам) →
   `recordSighting` для всех + цель = живой игрок; не видит → цель = последняя общая позиция
   (`memoryMs` из `summonBehavior`, дефолт 6000 мс), протухла → стоит. Руление: прямая линия
@@ -996,8 +1013,9 @@ rng.range(−0.35, 0.35)`; `r = radius + rng.range(−jitter, jitter)`; пози
   если `b.abilityId` → `damageEvent`; если `b.statusId` → `statusApplyEvent({sourceId: actor.id,
   targetId, statusId, abilityId: b.abilityId})`; затем `pulses += 1`, `nextPulseAtMs = now + (b.pulseMs ?? 800)`.
 
-`killSummon` (внутр.): удалить из реестра, `actor.alive = false`, `world.actors.delete(id)`.
-`clearSummons(world, ownerId?)` — убить всех (или только принадлежащих владельцу).
+`removeSummon` (внутр.) resolves `summonRemove` through the combat pipeline; `apply` marks the
+actor dead, deletes it from `world.actors`, and deletes its registry entry.
+`clearSummons(world, pipeline, ownerId?)` removes all matching summons through that same event path.
 
 ### 5.10 `sim/index.ts`
 Реэкспорт: `actor`, `world`, `input`, `abilities`, `dodge`, `collision`, `simulation`, `boss` + `../core/status.js`.
@@ -1087,7 +1105,8 @@ WALL=0.6, полстены 0.3):
 - `FIELD_SPIKE_TRAP` (Q6): hazard с `armMs:1000`, `pulseMs:600`, `lifespanMs:900`,
   `abilityId:'spike_hit'` и `knockback:{distance:2.6, durationMs:240}`.
 - `FIELD_LAVA_POOL` (Q5): hazard с `pulseMs:800`, `abilityId:'lava_hit'` и `effectRange:2.2`;
-  `FIELD_LAVA_SPEC` размещает кольцо вокруг безопасного прямоугольника phase_3.
+  `FIELD_LAVA_SPEC` размещает кольцо вокруг безопасного прямоугольника phase_3 и задаёт
+  `infiniteLifetime:true` только для этого spawn; обычный/debug lava использует finite default.
 - `FIELD_STATUSES`:
   - `chilled`: slow, 2500 мс, `modifiers:{speedMult:0.85}, perStack:true, stunAtStacks:5,
     freezeStatusId:'frozen'` (1 стак ×0.85, 2 → 0.70, 3 → 0.55 …; 5-й стак съедается и даёт frozen);
@@ -1225,7 +1244,7 @@ t.radius`. Нет цели → false; иначе `autoCastSlash` активир�
 
 `tickTrigger(s)`: `justReset = false`; босс мёртв → return; `inside = isInBossCourt(player.pos)`.
 inside && !armed → `armed = true`. `!inside && armed` → leash: `armed = false; justReset = true;
-resetBossFight(world, ctl)` (босс спит, hp восстановлен, саммоны и пуллы сняты).
+resetBossFight(world, ctl, pipe)` (босс спит, hp восстановлен, саммоны и пуллы сняты).
 
 **`stepField(s, commands)`** — точный порядок:
 1. `enqueueCommands(s.sim, commands)`; `stepFixed(s.sim, FIXED_STEP_MS)` (время, движение, DoT-тики);
@@ -1274,6 +1293,10 @@ elapsedMs=0)`:
 - `ring`: `outer = inner + (outer − inner) * g`; `{shape:{ring, innerRadius, outerRadius: outer, rotationDeg: totalRot}, offset: worldCenter, radius:0, ...}`
   (дырка остаётся, наливка растёт радиально);
 - прочие: `{shape: {...zone, offset: undefined, rotationDeg: totalRot}, offset: worldCenter, radius:0, scale: g, outline, opacity}`.
+
+Ground-effect actors are converted by `game/ground-zone-view.ts` into floor `ViewZone`s instead
+of collision cubes. They remain in combat target pools; only solid-body collision and presentation
+change. Dead effect records are not rendered.
 
 Актёры (порядок важен): `player` (id 'player', half 0.5, color 0x3b82f6); манекены (`kind:'dummy'`,
 half = radius, 0x94a3b8); саммоны (`kind` = minion/hazard/deployable; цвета 0xf97316 / 0x84cc16 /
@@ -1587,6 +1610,8 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
   Q10 и последующие контентные milestones могут служить интеграционными проверками этих апгрейдов.
   Recursive `followUp.next` есть в engine/unit tests, но текущий field content использует только
   single-step plans.
+  **Combat initiative/turn order for every creature remains an explicit future deep-AI requirement;
+  pattern `weight` values and target-facing are not substitutes.**
 - **Не реализовано:** кровотечение из Q4, Q11 rogue-награда после боя, skeleton AI models,
   Deep AI, group coordination и adaptive AI. Cursed/blessed из Q4 реализованы.
 - **Актуальный порядок работ:** Q10 (этот increment) → core ability system → ability

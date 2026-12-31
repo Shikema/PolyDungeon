@@ -151,6 +151,37 @@ test('field movement: dummies pursue while the boss stays dormant and leash rese
   assert.notDeepEqual(dummy.pos, before, 'ordinary dummy pursues outside an active boss fight');
 });
 
+test('field movement: recovery is a real repositioning window with parallel casts', () => {
+  const field = createField();
+  field.ctl.parallelThreats = true;
+  field.ctl.forceNextPattern = 'cleave';
+  field.ctl.forceNextParallelPattern = 'bolt';
+  field.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
+
+  let checked = false;
+  for (let i = 0; i < 500 && !checked; i++) {
+    field.player.hp = field.player.maxHp;
+    field.boss.hp = field.boss.maxHp;
+    stepField(field, idle);
+    const attacks = [field.ctl.attack, field.ctl.backgroundAttack].filter((attack) => attack !== null);
+    const freshRecovery = attacks.some((attack) => attack.stage === 'recovery' && attack.stageElapsedMs < 100);
+    const noDangerousCast = attacks.every((attack) => attack.stage === 'recovery');
+    if (!freshRecovery || !noDangerousCast) continue;
+
+    checked = true;
+    const before = { ...field.boss.pos };
+    const mainCastCount = field.ctl.mainCastCount;
+    for (let k = 0; k < 5; k++) {
+      field.player.hp = field.player.maxHp;
+      field.boss.hp = field.boss.maxHp;
+      stepField(field, idle);
+      assert.equal(field.ctl.mainCastCount, mainCastCount, 'a new main cast must wait for recovery');
+    }
+    assert.ok(dist(before, field.boss.pos) > 0.05, 'the boss visibly pursues during recovery');
+  }
+  assert.equal(checked, true, 'reached a fresh recovery window');
+});
+
 test('world movement: all skeleton-backed ordinary enemies and the manual boss pursue', () => {
   const session = createWorldSession(undefined, { chunks: false });
   goToWorldScene(session, 'manual');

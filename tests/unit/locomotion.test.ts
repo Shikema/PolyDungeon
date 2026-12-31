@@ -172,3 +172,16 @@ test('locomotion: full session JSON preserves an opt-in patrol and resumes it', 
   stepWorldSession(restored, []);
   assert.notDeepEqual(restoredActor.pos, before);
 });
+
+test('locomotion: enemy patrol faces the hero while waypoint movement keeps ownership', () => {
+  const { sim, world, actor } = makeHarness('ground', { waypoints: [{ x: 0, y: 2 }], speed: 2 });
+  const player = createActor({
+    id: 'hero',
+    def: { id: 'hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 0 },
+    pos: { x: 3, y: 0 },
+  });
+  addActor(world, player);
+  stepFixed(sim);
+  assert.ok(actor.facing.x > 0.99 && Math.abs(actor.facing.y) < 0.05, 'facing is recomputed from the moved patrol position');
+  assert.ok(actor.pos.y > 0, 'patrol still follows its waypoint rather than being retargeted');
+});

@@ -14,20 +14,24 @@
 // eligible actor def (enemy/minion/deployable/hazard) is plain content data.
 
 import type { World } from './world.js';
-import { allocateSpawnId, getActor } from './world.js';
+import { addActor, allocateSpawnId, getActor } from './world.js';
 import type { Actor } from './actor.js';
 import { createActor, isAlive } from './actor.js';
+import { faceActor } from './facing.js';
 import type { DefinitionSet, SummonSpec, SummonBehavior, ActorDef } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
-import { damageEvent, statusApplyEvent } from '../core/events.js';
+import { damageEvent, statusApplyEvent, summonRemoveEvent, type SummonRemoveReason } from '../core/events.js';
 import { applyKnockback } from './pulls.js';
 import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
-import { navigationPoint, resolveMove, segmentBlocked } from './collision.js';
+import { moveActor, navigationPoint, segmentBlocked } from './collision.js';
 import { recordSighting, lastKnownPlayerPosition, DEFAULT_PERCEPTION_MEMORY_MS } from './perception.js';
 import { ensureFlowField, flowDirectionAt } from './flowfield.js';
 
 export type SummonKind = 'minion' | 'deployable' | 'hazard';
+
+/** Ground effects are finite unless content explicitly opts into infinite presence. */
+export const DEFAULT_GROUND_EFFECT_LIFETIME_MS = 6000;
 
 /** Runtime bookkeeping for a summoned actor (stored in world.summons). */
 export interface SummonInstance {
@@ -40,8 +44,10 @@ export interface SummonInstance {
   spawnedAtMs: number;
   /** Next pulse / melee timestamp (world.timeMs). */
   nextPulseAtMs: number;
-  /** Lifetime end (world.timeMs), null = until the owner/fight ends. */
+  /** Lifetime end (world.timeMs), null = explicit infinite presence or owner-scoped minion. */
   expiresAtMs: number | null;
+  /** Persisted per-instance lifetime choice; absent only in old snapshots. */
+  infiniteLifetime?: boolean;
   /** Hazard: pulse counter (also drives deterministic tick attribution). */
   pulses: number;
 }
@@ -132,10 +138,20 @@ export function spawnSummons(
       // this module's job at the content step).
       if (!world.actors.has(res.spawnedId)) {
         const actor = createActor({ id: res.spawnedId, def, pos: res.pos });
-        world.actors.set(actor.id, actor);
+        addActor(world, actor);
         const reg = ensureSummonRegistry(world);
         const b = summonBehaviorOf(def);
         const now = world.timeMs;
+        // Minions retain owner-scoped persistence. For hazards/deployables, a spawn
+        // spec can override the definition-wide choice; otherwise finite is default.
+        const infiniteLifetime = kind !== 'minion'
+          && (spec.infiniteLifetime ?? (b.infiniteLifetime === true));
+        const expiresAtMs = kind === 'minion'
+          ? b.lifespanMs !== undefined ? now + b.lifespanMs : null
+          : infiniteLifetime
+            ? null
+            : now + (kind === 'hazard' ? (b.armMs ?? 600) : 0)
+              + (b.lifespanMs ?? DEFAULT_GROUND_EFFECT_LIFETIME_MS);
         const inst: SummonInstance = {
           id: actor.id,
           defId: spec.defId,
@@ -143,10 +159,8 @@ export function spawnSummons(
           ownerId,
           spawnedAtMs: now,
           nextPulseAtMs: now + (kind === 'hazard' ? b.armMs ?? 600 : b.pulseMs ?? 800),
-          expiresAtMs:
-            b.lifespanMs !== undefined
-              ? now + (kind === 'hazard' ? (b.armMs ?? 600) : 0) + b.lifespanMs
-              : null,
+          expiresAtMs,
+          ...(kind !== 'minion' ? { infiniteLifetime } : {}),
           pulses: 0,
         };
         reg.byId.set(actor.id, inst);
@@ -199,30 +213,39 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
   for (const inst of [...reg.byId.values()]) {
     const actor = world.actors.get(inst.id);
     if (!actor) {
-      reg.byId.delete(inst.id);
+      removeSummon(world, pipeline, inst, 'missingActor');
       continue;
     }
     // Owner gone / dead → the summon dies with the fight (boss leash, victory, death).
     const owner = world.actors.get(inst.ownerId);
     if (!owner || !isAlive(owner)) {
-      killSummon(world, reg, inst);
+      removeSummon(world, pipeline, inst, 'ownerDead');
       continue;
     }
     if (!isAlive(actor)) {
-      reg.byId.delete(inst.id);
-      continue;
-    }
-    // Lifespan expiry.
-    if (inst.expiresAtMs !== null && now >= inst.expiresAtMs) {
-      killSummon(world, reg, inst);
+      removeSummon(world, pipeline, inst, 'dead');
       continue;
     }
     const def = defs.actors.tryGet(actor.defId);
     if (!def) {
-      killSummon(world, reg, inst);
+      removeSummon(world, pipeline, inst, 'definitionMissing');
       continue;
     }
     const b = summonBehaviorOf(def);
+    // Migrate old records whose missing lifespan meant "until owner death". New
+    // records persist their per-instance choice; old records fall back to the def.
+    const infiniteLifetime = inst.infiniteLifetime === true
+      || (inst.infiniteLifetime === undefined && b.infiniteLifetime === true);
+    if (inst.kind !== 'minion' && inst.expiresAtMs === null && !infiniteLifetime) {
+      inst.expiresAtMs = inst.spawnedAtMs
+        + (inst.kind === 'hazard' ? (b.armMs ?? 600) : 0)
+        + (b.lifespanMs ?? DEFAULT_GROUND_EFFECT_LIFETIME_MS);
+    }
+    // Lifespan expiry goes through the same event/result mutation path as reset.
+    if (inst.expiresAtMs !== null && now >= inst.expiresAtMs) {
+      removeSummon(world, pipeline, inst, 'expired');
+      continue;
+    }
 
     if (inst.kind === 'minion') {
       const target = sharedPlayer;
@@ -233,6 +256,7 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
       // without line of sight I act on the last position any ally saw
       // (for memoryMs), then give up and hold.
       const sees = !segmentBlocked(world.obstacles, actor.pos, target.pos, 0);
+      if (sees) faceActor(actor, target);
       let goal: { x: number; y: number } | null = null;
       let hunting = false;
       if (sees) {
@@ -296,10 +320,11 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
             }
           }
           if (haveDir && stepLen > 0) {
-            actor.facing = { x: ux, y: uy };
+            if (hunting) faceActor(actor, target);
+            else actor.facing = { x: ux, y: uy };
             actor.vel.x = ux * eff;
             actor.vel.y = uy * eff;
-            actor.pos = resolveMove(world, actor, { x: actor.pos.x + ux * stepLen, y: actor.pos.y + uy * stepLen });
+            moveActor(world, actor, { x: actor.pos.x + ux * stepLen, y: actor.pos.y + uy * stepLen });
           }
         }
       }
@@ -367,20 +392,60 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
   }
 }
 
-/** Remove a summon (and its bookkeeping). The actor is deleted from the world. */
-function killSummon(world: World, reg: SummonRegistry, inst: SummonInstance): void {
-  reg.byId.delete(inst.id);
-  const actor = world.actors.get(inst.id);
-  if (actor) actor.alive = false;
-  world.actors.delete(inst.id);
+/**
+ * Expire time-limited summons without advancing movement, pulses, or status timers.
+ * Scene transitions use this with the shared session clock while a scene is inactive.
+ */
+export function expireSummons(
+  world: World,
+  defs: DefinitionSet,
+  pipeline: CombatPipeline,
+  now = world.timeMs,
+): void {
+  const reg = world.summons;
+  if (!reg) return;
+  for (const inst of [...reg.byId.values()]) {
+    const def = defs.actors.tryGet(inst.defId);
+    const b = def ? summonBehaviorOf(def) : undefined;
+    const infiniteLifetime = inst.infiniteLifetime === true
+      || (inst.infiniteLifetime === undefined && b?.infiniteLifetime === true);
+    if (inst.kind !== 'minion' && inst.expiresAtMs === null && !infiniteLifetime && b) {
+      inst.expiresAtMs = inst.spawnedAtMs
+        + (inst.kind === 'hazard' ? (b.armMs ?? 600) : 0)
+        + (b.lifespanMs ?? DEFAULT_GROUND_EFFECT_LIFETIME_MS);
+    }
+    if (inst.expiresAtMs !== null && now >= inst.expiresAtMs) {
+      removeSummon(world, pipeline, inst, 'expired');
+    }
+  }
 }
 
-/** Kill every summon of an owner (used on leash reset / victory). */
-export function clearSummons(world: World, ownerId?: string): void {
+/** Resolve one lifecycle removal through the combat-event pipeline. */
+function removeSummon(
+  world: World,
+  pipeline: CombatPipeline,
+  inst: SummonInstance,
+  reason: SummonRemoveReason,
+): void {
+  pipeline.resolveEvent(
+    world,
+    summonRemoveEvent({ sourceId: inst.ownerId, targetId: inst.id, reason }),
+  );
+}
+
+/** Remove every summon of an owner (used on leash reset / victory) through events. */
+export function clearSummons(world: World, pipeline: CombatPipeline, ownerId?: string): void {
   const reg = world.summons;
   if (!reg) return;
   for (const inst of [...reg.byId.values()]) {
     if (ownerId !== undefined && inst.ownerId !== ownerId) continue;
-    killSummon(world, reg, inst);
+    pipeline.resolveEvent(
+      world,
+      summonRemoveEvent({
+        sourceId: ownerId ?? 'world',
+        targetId: inst.id,
+        reason: 'reset',
+      }),
+    );
   }
 }

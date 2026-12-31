@@ -86,6 +86,33 @@ test('q6: funnel walls expire after their TTL (pruned, no permanent geometry)', 
   assert.equal(tempWalls(s), 0, 'all temporary walls pruned');
 });
 
+test('q6: leash reset removes fight-owned walls but preserves unrelated geometry', () => {
+  const s = createField();
+  s.ctl.forceNextPattern = 'charge';
+  armCourt(s);
+  runFor(s, 300);
+  const unrelated = {
+    id: 'temp_wall_unrelated',
+    minX: 40,
+    maxX: 41,
+    minY: 40,
+    maxY: 41,
+    expiresAtMs: s.world.timeMs + 10000,
+  };
+  s.world.obstacles!.push(unrelated);
+  assert.ok(tempWalls(s) > 1);
+
+  s.player.pos = { x: 0, y: 0 };
+  stepField(s, idle);
+  assert.equal(s.fight.armed, false);
+  assert.equal(
+    (s.world.obstacles ?? []).filter((obstacle) => obstacle.expiresAtMs !== undefined && obstacle.id !== unrelated.id).length,
+    0,
+    'boss-owned funnel walls are removed with the fight',
+  );
+  assert.ok(s.world.obstacles!.some((obstacle) => obstacle.id === unrelated.id), 'unrelated temporary geometry is untouched');
+});
+
 test('q6: spike traps damage and knock back a player standing in the lane', () => {
   const s = createField();
   s.ctl.forceNextPattern = 'charge';

@@ -3,7 +3,7 @@
 // The legacy boss scene delegates to fieldView so its telegraphs and boss HUD remain.
 
 import type { Actor } from '../engine/sim/actor.js';
-import type { SceneArea, SceneLabelDef, ScenePortalDef, SceneZoneDef } from '../engine/core/scene.js';
+import type { SceneArea, SceneLabelDef, ScenePitDef, ScenePortalDef, SceneZoneDef } from '../engine/core/scene.js';
 import { pointInSceneArea } from '../engine/core/scene.js';
 import type { WorldSceneInstance, WorldSession } from './world.js';
 import { currentWorldScene } from './world.js';
@@ -11,6 +11,7 @@ import { fieldView } from './field-view.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
 
@@ -42,6 +43,15 @@ function zoneColor(zone: SceneZoneDef): ViewZone['color'] {
   if (zone.kind === 'damage') return 'danger';
   if (zone.kind === 'status') return zone.statusId === 'chilled' ? 'status-slow' : 'status-burn';
   return 'ideas';
+}
+
+function pitView(pit: ScenePitDef): ViewZone {
+  // Keep pits out of SceneZoneDef: scene runtime and damage/status timers therefore
+  // never see them. The renderer uses `depth` only as a layered floor-style cue.
+  return {
+    ...areaView(pit.area, 'pit', '', 0.96),
+    depth: pit.depth ?? 0.65,
+  };
 }
 
 function portalView(portal: ScenePortalDef): ViewZone {
@@ -98,6 +108,7 @@ function sceneZones(scene: WorldSceneInstance): ViewZone[] {
     // overlapping auto-labels do not obscure the safe/danger zones.
     areaView(zone.area, zoneColor(zone), zone.kind === 'info' ? '' : zone.label, zone.kind === 'info' ? 0.1 : 0.16),
   );
+  for (const pit of scene.def.pits ?? []) zones.push(pitView(pit));
   for (const portal of scene.def.portals ?? []) zones.push(portalView(portal));
   return zones;
 }
@@ -173,8 +184,14 @@ export function worldSessionView(s: WorldSession): ViewState {
   // shows the complete diorama; the live world takes precedence for duplicate IDs.
   const visibleActors = new Map(scene.suspendedActors);
   for (const actor of s.world.actors.values()) visibleActors.set(actor.id, actor);
+  const groundZones: ViewZone[] = [];
   for (const actor of visibleActors.values()) {
     if (actor.id === s.player.id) continue;
+    const groundZone = groundZoneView(actor, scene.defs);
+    if (groundZone) {
+      if (actor.alive) groundZones.push(groundZone);
+      continue;
+    }
     actors.push({
       id: actor.id,
       kind: actorKind(actor),
@@ -201,7 +218,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
   }
 
-  const zones = sceneZones(scene);
+  const zones = [...groundZones, ...sceneZones(scene)];
   const activeZones = (scene.def.zones ?? []).filter((zone) => pointInSceneArea(s.player.pos, zone.area));
   const activePortal = (scene.def.portals ?? []).find((portal) => pointInSceneArea(s.player.pos, portal.area));
   const safe = activeZones.some((zone) => zone.kind === 'safe');

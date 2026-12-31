@@ -10,6 +10,7 @@ import { worldSessionView } from './world-view.js';
 import { createRenderer3D } from './render/renderer3d.js';
 import { createDebugMenu, type TeleportTarget } from './debug-menu.js';
 import { FIXED_STEP_MS } from '../engine/sim/simulation.js';
+import { invalidateActorGrid } from '../engine/sim/collision.js';
 import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, statusRemoveEvent, damageEvent } from '../engine/core/events.js';
@@ -17,11 +18,14 @@ import { sanitizeTimeScale, scaleElapsedTime } from './simulation-clock.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
 import { summonDebugActor } from './debug-content.js';
+import { clearManualDeformation, raiseManualDeformation } from './manual-deformation.js';
 
 const SAVE_KEY = 'polydungeon.session.v1';
+const NOTICE_DURATION_MS = 5000;
+let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
 // ---------------------------------------------------------------------------
-// Visible diagnostics — never fail silently.
+// Visible diagnostics — never fail silently, but never trap game input either.
 // ---------------------------------------------------------------------------
 
 function showNotice(text: string, kind: 'error' | 'info' = 'error'): void {
@@ -31,14 +35,29 @@ function showNotice(text: string, kind: 'error' | 'info' = 'error'): void {
     el.id = 'err';
     el.style.cssText =
       'position:fixed;left:8px;right:8px;bottom:64px;z-index:99;padding:10px 12px;border-radius:8px;' +
-      'font:12px/1.4 monospace;white-space:pre-wrap;word-break:break-word;';
+      'font:12px/1.4 monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none;';
     document.body.appendChild(el);
   }
+  // A diagnostic is not a modal. In particular, it must not become the target of
+  // the global touch-pointer handler or prevent a click reaching the canvas.
+  el.style.pointerEvents = 'none';
+  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+  el.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
   el.style.background = kind === 'error' ? 'rgba(127,29,29,0.92)' : 'rgba(30,58,138,0.92)';
   el.style.border = kind === 'error' ? '1px solid #ef4444' : '1px solid #3b82f6';
   el.style.color = '#fff';
   el.textContent = text;
   el.style.display = 'block';
+
+  if (noticeTimer !== undefined) clearTimeout(noticeTimer);
+  const target = el;
+  noticeTimer = setTimeout(() => {
+    // A newer notice owns the banner; an older timer must not hide it.
+    if (document.getElementById('err') !== target) return;
+    target.style.display = 'none';
+    target.textContent = '';
+    noticeTimer = undefined;
+  }, NOTICE_DURATION_MS);
 }
 
 window.addEventListener('error', (e) => showNotice(`Ошибка: ${e.message || String(e.error)}`));
@@ -211,6 +230,7 @@ function main(): void {
     { label: 'Dummy range', x: 0, y: 9, sceneId: 'training' },
     { label: 'Manual test range', x: -20, y: 16, sceneId: 'manual' },
     { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
+    { label: 'Manual deformation bay', x: -20, y: 1, sceneId: 'manual' },
     { label: 'Manual chill', x: -12, y: 14, sceneId: 'manual' },
     { label: 'Manual burn', x: 0, y: 14, sceneId: 'manual' },
     { label: 'Manual damage/safe', x: 12, y: 2, sceneId: 'manual' },
@@ -242,6 +262,7 @@ function main(): void {
     teleportTo: (x, y, sceneId) => {
       if (sceneId && sceneId !== session.currentSceneId) goToWorldScene(session, sceneId);
       session.player.pos = { x, y };
+      invalidateActorGrid(session.world);
       session.player.vel = { x: 0, y: 0 };
       updateWorldChunks(session);
       // A debug teleport onto a portal is an explicit request to use it. Normal
@@ -298,6 +319,16 @@ function main(): void {
       const result = summonDebugActor(session, defId);
       if (!result.ok) showNotice(`Не удалось призвать: ${result.reason ?? 'unknown error'}`);
       else showNotice(`Призван ${result.id}.`, 'info');
+    },
+    deformManual: () => {
+      const result = raiseManualDeformation(session);
+      if (!result.ok) showNotice(`Деформация недоступна: ${result.reason ?? 'unknown error'}`);
+      else showNotice(`Временная стена поднята (${result.ids?.length ?? 0} блоков, TTL 1.8 с).`, 'info');
+    },
+    clearManualDeformation: () => {
+      const result = clearManualDeformation(session);
+      if (!result.ok) showNotice(`Деформация недоступна: ${result.reason ?? 'unknown error'}`);
+      else showNotice(`Деформация очищена (${result.removed ?? 0} блоков).`, 'info');
     },
     applyTestStatus: (statusId, source = 'debug') => {
       let sourceId: string = source;

@@ -20,10 +20,12 @@ import {
 import type { SummonInstance } from '../engine/sim/summons.js';
 import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
+import { invalidateActorGrid } from '../engine/sim/collision.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
-import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
+import { ensureSummonRegistry, expireSummons, tickSummons } from '../engine/sim/summons.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { resetBossFight } from '../engine/sim/boss.js';
+import { tickManualDeformation } from './manual-deformation.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
 import { autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
@@ -39,6 +41,7 @@ import { createBossArena, createEliteArena, stepField, type FieldSession } from 
 import {
   BOSS_SCENE_ID,
   ELITE_SCENE_ID,
+  MANUAL_SCENE_ID,
   WORLD_ACTOR_DEFS,
   WORLD_ABILITIES,
   WORLD_PLAYER,
@@ -399,9 +402,47 @@ function initializeChunkLoading(s: WorldSession): void {
   updateWorldChunks(s);
 }
 
+/** Expire both live and chunk-suspended summon records on the shared scene clock. */
+function expireSceneSummons(scene: WorldSceneInstance): void {
+  const suspended = scene.suspendedSummons;
+  if (suspended.size === 0) {
+    expireSummons(scene.world, scene.defs, scene.pipe);
+    return;
+  }
+
+  // summonRemove preview/apply is registry-driven. Temporarily merge suspended
+  // records into the live registry so the same combat-event path can remove an
+  // expired suspended actor, then put every surviving record back to suspended.
+  const registry = ensureSummonRegistry(scene.world);
+  for (const [id, inst] of suspended) {
+    if (!registry.byId.has(id)) registry.byId.set(id, inst);
+  }
+  expireSummons(scene.world, scene.defs, scene.pipe);
+  for (const [id, inst] of [...suspended]) {
+    if (registry.byId.has(id)) {
+      registry.byId.delete(id);
+      suspended.set(id, inst);
+      continue;
+    }
+    suspended.delete(id);
+    const actor = scene.suspendedActors.get(id);
+    if (actor) {
+      actor.alive = false;
+      actor.hp = 0;
+      scene.suspendedActors.delete(id);
+    }
+  }
+}
+
 function syncSceneClocks(s: WorldSession): void {
   const now = s.world.timeMs;
-  for (const scene of s.scenes.values()) scene.world.timeMs = now;
+  for (const scene of s.scenes.values()) {
+    scene.world.timeMs = now;
+    expireSceneSummons(scene);
+    // Manual deformation is scene-local, but its TTL follows the shared session
+    // clock while the player is elsewhere. Expire it before the scene is shown again.
+    if (scene.def.id === MANUAL_SCENE_ID) tickManualDeformation(scene.world);
+  }
 }
 
 /** Leaving an active boss fight is a leash reset, just like leaving the old court. */
@@ -414,7 +455,7 @@ function disengageBossScene(scene: WorldSceneInstance): void {
     field.fight.justReset = true;
     field.fight.lavaLaid = false;
     field.dodge.wasInDanger = false;
-    resetBossFight(scene.world, field.ctl);
+    resetBossFight(scene.world, field.ctl, scene.pipe);
   }
   field.flags.playerDead = !isAlive(field.player);
   field.flags.bossDead = !isAlive(field.boss);
@@ -437,6 +478,7 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   const next = s.scenes.get(transition.toSceneId);
   if (!next) throw new Error(`applyTransition: missing '${transition.toSceneId}'`);
   s.player.pos = { ...transition.spawn };
+  invalidateActorGrid(s.world);
   s.player.vel = { x: 0, y: 0 };
   if (next.field) {
     next.field.attackCooldownMs = s.attackCooldownMs;
@@ -513,6 +555,7 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
 
   enqueueCommands(s.sim, commands);
   stepFixed(s.sim, FIXED_STEP_MS);
+  if (active.def.id === MANUAL_SCENE_ID) tickManualDeformation(s.world);
   // Regular scenes use the same simple pursuit as field test sites. Boss/elite
   // arenas delegate to stepField so their fight/leash ownership stays authoritative.
   tickEnemyMovement(s.world, FIXED_STEP_MS);

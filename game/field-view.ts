@@ -6,6 +6,7 @@
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
@@ -85,6 +86,8 @@ function toViewZone(
 export function fieldView(s: FieldSession): ViewState {
   const t = s.world.timeMs;
   const actors: ViewActor[] = [];
+  const groundZones: ViewZone[] = [];
+  const groundZoneIds = new Set<string>();
 
   actors.push({
     id: 'player',
@@ -99,6 +102,14 @@ export function fieldView(s: FieldSession): ViewState {
 
   for (const d of s.targets) {
     if (d === s.boss) continue;
+    const groundZone = groundZoneView(d, s.defs);
+    if (groundZone) {
+      if (d.alive && !groundZoneIds.has(d.id)) {
+        groundZones.push(groundZone);
+        groundZoneIds.add(d.id);
+      }
+      continue;
+    }
     actors.push({
       id: d.id,
       kind: 'dummy',
@@ -116,6 +127,14 @@ export function fieldView(s: FieldSession): ViewState {
     for (const inst of s.world.summons.byId.values()) {
       const a = s.world.actors.get(inst.id);
       if (!a) continue;
+      const groundZone = groundZoneView(a, s.defs);
+      if (groundZone) {
+        if (a.alive && !groundZoneIds.has(a.id)) {
+          groundZones.push(groundZone);
+          groundZoneIds.add(a.id);
+        }
+        continue;
+      }
       const color =
         inst.defId === 'spike_trap'
           ? 0x94a3b8
@@ -176,7 +195,7 @@ export function fieldView(s: FieldSession): ViewState {
     viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
   }
 
-  const zones: ViewZone[] = [];
+  const zones: ViewZone[] = [...groundZones];
 
   // Static field zones (test sites): thin colored frames with labels.
   for (const z of s.zones) {

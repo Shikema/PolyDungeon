@@ -184,6 +184,32 @@ test('status: expiry is deterministic and restores the modifier baseline', () =>
   assert.equal(speedMultiplier(dummy), 1);
 });
 
+test('status: explicit stack counts are applied and checked against the cap', () => {
+  const { world, pipe, dummy } = makeWorld();
+  const event = statusApplyEvent({ sourceId: 'player', targetId: 'dummy', statusId: 'bleed', stacks: 2 });
+  const first = pipe.resolveEvent(world, event) as { applied: boolean };
+  assert.equal(first.applied, true);
+  assert.equal(dummy.components.statuses![0].stacks, 2);
+
+  const second = pipe.resolveEvent(world, event) as { applied: boolean };
+  assert.equal(second.applied, false, 'a two-stack application cannot exceed maxStacks=3');
+  assert.equal(dummy.components.statuses![0].stacks, 2, 'a rejected application is a no-op');
+});
+
+test('status: an expired instance starts a fresh stack buildup instead of inheriting it', () => {
+  const { world, pipe, dummy } = makeWorld();
+  const event = statusApplyEvent({ sourceId: 'player', targetId: 'dummy', statusId: 'slow' });
+  pipe.resolveEvent(world, event);
+  commitStatusTimers(dummy, 2000);
+  assert.equal(dummy.components.statuses![0].remainingMs, 0);
+
+  pipe.resolveEvent(world, event);
+  const status = dummy.components.statuses![0];
+  assert.equal(status.remainingMs, 2000, 'the new application receives a full duration');
+  assert.equal(status.stacks, 1, 'expired stacks are not carried into the new application');
+  assert.equal(speedMultiplier(dummy), 0.5);
+});
+
 test('status: serialization round-trip preserves statuses with stacked fields and modifiers', () => {
   const { world, pipe } = makeWorld();
   pipe.resolveEvent(world, statusApplyEvent({ sourceId: 'player', targetId: 'dummy', statusId: 'slow' }));

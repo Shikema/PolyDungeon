@@ -80,6 +80,35 @@ try {
   ok(boot.playerHp.includes('100 / 100'), 'HUD shows textual current/max player HP');
   ok(boot.chunksDisplay === 'none' && boot.zoneDisplay === 'none', 'phone HUD hides technical chunk/zone rows');
 
+  // Diagnostics are transient and transparent to the game's pointer input.
+  const notice = await page.evaluate(() => {
+    window.__pd.save();
+    const el = document.getElementById('err');
+    const rect = el?.getBoundingClientRect();
+    const x = rect ? rect.left + rect.width / 2 : 0;
+    const y = rect ? rect.top + rect.height / 2 : 0;
+    const hit = rect ? document.elementFromPoint(x, y) : null;
+    return {
+      pointerEvents: el ? getComputedStyle(el).pointerEvents : 'missing',
+      hit: hit?.id ?? hit?.tagName ?? 'none',
+      x,
+      y,
+    };
+  });
+  ok(notice.pointerEvents === 'none' && notice.hit === 'game', 'notice does not intercept canvas pointer hit-testing');
+  if (notice.x > 0 && notice.y > 0) await page.touchscreen.tap(notice.x, notice.y);
+  const noticeAfterTap = await page.evaluate(() => {
+    const el = document.getElementById('err');
+    return el ? { display: getComputedStyle(el).display, text: el.textContent } : { display: 'missing', text: '' };
+  });
+  ok(noticeAfterTap.display !== 'none' && noticeAfterTap.text.includes('Сессия сохранена'), 'touch tap passes through the visible notice');
+  await page.waitForTimeout(5200);
+  const noticeExpired = await page.evaluate(() => {
+    const el = document.getElementById('err');
+    return el ? { display: getComputedStyle(el).display, text: el.textContent } : { display: 'missing', text: '' };
+  });
+  ok(noticeExpired.display === 'none' && noticeExpired.text === '', 'notice expires and disappears without user dismissal');
+
   const ui = await page.evaluate(() => {
     const dodge = [...document.querySelectorAll('button')].find((item) => item.textContent === 'DODGE');
     const rect = dodge?.getBoundingClientRect();
@@ -244,10 +273,13 @@ try {
     labels: window.__pd.getView().labels?.map((label) => label.text) ?? [],
     bossKind: window.__pd.session.scenes.get('boss')?.field?.boss.kind ?? 'missing',
     armed: window.__pd.session.scenes.get('boss')?.field?.fight.armed ?? true,
+    pitDepths: window.__pd.getView().zones.filter((zone) => zone.color === 'pit').map((zone) => zone.depth),
   }));
   ok(bossBoot.hud.includes('Legacy boss arena'), 'boss arena HUD identifies the legacy scene');
   ok(bossBoot.labels.some((text) => text.includes('BOSS COURT')), 'map labels include the boss court sign');
   ok(bossBoot.bossKind === 'boss' && bossBoot.armed === false, 'legacy boss starts dormant outside the court');
+  ok(bossBoot.pitDepths.length === 2 && bossBoot.pitDepths.every((depth) => depth === 0.8),
+    'boss room exposes two dark visual pit zones with depth styling');
 
   await openDebug(page);
   await debugClick(page, 'Boss court');
@@ -382,6 +414,16 @@ try {
 
   await openDebug(page);
   await debugClick(page, 'Pause');
+  await debugClick(page, 'Manual deformation bay');
+  await debugClick(page, 'Raise temporary wall (TTL)');
+  const deformation = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const walls = (session.world.obstacles ?? []).filter((obstacle) => obstacle.id.startsWith('manual_deform_'));
+    return { scene: session.currentSceneId, count: walls.length, expiring: walls.every((wall) => wall.expiresAtMs !== undefined) };
+  });
+  ok(deformation.scene === 'manual' && deformation.count > 0 && deformation.expiring,
+    'manual debug action raises a real TTL temporary wall');
+  await debugClick(page, 'Clear deformation');
   await debugClick(page, 'Manual summon pad');
   await debugClick(page, 'Summon Adjutant');
   const summoned = await page.evaluate(() => {

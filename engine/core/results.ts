@@ -50,6 +50,8 @@ export interface StatusResult {
   applied: boolean;
   reason?: string;
   durationMs?: number;
+  /** Requested stack amount; apply resolves refresh versus stack policies. */
+  stacks?: number;
   /** DoT data folded from the definition at preview time (apply stays result-driven). */
   tickEveryMs?: number;
   tickAmount?: number;
@@ -76,6 +78,13 @@ export interface StatusRemoveResult {
   kind: 'statusRemove';
   targetId: string;
   statusId: string;
+  removed: boolean;
+  reason?: string;
+}
+
+export interface SummonRemoveResult {
+  kind: 'summonRemove';
+  targetId: string;
   removed: boolean;
   reason?: string;
 }
@@ -113,6 +122,7 @@ export type CombatResult =
   | ExecuteResult
   | StatusResult
   | StatusRemoveResult
+  | SummonRemoveResult
   | SpawnResult
   | BossAttackResult
   | NoopResult;

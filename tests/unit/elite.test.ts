@@ -88,7 +88,7 @@ test('Q10: elite leash reset restores health without inventing a phase', () => {
   field.ctl.forceNextPattern = 'nova';
   field.player.pos = { x: BOSS_COURT.center.x - 9, y: BOSS_COURT.center.y };
   stepField(field, idle);
-  resetBossFight(field.world, field.ctl);
+  resetBossFight(field.world, field.ctl, field.pipe);
   assert.equal(field.boss.phase, undefined);
   assert.equal(field.ctl.attack, null);
 });

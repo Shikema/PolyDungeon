@@ -257,8 +257,12 @@ export interface SummonBehavior {
   armMs?: number;
   /** Hazard/deployable: ms between effect pulses. */
   pulseMs?: number;
-  /** Hazard/deployable: total lifetime in ms after (arm / spawn). Absent = until owner dies. */
+  /** Hazard/deployable: total lifetime in ms after (arm / spawn). Absent uses the finite default. */
   lifespanMs?: number;
+  /** Definition-wide explicit infinite lifetime for a ground effect. Prefer a spawn-spec override for scene-specific effects. */
+  infiniteLifetime?: boolean;
+  /** Ground effects are non-solid and rendered as floor zones. Defaults to true for hazards/deployables. */
+  groundZone?: boolean;
   /** Ability id used for damage pulses / minion melee (through the damage-event path). */
   abilityId?: string;
   /** Deployable: status applied to player-team actors in range on each pulse. */
@@ -300,6 +304,8 @@ export interface SummonSpec {
    * Takes precedence over placement/radius when present (e.g. a lava ring).
    */
   offsets?: { x: number; y: number }[];
+  /** Per-spawn lifetime override. True keeps this effect until its owner/fight ends; false forces finite expiry. */
+  infiniteLifetime?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -380,6 +386,15 @@ export function validateActorDef(def: unknown): string[] {
       }
       if (sb.statusId !== undefined && (typeof sb.statusId !== 'string' || sb.statusId.length === 0)) {
         errs.push('summonBehavior.statusId must be a non-empty string when present');
+      }
+      if (sb.infiniteLifetime !== undefined && typeof sb.infiniteLifetime !== 'boolean') {
+        errs.push('summonBehavior.infiniteLifetime must be a boolean when present');
+      }
+      if (sb.groundZone !== undefined && typeof sb.groundZone !== 'boolean') {
+        errs.push('summonBehavior.groundZone must be a boolean when present');
+      }
+      if (sb.infiniteLifetime === true && sb.lifespanMs !== undefined) {
+        errs.push('summonBehavior.infiniteLifetime and lifespanMs are mutually exclusive');
       }
       if (sb.knockback !== undefined) {
         const kb = sb.knockback as Record<string, unknown>;
@@ -842,6 +857,9 @@ export function validateBossPatternDef(def: unknown): string[] {
           }
           if (s2.placement !== undefined && s2.placement !== 'ring' && s2.placement !== 'random' && s2.placement !== 'forward') {
             errs.push(`${path}.summon[${i}].placement must be 'ring' | 'random' | 'forward' when present`);
+          }
+          if (s2.infiniteLifetime !== undefined && typeof s2.infiniteLifetime !== 'boolean') {
+            errs.push(`${path}.summon[${i}].infiniteLifetime must be boolean when present`);
           }
           if (s2.offsets !== undefined) {
             if (!Array.isArray(s2.offsets) || s2.offsets.length === 0) errs.push(`${path}.summon[${i}].offsets must be a non-empty array when present`);

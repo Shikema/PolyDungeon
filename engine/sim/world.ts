@@ -26,6 +26,8 @@ export interface Obstacle {
   maxY: number;
   /** Temporary obstacle expiry (world.timeMs); absent = permanent. */
   expiresAtMs?: number;
+  /** Optional owner for scoped temporary geometry (for example, one boss fight). */
+  ownerId?: string;
 }
 
 export interface World {
@@ -69,6 +71,8 @@ export function addActor(world: World, actor: Actor): void {
     throw new Error(`addActor: duplicate actor id '${actor.id}'`);
   }
   world.actors.set(actor.id, actor);
+  // Membership is part of the collision broadphase key, not just its positions.
+  (world as World & { actorGrid?: unknown }).actorGrid = undefined;
 }
 
 export function getActor(world: World, id: string): Actor {
@@ -79,6 +83,7 @@ export function getActor(world: World, id: string): Actor {
 
 export function removeActor(world: World, id: string): void {
   world.actors.delete(id);
+  (world as World & { actorGrid?: unknown }).actorGrid = undefined;
 }
 
 export function actorCount(world: World): number {
@@ -153,7 +158,7 @@ export function deserializeWorld(sw: SerializedWorld): World {
   world.rng.setState(sw.rngState);
   for (const a of sw.actors) {
     const actor = deserializeActor(a);
-    world.actors.set(actor.id, actor);
+    addActor(world, actor);
   }
   return world;
 }

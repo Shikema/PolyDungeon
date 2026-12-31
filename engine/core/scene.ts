@@ -41,6 +41,17 @@ export interface SceneZoneDef {
   applyEveryMs?: number;
 }
 
+/**
+ * Presentation-only floor depression. Pits deliberately live outside gameplay zones
+ * and obstacles: they never participate in collision, line of sight, navigation or
+ * damage. `depth` is a rendering cue in world units, not a physics measurement.
+ */
+export interface ScenePitDef {
+  id: string;
+  area: SceneArea;
+  depth?: number;
+}
+
 export interface ScenePortalDef {
   id: string;
   label: string;
@@ -81,6 +92,8 @@ export interface SceneDef {
   bounds: SceneBounds;
   spawn: Vec2;
   zones?: SceneZoneDef[];
+  /** Dark floor zones with a visual depth cue; never gameplay zones. */
+  pits?: ScenePitDef[];
   portals?: ScenePortalDef[];
   obstacles?: SceneObstacleDef[];
   actors?: SceneActorPlacement[];
@@ -175,7 +188,7 @@ export function validateSceneCatalog(catalog: unknown): string[] {
     if (!validVec(s.spawn)) errs.push(`${path}.spawn must be a finite {x,y} point`);
     else if (validBounds(s.bounds) && !pointInSceneBounds(s.spawn, s.bounds)) errs.push(`${path}.spawn is outside bounds`);
 
-    for (const key of ['zones', 'portals', 'obstacles', 'actors', 'labels'] as const) {
+    for (const key of ['zones', 'pits', 'portals', 'obstacles', 'actors', 'labels'] as const) {
       if (s[key] !== undefined && !Array.isArray(s[key])) errs.push(`${path}.${key} must be an array when present`);
     }
 
@@ -219,6 +232,25 @@ export function validateSceneCatalog(catalog: unknown): string[] {
             if (typeof d.damageType !== 'string' || !isDamageType(d.damageType)) errs.push(`${zp}.damage.damageType is invalid`);
             if (d.element !== undefined && (typeof d.element !== 'string' || !isElement(d.element))) errs.push(`${zp}.damage.element is invalid`);
           }
+        }
+      });
+    }
+
+    if (Array.isArray(s.pits)) {
+      const pitIds = new Set<string>();
+      s.pits.forEach((rawPit, j) => {
+        const pp = `${path}.pits[${j}]`;
+        const pit = record(rawPit);
+        if (!pit) {
+          errs.push(`${pp} must be an object`);
+          return;
+        }
+        if (typeof pit.id !== 'string' || pit.id.length === 0) errs.push(`${pp}.id must be a non-empty string`);
+        else if (pitIds.has(pit.id)) errs.push(`${pp}.id duplicates '${pit.id}'`);
+        else pitIds.add(pit.id);
+        validateArea(pit.area, `${pp}.area`, errs);
+        if (pit.depth !== undefined && (!finite(pit.depth) || pit.depth <= 0)) {
+          errs.push(`${pp}.depth must be > 0 when present`);
         }
       });
     }

@@ -7,7 +7,9 @@ import { isAlive } from './actor.js';
 import type { Vec2 } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
 import { isDodgeActive } from './dodge.js';
-import { resolveMove } from './collision.js';
+import { faceActor } from './facing.js';
+import { nearestLivingPlayer } from './targeting.js';
+import { moveActor } from './collision.js';
 import type { World } from './world.js';
 
 function stop(actor: Actor): void {
@@ -40,6 +42,8 @@ export function tickLocomotion(world: World, dtMs: number): void {
       stop(actor);
       continue;
     }
+    const heroTarget = actor.team === 'enemy' ? nearestLivingPlayer(world, actor) : null;
+    if (heroTarget && !isDodgeActive(actor, world.timeMs)) faceActor(actor, heroTarget);
     if (actor.components.abilities?.cast) {
       stop(actor);
       continue;
@@ -73,16 +77,16 @@ export function tickLocomotion(world: World, dtMs: number): void {
     const direction = { x: dx / distance, y: dy / distance };
     const travel = Math.min(distance, speed * dtSec);
     const from = actor.pos;
-    const resolved = resolveMove(
+    const resolved = moveActor(
       world,
       actor,
       { x: from.x + direction.x * travel, y: from.y + direction.y * travel },
       { ignoreObstacles: component.mode === 'fly' },
     );
-    actor.pos = resolved;
     // Report actual resolved motion to the view, so a blocked actor does not walk in place.
     actor.vel.x = (resolved.x - from.x) / dtSec;
     actor.vel.y = (resolved.y - from.y) / dtSec;
-    actor.facing = direction;
+    if (heroTarget) faceActor(actor, heroTarget);
+    else actor.facing = direction;
   }
 }
