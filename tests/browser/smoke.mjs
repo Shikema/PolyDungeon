@@ -408,8 +408,7 @@ try {
     zones: window.__pd.session.scenes.get('manual')?.def.zones?.map((zone) => zone.kind) ?? [],
   }));
   ok(manualBoot.hud.includes('Manual test range'), 'manual range HUD identifies the new location');
-  const expectedManualEnemies = ['training_dummy', 'dummy', 'trial_guard', 'trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler', 'warden'];
-  ok(expectedManualEnemies.every((defId) => manualBoot.targetDefs.includes(defId)), 'manual range places every existing ordinary enemy entity');
+  ok(manualBoot.targetDefs.length === 0, 'manual range starts with no ordinary enemy placements (debug-only spawning)');
   ok(manualBoot.zones.includes('status') && manualBoot.zones.includes('damage') && manualBoot.zones.includes('safe'), 'manual range includes status, damage and safe polygons');
 
   await openDebug(page);
@@ -426,6 +425,15 @@ try {
   await debugClick(page, 'Clear deformation');
   await debugClick(page, 'Manual summon pad');
   await debugClick(page, 'Summon Adjutant');
+  await debugClick(page, 'Summon Dummy');
+  const basicDebug = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+    const controller = dummy ? session.scenes.get('manual')?.aiControllers.get(dummy.id) : undefined;
+    return dummy && controller ? { id: dummy.id, profile: controller.aiProfile, patterns: controller.patternIds } : null;
+  });
+  ok(basicDebug?.profile === 'basic' && basicDebug.patterns?.includes('cleave'),
+    'debug button summons a live basic-AI ordinary enemy');
   const summoned = await page.evaluate(() => {
     const session = window.__pd.session;
     const instance = [...(session.world.summons?.byId.values() ?? [])].at(-1);
@@ -473,22 +481,29 @@ try {
   // actors that are currently suspended in an unloaded chunk.
   const saveLoad = await page.evaluate(() => {
     const pd = window.__pd;
-    pd.goToScene('training');
-    const dummy = pd.session.targets.find((target) => target.id === 'training_dummy_0');
+    pd.goToScene('manual');
+    const dummy = pd.session.targets.find((target) => target.defId === 'training_dummy');
+    const dummyId = dummy?.id;
     if (dummy) dummy.hp = 17;
+    // Move away from the debug summon so the save includes a suspended AI actor.
+    pd.session.player.pos = { x: 25, y: 20 };
     pd.save();
     pd.restart();
     const restartedScene = pd.session.currentSceneId;
     pd.load();
     const restored = pd.session;
+    const manual = restored.scenes.get('manual');
     return {
       restartedScene,
       scene: restored.currentSceneId,
-      hp: restored.scenes.get('training')?.targets.find((target) => target.id === 'training_dummy_0')?.hp,
+      hp: manual?.targets.find((target) => target.id === dummyId)?.hp,
+      suspended: dummyId ? manual?.suspendedActors.has(dummyId) : false,
+      aiController: dummyId ? manual?.aiControllers.has(dummyId) : false,
     };
   });
-  ok(saveLoad.restartedScene === 'hub' && saveLoad.scene === 'training' && saveLoad.hp === 17,
-    'localStorage save → restart → load restores scene and suspended actor state');
+  ok(saveLoad.restartedScene === 'hub' && saveLoad.scene === 'manual' && saveLoad.hp === 17
+    && saveLoad.suspended && saveLoad.aiController,
+  'localStorage save → restart → load restores scene, suspended actor and AI controller state');
 
   await browser.close();
 } finally {

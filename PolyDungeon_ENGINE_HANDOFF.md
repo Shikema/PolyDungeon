@@ -1,4 +1,4 @@
-> **Исторический технический документ.** Актуальный статус и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Не использовать снимки тестов и статусы ниже как текущий контракт.
+> **Исторический технический документ.** Актуальный статус и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Ниже сохранена техническая спецификация; текущие AI/lifecycle добавления и проверенные числа собраны в начале раздела 0 и в [`AI_REPORT.md`](AI_REPORT.md). Не использовать старые снимки тестов как текущий контракт.
 
 # PolyDungeon — техническая спецификация движка и игровой логики
 
@@ -30,8 +30,11 @@
   окрестность; `game/world.ts` выгружает и загружает актёров вокруг игрока. `game/persistence.ts`
   предоставляет JSON-safe `serializeWorldSession` / `deserializeWorldSession` и
   `worldSessionToJSON` / `worldSessionFromJSON`. Снимок включает все сцены, suspended-актёров,
-  summons/pulls/knockbacks, perception/flow-field, RNG, simulation queue, zone timers и
-  legacy `FieldSession`/`BossController`. Legacy boss arena — один persistent chunk.
+  summons/pulls/knockbacks, perception/flow-field, RNG, simulation queue, zone timers,
+  scene-owned ordinary/debug AI controllers и legacy `FieldSession`/`BossController`.
+  Old snapshots without `aiControllers` rehydrate from fresh actor definitions. Legacy boss
+  arena — один persistent chunk. Inactive status durations and due DoT ticks reconcile on the
+  shared clock, including suspended actors; inactive movement and AI casting stay paused.
 - **Ability runtime:** `engine/sim/abilities.ts` реализует discrete activation,
   targeting/range/AoE, damage/status effects, timed casts, absolute-time cooldowns,
   cancellation и data-only cast cues. Cast/cooldown state lives in the optional actor
@@ -46,8 +49,8 @@
   prepared gradually, while gameplay-dependent UX follows a validated gameplay loop.
   Data-only primitive assemblies, skeleton joints/sockets, static pose resolution,
   view/renderer integration and presentation-only procedural view animation are implemented.
-  Serializable biped/quadruped/flyer/crawler examples are registered and placed in the
-  trial/manual content; all four ordinary enemies use the generic simple pursuit increment.
+  Serializable biped/quadruped/flyer/crawler examples are registered for debug summoning in
+  the manual content; all four use generic simple pursuit plus the opt-in basic pattern AI.
   Opt-in `ActorDef.locomotion` and `Actor.components.locomotion` ground/fly patrol are implemented;
   current scene content does not activate them. Fly ignores static walls in the existing 2D plane
   while retaining bounds and actor separation; vertical/full 3D flight is still NOT implemented.
@@ -55,23 +58,27 @@
   implemented**: generic pursuit is not a skeleton-specific AI model.
   Q10 elite content is implemented separately on the existing controller without boss phases.
   Locomotion state is included in actor/world/session JSON. Primitive assembly remains
-  definition/view-only; its Actor/world assembly serialization is still unreconciled.
+  definition/view-only: Actor/world snapshots retain gameplay state and `defId`, not a duplicate
+  assembly; fresh definitions resolve the primitive view parts after session restore.
 - **Arena combat increments:** Q3 composite boss danger areas/intersection safe regions, Q5 phase-3 lava arena, Q6 charge spikes/temporary walls/knockback,
   Q7 arena modifiers (`elemental_surge`, `slippery_floor`, `echo`), Q8 perfect dodge (stagger remains
   postponed), Q9 opt-in LOS for ordinary boss detonation and persistent ticks (`bolt_hit` and
   `hook_hit`), and Q10 phase-less elite content on the same controller/pattern catalog. See §13
   for the revised priority queue and exact scopes.
 - **AI v2 bounded increment:** explicit multi-step tactical chains through optional
-  `followUp.next` are implemented; each continuation is armed only after the current
-  `viaChain` step is consumed. This does not implement group coordination or adaptive
+  `followUp.next` are implemented and connected to live content. Each continuation is armed
+  only after the current `viaChain` step is consumed. `ActorDef.ai` declares `basic`/`full`
+  profile and an optional pattern allow-list; `game/world.ts` owns the resulting controllers.
+  Ordinary map placements are empty: debug buttons summon basic-AI enemies and the full-AI
+  `warden` only in `manual`. The authored live chain is `hook → cleave → quake` (the last step
+  requires the frozen condition). This does not implement group coordination or adaptive
   behavior, and the open-ended Deep AI core remains a separate future milestone (see §13).
-  `engine/sim/enemy-movement.ts` separately provides simple deterministic pursuit for ordinary
-  enemies, bosses, elites, dummies and skeleton-backed actors; it is not Deep AI or skeleton AI.
-  Skeleton AI models are still absent; bounded boss/elite pattern chains are not skeleton AI.
-- Проверки: `npx tsc --noEmit` — чисто; `npm test` — **317/317** юнит-тестов
-  (включая dodge direction/invulnerability/perfect/cooldown/persistence, skeleton, procedural and locomotion content,
-  а также Q10 elite controller/execution/reset/save coverage); браузерный smoke — **52/52**; сборка — один
-  самодостаточный HTML `release/polydungeon.html`.
+  `engine/sim/enemy-movement.ts` separately provides simple deterministic pursuit; it is not
+  Deep AI or skeleton AI. Skeleton AI models are still absent.
+- Проверки: `npm run typecheck` — чисто; `npm test` — **363/363** юнит-тестов, включая live
+  basic/full AI, recursive chain, debug-only roster, chunk/suspended persistence и inactive
+  status/DoT coverage; браузерный smoke — все проверки пройдены; сборка — один самодостаточный
+  HTML `release/polydungeon.html`.
 - Сборка создаёт `release/polydungeon.html`; артефакт игнорируется Git и публикуется CI в Pages.
 - Управление: клавиатура (WASD/стрелки) + тач-стик; **атака автоматическая**. Единственная
   активная геймплейная кнопка — `dodge`: `Space` / DODGE внизу справа, direction — текущий
@@ -1150,7 +1157,8 @@ activeMs / recoveryMs.
 6. **hook** — phases 1/2/3; t 900, a 150, r 1300; danger `line 24×2`; aim + трекинг с локом
    (`aimTrackLockMs 300`); `pull {maxRange 24, requireLineOfSight true, pullMs 650, stopDistance 3.4}`;
    `hook_hit` с `requireLineOfSight:true`; ai `{weight 1.05, range 4..26, farBonus 0.8, farAt 16,
-   cd 5000, intents {hook 1.4, zone 0.35}, followUp {patternId:'cleave', onlyIfPulled:true}}`; hint
+   cd 5000, intents {hook 1.4, zone 0.35}, followUp {patternId:'cleave', onlyIfPulled:true,
+  next:{patternId:'quake', onlyIfFrozen:true, ttlMs:4000}}}`; hint
    «HOOK — dodge the line or hide behind a pillar!». Цепочка: успешное подтягивание → cleave
    (decision-scoped план: сработает на следующем же решении, если cleave не на кд и legal фазой).
    LOS проверяется и для pull, и для ordinary damage (Q9).
@@ -1608,8 +1616,9 @@ Multi-scene scenes/portals реализованы отдельно (см. «Acti
   behavior и не big-bang Deep AI core. Текущий AI v2 (`AiSituation`/`AiMemory`, профили
   `basic`/`full`, скоринг и `followUp`) остаётся фундаментом для последовательных апгрейдов;
   Q10 и последующие контентные milestones могут служить интеграционными проверками этих апгрейдов.
-  Recursive `followUp.next` есть в engine/unit tests, но текущий field content использует только
-  single-step plans.
+  Recursive `followUp.next` подключен к field content и debug `warden`: `hook → cleave → quake`
+  проверен в live scene integration. Basic AI также жив в debug-only manual content; ordinary
+  map placements по-прежнему пусты.
   **Combat initiative/turn order for every creature remains an explicit future deep-AI requirement;
   pattern `weight` values and target-facing are not substitutes.**
 - **Не реализовано:** кровотечение из Q4, Q11 rogue-награда после боя, skeleton AI models,
@@ -1650,17 +1659,20 @@ Charge spikes/temp walls и phase-3 lava уже существуют как ко
 11. **adapters** (клавиатура/тач), **debug-menu**, **renderer2d** (проще), **renderer3d** (three),
     **main.ts**, **index.html**.
 12. **scripts** (build-single/serve), сборка, копии релиза; **smoke.mjs** — зелёный.
-13. Прогнать `tsc --noEmit`, `npm test` (311), `npm run build`, `npm run test:browser` (52).
+13. Прогнать `npm run typecheck`, `npm test` (363), `npm run build`, `npm run test:browser` (все проверки).
 14. **Активная multi-scene карта:** `content/scenes.ts` → `world.ts` → `world-view.ts` → `main.ts`;
     проверить порталы, сохранение состояния сцен, status/DoT, safe/damage, авто-атаку и boss delegate.
 
-Критерии готовности активной карты: tsc чисто; 317/317; smoke 52/52; hub имеет пять видимых порталов;
-переход не вызывает instant-bounce; состояние актёров локации сохраняется; chill/burn и safe/damage
-работают через combat pipeline; авто-атака бьёт манекенов; старая босс-арена открывается отдельным
-порталом и сохраняет phases/summons/telegraphs/leash; Q10 elite arena открывается отдельным порталом
-и сохраняет phase-less controller/patterns без boss transitions; labels видимы в обоих renderers;
-chunk loading/unloading и JSON save/load восстанавливают все сцены и suspended-актёров. Legacy
-field/boss критерии выше остаются регрессионной спецификацией старой модели.
+Критерии готовности активной карты: typecheck чисто; 363/363 unit tests; все browser smoke
+проверки; hub имеет пять видимых порталов; переход не вызывает instant-bounce; состояние
+актёров локации сохраняется; chill/burn и safe/damage работают через combat pipeline; обычные
+AI-test enemy создаются debug-кнопками в manual range, а авто-атака использует их как targets; старая
+босс-арена открывается отдельным порталом и сохраняет phases/summons/telegraphs/leash; Q10 elite
+arena открывается отдельным порталом и сохраняет phase-less controller/patterns без boss
+transitions; labels видимы в обоих renderers; chunk loading/unloading и JSON save/load
+восстанавливают все сцены, suspended-актёров и scene-owned AI controllers. Inactive status/DoT
+lifecycle follows the shared clock. Legacy field/boss критерии выше остаются регрессионной
+спецификацией старой модели.
 
 ---
 

@@ -13,6 +13,7 @@ import { createEliteArena, createField, stepField, type FieldSession } from '../
 import { BOSS_COURT, FIELD_BOSS_POS } from '../../game/content/field.js';
 import { createWorldSession, goToWorldScene, stepWorldSession } from '../../game/world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -183,7 +184,7 @@ test('field movement: recovery is a real repositioning window with parallel cast
 });
 
 test('world movement: all skeleton-backed ordinary enemies and the manual boss pursue', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'manual');
   session.player.pos = { x: 0, y: 10 };
   const ids = ['manual_biped_0', 'manual_quadruped_0', 'manual_flyer_0', 'manual_crawler_0', 'manual_boss_0'];
@@ -195,7 +196,7 @@ test('world movement: all skeleton-backed ordinary enemies and the manual boss p
 });
 
 test('world movement: positions resume deterministically after a JSON round-trip', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'manual');
   session.player.pos = { x: 0, y: 10 };
   for (let i = 0; i < 5; i++) stepWorldSession(session, idle);

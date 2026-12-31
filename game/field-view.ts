@@ -29,7 +29,7 @@ function rotate(v: { x: number; y: number }, deg: number): { x: number; y: numbe
  * telegraphs: for circles the current `radius` shrinks; other shapes carry a uniform
  * `scale` and a proportionally scaled local offset, so a lane grows out of the boss.
  */
-function toViewZone(
+export function toViewZone(
   zone: ZoneShape,
   origin: { x: number; y: number },
   aimDeg: number,

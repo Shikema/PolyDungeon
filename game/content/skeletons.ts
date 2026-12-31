@@ -8,6 +8,7 @@ import type { EnemyPartDef, EnemyPartShape, EnemyPartVec3 } from '../../engine/c
 import { createEnemyAssembly } from '../../engine/core/assembly.js';
 import { createSkeleton } from '../../engine/core/skeleton.js';
 import type { SkeletonDef, SkeletonJointDef, SkeletonSocketDef } from '../../engine/core/skeleton.js';
+import { basicAi } from './ai.js';
 
 export const BIPED_SKELETON_ID = 'trial_biped_sentinel';
 export const QUADRUPED_SKELETON_ID = 'trial_quadruped_sentinel';
@@ -152,6 +153,7 @@ export const WORLD_BIPED: ActorDef = {
   maxHp: 80,
   radius: 0.7,
   speed: 2.4,
+  ai: basicAi(),
   assembly: createEnemyAssembly({
     id: 'trial_biped_assembly',
     skeletonId: BIPED_SKELETON_ID,
@@ -175,6 +177,7 @@ export const WORLD_QUADRUPED: ActorDef = {
   maxHp: 80,
   radius: 0.7,
   speed: 2.4,
+  ai: basicAi(),
   assembly: createEnemyAssembly({
     id: 'trial_quadruped_assembly',
     skeletonId: QUADRUPED_SKELETON_ID,
@@ -200,6 +203,7 @@ export const WORLD_FLYER: ActorDef = {
   maxHp: 80,
   radius: 0.7,
   speed: 2.4,
+  ai: basicAi(),
   assembly: createEnemyAssembly({
     id: 'trial_flyer_assembly',
     skeletonId: FLYER_SKELETON_ID,
@@ -224,6 +228,7 @@ export const WORLD_CRAWLER: ActorDef = {
   maxHp: 80,
   radius: 0.7,
   speed: 2.4,
+  ai: basicAi(),
   assembly: createEnemyAssembly({
     id: 'trial_crawler_assembly',
     skeletonId: CRAWLER_SKELETON_ID,

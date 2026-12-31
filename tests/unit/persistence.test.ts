@@ -6,13 +6,15 @@ import assert from 'node:assert/strict';
 
 import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks } from '../../game/world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from '../../game/persistence.js';
+import { worldSessionView } from '../../game/world-view.js';
 import { BOSS_COURT } from '../../game/content/field.js';
 import { enqueueCommands, FIXED_STEP_MS, stepFixed } from '../../engine/sim/simulation.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
 test('persistence: JSON round-trip restores active and suspended scene state', () => {
-  const session = createWorldSession(undefined, { chunkSize: 12, chunkRadius: 0 });
+  const session = createWorldSession(placedEnemyCatalog(), { chunkSize: 12, chunkRadius: 0 });
   goToWorldScene(session, 'training');
   const training = session.scenes.get('training')!;
   const dummy = training.targets.find((target) => target.id === 'training_dummy_0')!;
@@ -28,7 +30,7 @@ test('persistence: JSON round-trip restores active and suspended scene state', (
   session.player.pos = { x: 10, y: 0 };
   updateWorldChunks(session);
   const json = worldSessionToJSON(session);
-  const restored = worldSessionFromJSON(json);
+  const restored = worldSessionFromJSON(json, placedEnemyCatalog());
 
   assert.equal(restored.currentSceneId, 'trial');
   assert.equal(restored.player.hp, 73);
@@ -78,7 +80,7 @@ test('persistence: legacy boss fight state and deterministic continuation surviv
 });
 
 test('persistence: ability action queue and cooldown state survive a full session round-trip', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'training');
   const dummy = session.targets.find((target) => target.id === 'training_dummy_0')!;
   session.player.pos = { x: dummy.pos.x - 1.5, y: dummy.pos.y };
@@ -106,6 +108,29 @@ test('persistence: ability action queue and cooldown state survive a full sessio
     restoredAgain.player.components.abilities?.cooldowns.slash,
     session.player.components.abilities?.cooldowns.slash,
   );
+});
+
+test('persistence: assembly stays definition-owned and resolves after a session restore', () => {
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
+  goToWorldScene(session, 'trial');
+  const guard = session.world.actors.get('trial_guard_0')!;
+  guard.hp = 17;
+
+  const json = worldSessionToJSON(session);
+  const snapshot = JSON.parse(json) as {
+    scenes: { trial: { world: { actors: Array<Record<string, unknown>> } } };
+  };
+  const savedGuard = snapshot.scenes.trial.world.actors.find((actor) => actor.id === guard.id);
+  assert.ok(savedGuard);
+  assert.equal('assembly' in savedGuard, false, 'visual content is not duplicated into Actor gameplay state');
+
+  const restored = worldSessionFromJSON(json, placedEnemyCatalog());
+  const restoredGuard = restored.world.actors.get(guard.id)!;
+  assert.equal(restoredGuard.hp, 17, 'the existing session snapshot remains lossless');
+  assert.equal('assembly' in restoredGuard, false);
+  const viewGuard = worldSessionView(restored).actors.find((actor) => actor.id === guard.id);
+  assert.equal(viewGuard?.parts?.length, 6, 'fresh definitions restore the primitive assembly view');
+  assert.notEqual(viewGuard?.parts, restored.defs.actors.get(restoredGuard.defId)?.assembly?.parts);
 });
 
 test('persistence: snapshots reject unknown scenes instead of silently losing state', () => {

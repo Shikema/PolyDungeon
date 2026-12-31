@@ -7,7 +7,8 @@ import type { SceneArea, SceneLabelDef, ScenePitDef, ScenePortalDef, SceneZoneDe
 import { pointInSceneArea } from '../engine/core/scene.js';
 import type { WorldSceneInstance, WorldSession } from './world.js';
 import { currentWorldScene } from './world.js';
-import { fieldView } from './field-view.js';
+import { fieldView, toViewZone } from './field-view.js';
+import { activeAttacks, beatSpinElapsed, patternBeats } from '../engine/sim/boss.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
@@ -147,6 +148,71 @@ function actorColor(actor: Actor): number {
   }
 }
 
+/** Render the same telegraph geometry used by the legacy field for scene-owned AI. */
+function sceneAttackZones(scene: WorldSceneInstance, timeMs: number): ViewZone[] {
+  const zones: ViewZone[] = [];
+  for (const controller of scene.aiControllers.values()) {
+    const actor = scene.world.actors.get(controller.bossId);
+    if (!actor) continue;
+    let recovery = false;
+    for (const attack of activeAttacks(controller)) {
+      const pattern = scene.defs.bossPatterns.tryGet(attack.patternId);
+      if (!pattern) continue;
+      const beats = patternBeats(pattern);
+      const beat = beats[Math.max(0, Math.min(beats.length - 1, attack.stageIndex))];
+      if (beat && (attack.stage === 'telegraph' || attack.stage === 'active')) {
+        const progress = attack.stage === 'telegraph'
+          ? Math.min(1, Math.max(0, attack.stageElapsedMs / beat.telegraphMs))
+          : 1;
+        const elapsed = beatSpinElapsed(beat, attack.stage, attack.stageElapsedMs);
+        for (const danger of beat.dangerAreas) {
+          zones.push(toViewZone(danger, attack.origin, attack.aimDeg, 1, 'danger', attack.stage === 'active' ? 0.28 : 0.08, true, elapsed));
+        }
+        const growth = attack.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
+        const opacity = attack.stage === 'telegraph'
+          ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(timeMs / 90))
+          : 0.62;
+        for (const danger of beat.dangerAreas) {
+          zones.push(toViewZone(danger, attack.origin, attack.aimDeg, growth, 'danger', opacity, false, elapsed));
+        }
+        for (const safe of beat.safeSegments ?? []) {
+          zones.push(toViewZone(safe, attack.origin, attack.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(timeMs / 140), true, elapsed));
+        }
+        for (const safe of attack.spawnedSafe ?? []) {
+          zones.push(toViewZone(safe, attack.origin, 0, 1, 'safe', 0.34 + 0.08 * Math.sin(timeMs / 140), true, 0));
+        }
+      } else if (attack.stage === 'recovery') {
+        recovery = true;
+      }
+    }
+    if (recovery) {
+      const radius = actor.radius * 2.4;
+      zones.push({
+        shape: { shape: 'circle', radius },
+        offset: { ...actor.pos },
+        color: 'safe',
+        radius,
+        opacity: 0.16,
+      });
+    }
+  }
+  return zones;
+}
+
+function sceneAiReadout(scene: WorldSceneInstance): string {
+  const controllers = [...scene.aiControllers.values()].filter((controller) => scene.world.actors.has(controller.bossId));
+  const controller = controllers.find((candidate) => activeAttacks(candidate).length > 0) ?? controllers.at(-1);
+  if (!controller) return '';
+  const attack = activeAttacks(controller)[0] ?? null;
+  const decision = controller.lastDecision;
+  const liveDecision = decision && attack && decision.patternId === attack.patternId ? decision : null;
+  const patternId = attack?.patternId ?? decision?.patternId ?? 'idle';
+  const stage = attack?.stage ?? 'idle';
+  const chain = liveDecision?.viaChain === true ? ' · chain' : '';
+  const intent = liveDecision?.intent ? ` · ${liveDecision.intent}` : '';
+  return `${controller.bossId} [${controller.aiProfile}]: ${patternId} · ${stage}${chain}${intent}`;
+}
+
 export function worldSessionView(s: WorldSession): ViewState {
   const scene = currentWorldScene(s);
   const loadedChunks = [...scene.chunks.chunks.values()].filter((chunk) => chunk.loaded).length;
@@ -218,7 +284,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
   }
 
-  const zones = [...groundZones, ...sceneZones(scene)];
+  const zones = [...groundZones, ...sceneAttackZones(scene, s.world.timeMs), ...sceneZones(scene)];
   const activeZones = (scene.def.zones ?? []).filter((zone) => pointInSceneArea(s.player.pos, zone.area));
   const activePortal = (scene.def.portals ?? []).find((portal) => pointInSceneArea(s.player.pos, portal.area));
   const safe = activeZones.some((zone) => zone.kind === 'safe');
@@ -247,6 +313,8 @@ export function worldSessionView(s: WorldSession): ViewState {
     ['Zone', zoneNote],
     chunkLine,
   ];
+  const aiLine = sceneAiReadout(scene);
+  if (aiLine) lines.push(['AI', aiLine]);
 
   return {
     arena: {

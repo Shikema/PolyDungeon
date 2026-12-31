@@ -203,6 +203,8 @@ export interface BossController {
   transition: { from: PhaseId; to: PhaseId; remainingMs: number; totalMs: number } | null;
   /** Legacy round-robin cursor (kept for compatibility; pattern ORDER is random now). */
   patternCursor: number;
+  /** Optional content-owned allow-list; null means the controller's complete phase pool. */
+  patternIds: string[] | null;
   /** Test/debug hook: when set, the next pattern started is THIS id (bypassing the roll). */
   forceNextPattern: string | null;
   /** Test/debug hook for the background slot (same semantics as forceNextPattern). */
@@ -241,8 +243,12 @@ export interface BossController {
 export interface CreateBossControllerOptions {
   bossId: string;
   defs: DefinitionSet;
+  /** Optional detached/restored actor; normally the actor is read from `world`. */
+  actor?: Actor;
   /** Fixed internal event key for a phase-less elite. Defaults to phase_1. */
   fixedPhase?: PhaseId;
+  /** Optional content-owned pattern allow-list for ordinary enemies/debug actors. */
+  patternIds?: readonly string[];
   phaseTriggers?: PhaseTrigger[];
   /** Per-phase recovery multiplier (e.g. { phase_3: 0.6 } = faster pattern switching). */
   recoveryScaleByPhase?: Partial<Record<PhaseId, number>>;
@@ -257,15 +263,31 @@ export interface CreateBossControllerOptions {
 }
 
 export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
-  const boss = getActor(world, opts.bossId);
-  if (boss.kind !== 'boss' && boss.kind !== 'elite') {
-    throw new Error(`createBossController: '${opts.bossId}' is not a boss/elite actor (kind=${boss.kind})`);
+  const boss = opts.actor ?? getActor(world, opts.bossId);
+  if (boss.id !== opts.bossId) {
+    throw new Error(`createBossController: actor '${boss.id}' does not match bossId '${opts.bossId}'`);
+  }
+  if (boss.kind !== 'boss' && boss.kind !== 'elite' && boss.kind !== 'enemy') {
+    throw new Error(`createBossController: '${opts.bossId}' is not a boss/elite/enemy actor (kind=${boss.kind})`);
   }
   const phaseLess = boss.kind === 'elite' && boss.phase === undefined;
   if (boss.phase === undefined && !phaseLess) {
-    throw new Error(`createBossController: boss '${opts.bossId}' must declare an explicit phase`);
+    if (boss.kind !== 'enemy') {
+      throw new Error(`createBossController: boss '${opts.bossId}' must declare an explicit phase`);
+    }
+    // Ordinary enemies use one fixed internal phase. This keeps the existing
+    // phase-gated combat event contract intact without giving them boss transitions.
+    boss.phase = opts.fixedPhase ?? 'phase_1';
   }
   const initialPhase = boss.phase ?? opts.fixedPhase ?? 'phase_1';
+  const patternIds = opts.patternIds ? [...opts.patternIds] : null;
+  if (patternIds) {
+    for (const id of patternIds) {
+      if (!opts.defs.bossPatterns.has(id)) {
+        throw new Error(`createBossController: pattern '${id}' is not registered`);
+      }
+    }
+  }
   return {
     bossId: opts.bossId,
     initialPhase,
@@ -282,6 +304,7 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     phaseTransitionMs: opts.phaseTransitionMs ?? 0,
     transition: null,
     patternCursor: 0,
+    patternIds,
     forceNextPattern: null,
     forceNextParallelPattern: null,
     lastPatternId: null,
@@ -737,6 +760,15 @@ export function activeAttacks(controller: BossController): BossAttackState[] {
   return out;
 }
 
+/** Execution attacks own the cast slots until their full recovery has finished. */
+function isExecutionPattern(pattern: BossPatternDef): boolean {
+  return patternBeats(pattern).some((beat) => beat.execution === true);
+}
+
+function isExecutionAttack(controller: BossController, state: BossAttackState | null): boolean {
+  return state !== null && isExecutionPattern(patternOf(controller.defs, state.patternId));
+}
+
 // ---------------------------------------------------------------------------
 // Tick — deterministic, consumes `dtMs` across stage boundaries
 // ---------------------------------------------------------------------------
@@ -744,8 +776,12 @@ export function activeAttacks(controller: BossController): BossAttackState[] {
 function patternsForPhase(controller: BossController, phase: PhaseId): BossPatternDef[] {
   // A phase-less elite deliberately shares the complete pattern catalog. The fixed
   // phase key is only an event-compatibility value, not a boss phase restriction.
-  if (controller.phaseLess) return controller.defs.bossPatterns.all();
-  return controller.defs.bossPatterns.all().filter((p) => p.phases.includes(phase));
+  const patterns = controller.phaseLess
+    ? controller.defs.bossPatterns.all()
+    : controller.defs.bossPatterns.all().filter((p) => p.phases.includes(phase));
+  if (controller.patternIds === null) return patterns;
+  const allowed = new Set(controller.patternIds);
+  return patterns.filter((pattern) => allowed.has(pattern.id));
 }
 
 /** Main-rotation pool for a phase: non-parallel patterns only. */
@@ -798,13 +834,26 @@ function pickPattern(
   candidates: BossPatternDef[],
   slot: AttackSlot,
   origin?: { x: number; y: number },
+  excludeExecution = false,
 ): { pattern: BossPatternDef; viaChain: boolean } | null {
+  const allowed = (pattern: BossPatternDef): boolean => !excludeExecution || !isExecutionPattern(pattern);
   const forced = slot === 'main' ? controller.forceNextPattern : controller.forceNextParallelPattern;
-  if (slot === 'main') controller.forceNextPattern = null;
-  else controller.forceNextParallelPattern = null;
   if (forced !== null) {
     const found = candidates.find((c) => c.id === forced) ?? controller.defs.bossPatterns.tryGet(forced);
-    if (found) return { pattern: found, viaChain: false };
+    // A debug/request hook is not a way around phase, slot or content allow-list
+    // rules. In particular, ordinary enemies must not acquire boss-only patterns
+    // by writing forceNextPattern directly.
+    const inPool = found !== undefined && candidates.some((candidate) => candidate.id === found.id);
+    if (found && inPool && allowed(found)) {
+      if (slot === 'main') controller.forceNextPattern = null;
+      else controller.forceNextParallelPattern = null;
+      return { pattern: found, viaChain: false };
+    }
+    // Keep a forced execution pending while the other slot is busy. It can start
+    // on a later tick without being consumed or silently replaced by another cast.
+    if (found && inPool && !allowed(found)) return null;
+    if (slot === 'main') controller.forceNextPattern = null;
+    else controller.forceNextParallelPattern = null;
   }
   const boss = world.actors.get(controller.bossId);
   const at = origin ?? (boss ? boss.pos : { x: 0, y: 0 });
@@ -819,11 +868,11 @@ function pickPattern(
   // The background slot has no "must act" obligation: patterns still on their AI
   // cooldown are skipped entirely (the slot idles until one is ready), instead of
   // the main rotation's ignore-all-gates fallback.
-  let pool = candidates;
+  let pool = candidates.filter(allowed);
   if (slot === 'parallel') {
-    pool = candidates.filter((c) => !onCooldown(c, sit));
-    if (pool.length === 0) return null;
+    pool = pool.filter((c) => !onCooldown(c, sit));
   }
+  if (pool.length === 0) return null;
   const decision = choosePattern(pool, sit, {
     profile: controller.aiProfile,
     lookup: (id) => controller.defs.bossPatterns.tryGet(id),
@@ -854,6 +903,12 @@ function installCastState(
   slot: AttackSlot,
   pattern: BossPatternDef,
 ): boolean {
+  // Phase-less execution is exclusive with the other live slot. This also covers
+  // echo duplication, which installs directly rather than through tryStartAttack.
+  if (controller.phaseLess && isExecutionPattern(pattern)) {
+    const other = slot === 'main' ? controller.backgroundAttack : controller.attack;
+    if (other !== null) return false;
+  }
   const res = pipeline.resolveEvent(
     world,
     bossAttackEvent({ sourceId: controller.bossId, patternId: pattern.id, phase: controller.current }),
@@ -894,7 +949,15 @@ function tryStartAttack(
   const candidates =
     slot === 'main' ? mainPatternsForPhase(controller, controller.current) : parallelPatternsForPhase(controller, controller.current);
   if (candidates.length === 0) return null;
-  const picked = pickPattern(world, controller, candidates, slot, boss.pos);
+  const otherAttack = slot === 'main' ? controller.backgroundAttack : controller.attack;
+  const picked = pickPattern(
+    world,
+    controller,
+    candidates,
+    slot,
+    boss.pos,
+    controller.phaseLess && otherAttack !== null,
+  );
   if (!picked) return null; // background pool fully on cooldown: slot stays idle
   const { pattern, viaChain } = picked;
   if (slot === 'main') {
@@ -1144,8 +1207,15 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     applyPhase(world, controller, controller.pendingPhase, pipeline);
     if (controller.transition !== null) return;
   }
+  // A phase-less elite already committed to an execution (e.g. nova) cannot
+  // interrupt its refuge with a different telegraph. The legacy boss retains its
+  // documented independent main/background scheduling.
+  const executionCast = controller.phaseLess && (
+    isExecutionAttack(controller, controller.attack)
+    || isExecutionAttack(controller, controller.backgroundAttack)
+  );
   const recoveryWindow = isPunishWindow(controller);
-  if (!recoveryWindow && controller.attack === null && controller.pendingPhase === null) {
+  if (!executionCast && !recoveryWindow && controller.attack === null && controller.pendingPhase === null) {
     const started = tryStartAttack(world, controller, boss, pipeline, 'main');
     if (started) {
       controller.mainCastCount += 1;
@@ -1160,7 +1230,8 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
       }
     }
   }
-  if (!recoveryWindow && controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
+  const executionStartedThisTick = controller.phaseLess && isExecutionAttack(controller, controller.attack);
+  if (!executionCast && !executionStartedThisTick && !recoveryWindow && controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
     tryStartAttack(world, controller, boss, pipeline, 'parallel');
   }
 

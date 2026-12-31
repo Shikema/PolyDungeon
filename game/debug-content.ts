@@ -7,7 +7,13 @@ import { addActor, allocateSpawnId } from '../engine/sim/world.js';
 import { chunkAt, chunkBounds } from '../engine/sim/chunks.js';
 import { spawnSummons } from '../engine/sim/summons.js';
 import { MANUAL_SCENE_ID } from './content/scenes.js';
-import { currentWorldScene, updateWorldChunks, type WorldSceneInstance, type WorldSession } from './world.js';
+import {
+  currentWorldScene,
+  ensureSceneAiController,
+  updateWorldChunks,
+  type WorldSceneInstance,
+  type WorldSession,
+} from './world.js';
 
 export interface DebugSummonResult {
   ok: boolean;
@@ -44,6 +50,7 @@ function registerActor(
 ): void {
   const actor = instance.world.actors.get(actorId);
   if (!actor) return;
+  ensureSceneAiController(instance, actor);
   if (!instance.targets.includes(actor)) instance.targets.push(actor);
   if (!session.targets.includes(actor)) session.targets.push(actor);
   if (!instance.actorOrder.includes(actorId)) instance.actorOrder.push(actorId);
@@ -78,9 +85,9 @@ export function summonDebugActor(session: WorldSession, defId: string): DebugSum
   // A summoned actor needs a living owner in the active world. Prefer the boss
   // entity, then an ordinary enemy; the player is only a debug-owner fallback
   // when every enemy is suspended or dead. This does not change the summon's team.
-  const boss = instance.world.actors.get('manual_boss_0');
+  const boss = [...instance.world.actors.values()].find((actor) => actor.kind === 'boss' && isAlive(actor));
   const enemy = [...instance.world.actors.values()].find((actor) => actor.team === 'enemy' && actor.kind === 'enemy' && isAlive(actor));
-  const owner = boss && isAlive(boss) ? boss : enemy ?? (isAlive(session.player) ? session.player : undefined);
+  const owner = boss ?? enemy ?? (isAlive(session.player) ? session.player : undefined);
   if (!owner) return { ok: false, reason: 'no living debug summon owner' };
 
   const ids = spawnSummons(

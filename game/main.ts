@@ -4,7 +4,14 @@
 
 import { KeyboardInputAdapter } from '../engine/adapters/input-keyboard.js';
 import { createTouchControls } from '../engine/adapters/input-touch.js';
-import { createWorldSession, goToWorldScene, stepWorldSession, updateWorldChunks, type WorldSession } from './world.js';
+import {
+  createWorldSession,
+  currentWorldScene,
+  goToWorldScene,
+  stepWorldSession,
+  updateWorldChunks,
+  type WorldSession,
+} from './world.js';
 import { worldSessionFromJSON, worldSessionToJSON } from './persistence.js';
 import { worldSessionView } from './world-view.js';
 import { createRenderer3D } from './render/renderer3d.js';
@@ -19,6 +26,7 @@ import { BOSS_ARENA_SPAWN, BOSS_COURT } from './content/field.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
 import { summonDebugActor } from './debug-content.js';
 import { clearManualDeformation, raiseManualDeformation } from './manual-deformation.js';
+import { activeAttacks, type BossController } from '../engine/sim/boss.js';
 
 const SAVE_KEY = 'polydungeon.session.v1';
 const NOTICE_DURATION_MS = 5000;
@@ -207,6 +215,18 @@ function main(): void {
     return session.scenes.get(session.currentSceneId)?.field;
   }
 
+  /** The legacy field controller wins; regular scenes use a live debug AI actor. */
+  function activePatternController(): BossController | undefined {
+    const field = activeBossField();
+    if (field) return field.ctl;
+    const scene = currentWorldScene(session);
+    const controllers = [...scene.aiControllers.values()]
+      .filter((controller) => scene.world.actors.has(controller.bossId));
+    // Prefer the actor currently casting so several debug summons remain controllable;
+    // otherwise use the most recently attached controller (the latest debug spawn).
+    return controllers.find((controller) => activeAttacks(controller).length > 0) ?? controllers.at(-1);
+  }
+
   function stepOnce(cmd: InputCommand): void {
     if (paused || session.flags.playerDead || session.flags.won) return;
     stepWorldSession(session, [cmd]);
@@ -227,7 +247,7 @@ function main(): void {
     { label: 'Hub manual portal', x: 0, y: -8, sceneId: 'hub' },
     { label: 'Training chill', x: -7, y: -6, sceneId: 'training' },
     { label: 'Training burn', x: 7, y: -6, sceneId: 'training' },
-    { label: 'Dummy range', x: 0, y: 9, sceneId: 'training' },
+    { label: 'Training status practice', x: 0, y: 9, sceneId: 'training' },
     { label: 'Manual test range', x: -20, y: 16, sceneId: 'manual' },
     { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
     { label: 'Manual deformation bay', x: -20, y: 1, sceneId: 'manual' },
@@ -271,14 +291,19 @@ function main(): void {
     },
     getTeleports: () => teleports,
     getAi: () => {
-      const field = activeBossField();
-      if (!field) return undefined;
+      const controller = activePatternController();
+      if (!controller) return undefined;
       return {
-        phase: field.ctl.phaseLess ? 'elite · no boss phases' : field.ctl.current,
-        forcedMain: field.ctl.forceNextPattern,
-        forcedBackground: field.ctl.forceNextParallelPattern,
-        patterns: field.defs.bossPatterns.all()
-          .filter((pattern) => field.ctl.phaseLess || pattern.phases.includes(field.ctl.current))
+        actorId: controller.bossId,
+        profile: controller.aiProfile,
+        phase: controller.phaseLess ? 'elite · no boss phases' : controller.current,
+        forcedMain: controller.forceNextPattern,
+        forcedBackground: controller.forceNextParallelPattern,
+        patterns: controller.defs.bossPatterns.all()
+          .filter((pattern) =>
+            (controller.patternIds === null || controller.patternIds.includes(pattern.id))
+            && (controller.phaseLess || pattern.phases.includes(controller.current)),
+          )
           .map((pattern) => ({
             id: pattern.id,
             label: pattern.id,
@@ -287,32 +312,33 @@ function main(): void {
       };
     },
     forcePattern: (patternId, slot) => {
-      const field = activeBossField();
-      const pattern = field?.defs.bossPatterns.tryGet(patternId);
-      if (!field || !pattern || (!field.ctl.phaseLess && !pattern.phases.includes(field.ctl.current))) {
-        showNotice(field?.ctl.phaseLess
+      const controller = activePatternController();
+      const pattern = controller?.defs.bossPatterns.tryGet(patternId);
+      const inPool = !!controller && (controller.patternIds === null || controller.patternIds.includes(patternId));
+      if (!controller || !pattern || !inPool || (!controller.phaseLess && !pattern.phases.includes(controller.current))) {
+        showNotice(controller?.phaseLess
           ? 'Этот pattern недоступен в сцене elite.'
           : 'Этот pattern недоступен в текущей фазе или сцене.', 'info');
         return;
       }
-      if (slot === 'background' && pattern.parallel !== true) {
-        showNotice('Для background слота нужен parallel pattern.', 'info');
+      if (slot === 'background' && (!controller.parallelThreats || pattern.parallel !== true)) {
+        showNotice('Для background слота нужен parallel pattern и включённый parallel slot.', 'info');
         return;
       }
       if (slot === 'main' && pattern.parallel === true) {
         showNotice('Parallel pattern нельзя поставить в main слот.', 'info');
         return;
       }
-      if (slot === 'main') field.ctl.forceNextPattern = patternId;
-      else field.ctl.forceNextParallelPattern = patternId;
+      if (slot === 'main') controller.forceNextPattern = patternId;
+      else controller.forceNextParallelPattern = patternId;
       showNotice(`Следующий ${slot === 'main' ? 'main' : 'background'} pattern: ${patternId}.`, 'info');
     },
     clearForcedPatterns: () => {
-      const field = activeBossField();
-      if (!field) return;
-      field.ctl.forceNextPattern = null;
-      field.ctl.forceNextParallelPattern = null;
-      showNotice('Принудительные boss patterns очищены.', 'info');
+      const controller = activePatternController();
+      if (!controller) return;
+      controller.forceNextPattern = null;
+      controller.forceNextParallelPattern = null;
+      showNotice('Принудительные patterns очищены.', 'info');
     },
     getSummons: () => MANUAL_DEBUG_ACTOR_BUTTONS,
     summon: (defId) => {

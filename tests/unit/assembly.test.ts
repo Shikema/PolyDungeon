@@ -12,6 +12,7 @@ import { createActor } from '../../engine/sim/actor.js';
 import { WORLD_GUARD } from '../../game/content/scenes.js';
 import { createWorldSession, goToWorldScene } from '../../game/world.js';
 import { worldSessionView } from '../../game/world-view.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 function assembly(): EnemyAssemblyDef {
   return {
@@ -85,7 +86,7 @@ test('assembly: actors without a definition keep the legacy view path', () => {
 });
 
 test('assembly: crossfire guard is constructed with original parts and exposed to views', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'trial');
   const guard = session.world.actors.get('trial_guard_0')!;
   assert.equal(guard.hp, 80);

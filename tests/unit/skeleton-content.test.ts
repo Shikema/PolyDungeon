@@ -21,6 +21,7 @@ import {
 } from '../../game/content/skeletons.js';
 import { createWorldSession, goToWorldScene } from '../../game/world.js';
 import { worldSessionView } from '../../game/world-view.js';
+import { placedEnemyCatalog } from './placed-enemy-catalog.js';
 
 function closeVec(actual: { x: number; y: number; z: number }, expected: { x: number; y: number; z: number }): void {
   assert.ok(Math.abs(actual.x - expected.x) < 1e-9, `x: ${actual.x} != ${expected.x}`);
@@ -37,13 +38,13 @@ test('skeleton content: all four categories have valid definitions and reference
   }
   assert.equal(WORLD_SKELETONS.length, 4);
 
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   assert.deepEqual(session.defs.validateReferences(), []);
   assert.equal(session.defs.skeletons.size(), 4);
 });
 
 test('skeleton content: world view resolves attachments and preserves legacy actors', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   goToWorldScene(session, 'trial');
   const view = worldSessionView(session);
   const legacy = view.actors.find((actor) => actor.id === 'trial_guard_0')!;
@@ -81,7 +82,7 @@ test('skeleton content: world view resolves attachments and preserves legacy act
 });
 
 test('skeleton content: flyer and crawler examples resolve without changing gameplay data', () => {
-  const session = createWorldSession(undefined, { chunks: false });
+  const session = createWorldSession(placedEnemyCatalog(), { chunks: false });
   const flyerDef = session.defs.actors.get(WORLD_FLYER.id)!;
   const crawlerDef = session.defs.actors.get(WORLD_CRAWLER.id)!;
   const flyer = createActor({ id: 'flyer_preview', def: flyerDef });

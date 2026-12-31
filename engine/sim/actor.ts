@@ -145,6 +145,11 @@ export interface CreateActorOptions {
 
 export function createActor(opts: CreateActorOptions): Actor {
   const { id, def, pos, stats } = opts;
+  const components: ActorComponents = {};
+  if (def.locomotion) components.locomotion = createLocomotionComponent(def.locomotion, def.speed);
+  // The marker is runtime state only. The immutable profile/pattern pool stays on
+  // ActorDef; the scene owns the actual controller and its mutable attack state.
+  if (def.ai) components.ai = { controllerId: id };
   return {
     id,
     defId: def.id,
@@ -164,9 +169,7 @@ export function createActor(opts: CreateActorOptions): Actor {
     alive: true,
     immuneTo: def.immuneTo ? [...def.immuneTo] : [],
     phase: def.phase,
-    components: def.locomotion
-      ? { locomotion: createLocomotionComponent(def.locomotion, def.speed) }
-      : {},
+    components,
   };
 }
 

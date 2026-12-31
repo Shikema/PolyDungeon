@@ -164,12 +164,13 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   `boss`-сцену, где `createBossArena` подключает старый `FieldSession` с phases, summons,
   telegraphs и leash. Отдельный `elite` портал использует phase-less elite controller.
   Подписи локаций/порталов рендерятся в Canvas2D и Three.js.
-  Добавлены status/DoT-зоны, safe-vs-damage trial и цели для авто-атаки. Текущие проверки:
-  **317/317 unit tests**, **52/52 browser smoke**, сборка — один самодостаточный HTML
-  `release/polydungeon.html`. **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts`
-  описывает сетку, `game/world.ts` выгружает/загружает актёров вокруг игрока, а
-  `game/persistence.ts` сохраняет все сцены, suspended-актёров, RNG, zone timers и legacy
-  boss controller в JSON-снимок. Экономика/лут остаются будущей работой.
+  Добавлены status/DoT-зоны и safe-vs-damage trial. Текущие проверки: **363/363 unit tests**,
+  все browser smoke проверки, сборка — один самодостаточный HTML `release/polydungeon.html`.
+  **Chunk loading и сохранение сессий реализованы:** `engine/sim/chunks.ts` описывает сетку,
+  `game/world.ts` выгружает/загружает актёров вокруг игрока, а `game/persistence.ts` сохраняет
+  все сцены, suspended-актёров, scene-owned AI controllers, RNG, zone timers и legacy boss
+  controller. Inactive status/DoT lifecycle reconciles on the shared clock. Экономика/лут
+  остаются будущей работой.
   Числа в старых записях шагов ниже — исторические замеры на момент тех шагов; актуальная
   проверка относится к этому increment.
 - [x] **Bounded AI v2 increment — explicit multi-step chains (2026-12-30):** `AiFollowUp` теперь
@@ -178,8 +179,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   в `rememberCast` как `opts.chain`, и только тогда следующий шаг получает fresh
   `armedAtCast`/TTL. Старый одиночный `followUp` формат и поведение сохранены; explicit `next`
   имеет приоритет над собственным `followUp` паттерна для этого шага. Валидация проверяет все
-  уровни `next` и их cross-references. Это bounded tactical-chain upgrade, а не group
-  coordination, adaptive behavior или завершённый Deep AI core.
+  уровни `next` и их cross-references. Цепочка подключена к live field/debug `warden` content:
+  `hook → cleave → quake`; basic AI живёт в debug-only manual content, а ordinary map placements
+  пусты. Это bounded tactical-chain upgrade, а не group coordination, adaptive behavior или
+  завершённый Deep AI core.
 - [x] **Always 3D runtime (2026-12-30):** `game/main.ts` всегда создаёт
   `createRenderer3D(canvas)`, включая телефоны и touch-устройства. Touch-стик и DODGE
   остаются независимыми от рендера. Автоматический выбор Canvas2D по touch и fallback
@@ -192,6 +195,10 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   portal/info labels are decluttered. The original readability pass used the readable top-down
   Canvas2D adapter on touch devices; the current runtime always uses Three.js (see the always-3D
   increment above). No future game scene or combat rules were added.
+- [x] **Shared-clock inactive status lifecycle (2026-12-30):** inactive scene status
+  durations and due DoT ticks advance with the session clock for live and chunk-suspended
+  actors. Inactive movement and AI casting remain paused; active-scene status advancement is
+  not duplicated. Covered by live and suspended-actor regressions.
 - [x] **Portrait camera fix (2026-12-30):** the 3D renderer uses whole-scene/court
   `focusRect` framing on landscape, but follows the player on portrait instead of
   shrinking the player to fit a wide rectangle. Portrait zoom is capped to prevent
@@ -703,8 +710,13 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
   presentation-only procedural idle/walk poses; generic flyer/crawler joint motion подготовлен
   для следующих content stages. В Crossfire есть обычные legacy guard, biped и quadruped.
   Serializable flyer/crawler skeleton + assembly examples зарегистрированы в DefinitionSet
-  и размещены в manual range вместе с biped/quadruped. Все четыре ordinary enemy используют
-  общий simple pursuit; отдельные skeleton AI models по-прежнему не реализованы.
+  для debug summoning в manual range вместе с biped/quadruped. Все четыре ordinary enemy
+  используют общий simple pursuit и opt-in basic pattern AI; отдельные skeleton AI models
+  по-прежнему не реализованы.
+- **Debug-only pattern AI (2026-12-30):** обычные enemy definitions используют basic profile
+  с allow-list `cleave`/`quake`/`cross`; debug `warden` использует full profile и authored
+  recursive chain. Map placements пусты, а debug buttons — единственный маршрут для
+  AI-test spawning. Scene-owned controllers сохраняются при chunk suspend и JSON restore.
 - **Simple enemy pursuit (2026-12-30):** `engine/sim/enemy-movement.ts` добавляет
   deterministic movement к nearest living player для `enemy`/`boss`/`elite` с положительным
   speed. Используются существующие status speed, cast/dodge ownership, collision и navigation;

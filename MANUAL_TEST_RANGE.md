@@ -14,7 +14,7 @@
 
 - Debug категории collapsible: **Map**, **Save / load**, **Simulation**, **Boss AI**, **Teleport (player)**, **Test actions**, **Debug summons**. На телефоне технические rows `Chunks`, `Zone`, `Dummies alive` и `Enemies` скрыты; их можно посмотреть в debug readout.
 - **Simulation** содержит `Speed 0.25×` и `Speed 0.5×` для настоящего slow motion, а также `1×`, `2×`, `4×`, `8×` и **Pause / resume**.
-- **Boss AI** доступен в boss scene: текущая фаза, существующие patterns текущей фазы, **Force next main**, **Force next background** и **Clear forced patterns**. Кнопки используют существующие debug hooks controller и не меняют AI правила.
+- **Boss AI / pattern controls** доступны в boss/elite arena и после debug-summoning AI actor в manual range: actor/profile, текущая фаза, eligible patterns, **Force next main**, **Force next background** и **Clear forced patterns**. Кнопки используют существующие debug hooks controller и не меняют AI правила или content allow-list.
 - **Test actions** дополнены **Damage enemy 25**, **Damage enemy pure 25** и **Clear player statuses**. Урон проходит через combat pipeline; очистка использует explicit `statusRemoveEvent` для активных статусов.
 - HP в HUD и nameplates текстовое `current / max`; графических HP bars больше нет. Строка `AI` в boss scene показывает текущий pattern и stage.
 - Правило для дальнейшей разработки: важная новая механика должна получить debug-кнопку в соответствующей категории и вызывать существующий gameplay/engine API, а не дублировать её логику.
@@ -27,16 +27,18 @@
 | **Burn · damage over time** | `burning` наносит периодический magical урон и удаляет opposing statuses по существующим правилам. |
 | **Damage polygon / Safe core** | Вне safe core красная зона наносит physical урон; внутри safe core тот же damage zone подавляется. |
 | **Cover** | Два существующих obstacle прямоугольника проверяются движением и там, где ability уже использует LoS. |
-| **Existing enemy roster** | Dummy, legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler — все существующие обычные entity definitions placement. Они используют simple pursuit; автоатака использует их как targets. |
-| **Boss entity** | `warden` присутствует для проверки placements/HUD и использует simple pursuit. У него нет pattern controller: настоящий boss AI находится в Boss arena. |
+| **Debug AI roster** | Manual range starts with no ordinary enemy placements. Debug buttons summon Dummy, legacy dummy, Sentinel, Biped, Quadruped, Flyer and Crawler; each receives a live basic pattern controller in addition to simple pursuit. |
+| **Boss entity** | `warden` is summonable through the debug roster and receives a full pattern controller. Its current-phase pool includes the authored recursive `hook → cleave → quake` plan; boss/elite arenas retain their separate phase and leash rules. |
 | **Debug summon pad** | Кнопки призывают существующие definitions рядом с игроком и регистрируют их в targets/HUD. |
 
 Debug summon buttons: **Summon Dummy, Legacy dummy, Sentinel, Biped, Quadruped, Flyer, Crawler, Boss entity, Adjutant, Acid pool, Frost totem, Spike trap, Lava pool**.
 
+For the recursive-chain check, summon **Boss entity**, place the player roughly eight units away with clear line of sight, and use **Force next main → hook**. After a successful pull and the `cleave` follow-up, apply **Frozen** during that cleave window; the full controller should then start `quake` as the next chain step. The automated live-scene regression performs this sequence through the same simulation APIs.
+
 - **Adjutant** — существующий minion: movement/melee через `tickSummons`.
 - **Acid pool**, **Spike trap**, **Lava pool** — существующие hazards с их existing pulse/arm/knockback behavior.
 - **Frost totem** — существующий deployable, применяющий `chilled`.
-- Boss entity button создаёт ещё одну placement с simple pursuit; для boss pattern AI используй Boss arena, а не manual placement.
+- Boss entity button создаёт debug actor с full pattern AI, а не статическую placement. Для проверки boss phases, arena modifiers и leash используй Boss arena.
 
 ## Cursed / blessed manual checks
 
@@ -69,16 +71,17 @@ The manual range does not fake these mechanics with static polygons. They alread
 - perfect dodge / `adrenaline`, dodge invulnerability and leash/reset;
 - arena modifiers and optional echo/parallel threats.
 
-Use **Boss court** debug teleport for these checks. The manual range's `warden` has no pattern controller; it only demonstrates entity placement and simple pursuit.
+Use **Boss court** debug teleport for these checks. The manual range's debug `warden` has a live full-pattern controller for ordinary scene AI testing, but it does not replace the boss arena's phase transitions, arena modifiers or leash rules.
 
 ## Persistence and regression
 
-- Summon an adjutant, apply a status, save, restart and load: the manual scene, summoned target, summon registry and status should survive.
-- Load an old version-1 save made before the manual scene existed: it should load with a fresh manual scene; unknown scene IDs must still be rejected.
+- Summon an adjutant or basic-AI enemy, apply a status, save, restart and load: the manual scene, summoned target, summon registry, status and scene-owned AI controller should survive, including a chunk-suspended actor.
+- While another scene is active, status durations and due DoT ticks age on the shared session clock; movement and AI casting stay paused. Check both live and chunk-suspended actors on return.
+- Load an old version-1 save made before the manual scene existed: it should load with a fresh empty manual scene; unknown scene IDs must still be rejected.
 - Check that training, trial and the legacy boss arena still work after adding the fifth scene.
 
 ## Automated evidence
 
-- Unit: **317/317**.
-- Browser: **52/52** real DOM/button checks, including manual portal, summon, cursed/blessed, pure damage, slow motion, textual/mobile HUD and AI debug controls.
+- Unit: **363/363**, including live basic/full AI, recursive chain and inactive status/DoT coverage.
+- Browser: all real DOM/button checks passed, including manual portal, debug-only summon, cursed/blessed, pure damage, slow motion, textual/mobile HUD, AI debug controls and AI-controller save/restore.
 - Typecheck and production build: passed.

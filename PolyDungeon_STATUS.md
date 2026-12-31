@@ -19,7 +19,7 @@
 
 Формулировка «реализовано» без указания сцены и проверки считается некорректной.
 Например: full boss AI — LIVE в `boss`/`elite`; basic AI и recursive `followUp.next` —
-ENGINE_ONLY, пока они не подключены к контенту.
+LIVE только там, где они явно подключены: debug-only ordinary enemies и `warden` в `manual`.
 
 ## 2. Продукт и архитектура
 
@@ -36,15 +36,15 @@ ENGINE_ONLY, пока они не подключены к контенту.
 
 | Система | Уровень | Где реально используется / граница проверки |
 |---|---|---|
-| Full boss/elite pattern AI | **LIVE** | `boss` и `elite`; controller, scoring, intents and authored single-step chains run in the field loop; recursive `next` remains ENGINE_ONLY |
-| Simple pursuit | **LIVE** | ordinary scenes and manual placements; boss/elite movement is gated by fight/cast state |
-| Basic AI profile | **ENGINE_ONLY** | engine and unit tests; no current ordinary-enemy controller on a map |
-| Recursive `followUp.next` | **ENGINE_ONLY** | engine and unit tests; current field content uses single-step follow-ups |
+| Full boss/elite pattern AI | **LIVE** | `boss` и `elite`; controller, scoring, intents and authored chains run in the field loop. The debug `warden` in `manual` also uses the full profile with the current phase pool |
+| Simple pursuit | **LIVE** | ordinary scenes and debug-summoned actors; boss/elite movement is gated by fight/cast state. Ordinary map placements are intentionally empty |
+| Basic AI profile | **LIVE (debug-only)** | `manual` debug-summoned dummy/legacy dummy/Sentinel/Biped/Quadruped/Flyer/Crawler; scene-owned basic controller, pattern allow-list, telegraphs and damage |
+| Recursive `followUp.next` | **LIVE** | authored `hook → cleave → quake` content in the legacy field and debug `warden`; continuation is armed only after the preceding `viaChain` cast |
 | Deep AI / group coordination / adaptive AI | **PLANNED** | no implementation |
 | Ground/fly locomotion component | **ENGINE_ONLY** | runtime exists; current scene content does not activate it |
 | Primitive assemblies and procedural view poses | **LIVE** | presentation in trial/manual content; this is not skeleton AI |
 | Canvas2D renderer | **ALTERNATE** | adapter exists; main runtime always uses Three.js |
-| Session JSON persistence | **LIVE** | scenes, suspended actors, boss controller and simulation state; assembly serialization is a separate partial item |
+| Session JSON persistence | **LIVE** | scenes, suspended actors, scene-owned AI controllers, boss controller and simulation state; primitive assemblies stay definition/view-only and resolve from fresh definitions after restore |
 
 ## 4. Уже реализовано
 
@@ -62,6 +62,10 @@ ENGINE_ONLY, пока они не подключены к контенту.
 - Boss phases at 60% and 30% HP, deferred transitions, parallel attack slots and leash reset.
 - Minions, hazards, deployables, hook/pull, arena modifiers and phase-3 lava.
 - Phase-less elite arena using the existing controller and pattern catalog.
+- Ordinary/debug pattern AI is connected to the `manual` range: debug buttons are the only
+  source of ordinary enemy placements; each AI actor receives a scene-owned controller.
+  Basic enemies use `cleave`/`quake`/`cross`; the full debug `warden` uses the authored
+  recursive `hook → cleave → quake` chain. Telegraphs and the AI readout use the scene view.
 - Q3 composite areas, Q5 lava, Q6 charge spikes/temp walls/knockback, Q7 modifiers,
   Q8 perfect dodge and Q10 elite content are implemented within their documented scope.
 
@@ -85,8 +89,17 @@ ENGINE_ONLY, пока они не подключены к контенту.
   tight corridors; the large-scene spatial hash follows sequential moves and membership.
 - Temporary geometry invalidates cached flow fields immediately. Inactive scene summon
   TTLs expire on the shared clock, including chunk-suspended records and disarmed bosses.
+- Inactive-scene status durations and due DoT ticks reconcile on that same shared clock,
+  including chunk-suspended actors; movement and AI casting remain paused while inactive.
 - Scene-return auto-attack coverage repositions the player before checking the shared
   slash cooldown, so the test measures combat rather than authored spawn distance.
+- Phase-less elite execution nova now owns its cast slots until recovery: no new
+  parallel telegraph can contaminate the spawned safe circle, and nova waits for an
+  already-live parallel cast instead of overlapping it. The circle remains safe, while
+  leaving it still triggers the intended execution. Legacy boss scheduling is unchanged.
+- P0 persistence/assembly boundary is verified: Actor/world snapshots retain gameplay
+  state and `defId`, not a duplicate assembly; a session round-trip restores HP and the
+  primitive view parts from fresh definitions.
 
 ## 5. Приоритетный backlog
 
@@ -95,12 +108,16 @@ ENGINE_ONLY, пока они не подключены к контенту.
 
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
-1. **Синхронизировать статус с живыми сценами.** Подтвердить live/engine-матрицу,
-   проверить последний follow-up в браузере и обновить этот документ вместе с изменением.
-2. **Решить судьбу engine-only AI.** Подключить basic AI и recursive chains к живому
-   контенту либо явно оставить их `ENGINE_ONLY`/`DEFERRED`; не называть их живым AI.
-3. **Закрыть persistence/assembly gap.** Отдельно проверить serialization boundary
-   primitive assemblies в Actor/world и сохранить уже работающие session snapshots.
+1. **Синхронизировать статус с живыми сценами.** Live/engine-матрица обновлена;
+   browser smoke прошёл на boss/elite, debug-only manual spawning и save/load. Рекурсивная
+   цепочка проверена в live scene integration (`tests/unit/live-ai.test.ts`); browser smoke
+   не утверждает ручное прохождение этой цепочки.
+2. **Подключить engine-only AI.** Basic AI и recursive `followUp.next` теперь LIVE в
+   debug-only `manual` content: обычные враги создаются только debug-кнопками, а `warden`
+   использует full profile. Это не Deep AI и не skeleton AI.
+3. **Закрыть persistence/assembly gap.** Assembly не дублируется в Actor JSON; view
+   восстанавливается из fresh definitions. Scene-owned AI controllers, suspended actors and
+   inactive status/DoT state are covered by session/chunk regressions.
 
 ### P1 — завершить боевой фундамент
 
@@ -150,7 +167,9 @@ ENGINE_ONLY, пока они не подключены к контенту.
 - Hub portals работают без instant-bounce; scene state survives save/load.
 - Training/trial zones apply status/damage/safe effects through the combat pipeline.
 - Boss arena arms, telegraphs, phases, summons and leash reset work in the live scene.
-- Manual `warden` demonstrates simple pursuit only; pattern AI belongs to `boss`/`elite`.
+- Manual range starts empty of ordinary enemies; debug buttons summon basic-AI ordinary
+  enemies and the full-AI `warden`. Verify `hook → cleave → quake` with a frozen target;
+  boss/elite arenas retain their separate fight/leash rules.
 - Dodge works with keyboard and touch; attack remains automatic.
 - Boss pits remain non-gameplay visuals.
 - Manual deformation walls expire, reopen navigation and survive the documented save/portal path.
@@ -159,7 +178,8 @@ ENGINE_ONLY, пока они не подключены к контенту.
 
 На момент обновления документа:
 
-- `npm test` — **352/352** unit tests passed.
+- `npm test` — **363/363** unit tests passed, including live basic/full AI, recursive chain,
+  debug-only roster, chunk/suspended persistence and inactive status/DoT coverage.
 - `npm run typecheck` — passed.
 - `npm run build` — passed.
 - `npm run test:browser` — all browser smoke checks passed (Chromium libraries supplied
@@ -169,6 +189,10 @@ ENGINE_ONLY, пока они не подключены к контенту.
 
 ## 9. Changelog
 
+- **2026-12-30:** подключены basic/full pattern AI к debug-only `manual` content;
+  ordinary map placements удалены, добавлены scene-owned controllers, telegraphs/readout,
+  AI persistence and live recursive `hook → cleave → quake` coverage. Inactive status/DoT
+  lifecycle reconciles on the shared clock, including suspended actors.
 - **2026-12-30:** создан единый живой статус и prioritized backlog; зафиксирована
   live/engine-матрица и правила Definition of Done.
 - **2026-12-30:** отмечены реализованные boss recovery repositioning, visual-only pits
@@ -177,6 +201,12 @@ ENGINE_ONLY, пока они не подключены к контенту.
 - **2026-12-30:** закрыт аудит статус-стеков, owner-scoped temporary walls, финальных
   ограничений коллизий/спatial hash, invalidation flow field и inactive summon TTL;
   добавлены positioned scene-return и suspended-summon regressions.
+- **2026-12-30:** исправлен overlap cast у phase-less elite: nova не допускает новый
+  parallel telegraph до recovery и ждёт уже живой background-каст; добавлены
+  safe-refuge, deferred-cast и instant-death regressions.
+  Browser smoke подтверждён на живых boss/elite сценах.
+- **2026-12-30:** P0 integration audit: live/engine-матрица синхронизирована, а
+  definition-owned assembly boundary добавлен в persistence regression.
 
 ## 10. Исторические источники
 
