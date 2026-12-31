@@ -123,7 +123,7 @@ export const FIELD_SPIKE_TRAP: ActorDef = {
   summonBehavior: { armMs: 1000, pulseMs: 600, lifespanMs: 900, abilityId: 'spike_hit', effectRange: 1.6, knockback: { distance: 2.6, durationMs: 240 } },
 };
 
-/** Hazard: lava pool of the shrunken phase-3 arena (Q5) — pulses until the fight resets. */
+/** Hazard: ordinary lava pool; the phase-3 arena ring opts into fight-lifetime at spawn. */
 export const FIELD_LAVA_POOL: ActorDef = {
   id: 'lava_pool',
   kind: 'hazard',
@@ -176,6 +176,8 @@ export const FIELD_LAVA_SPEC: SummonSpec = {
   defId: 'lava_pool',
   count: FIELD_LAVA_RING_OFFSETS.length,
   offsets: FIELD_LAVA_RING_OFFSETS,
+  // This ring belongs to one boss fight. Other lava_pool spawns keep finite expiry.
+  infiniteLifetime: true,
 };
 
 export const FIELD_DUMMY_POSITIONS = [

@@ -276,7 +276,7 @@ function tickTrigger(s: FieldSession): void {
     s.fight.justReset = true;
     s.fight.lavaLaid = false;
     s.dodge.wasInDanger = false;
-    resetBossFight(s.world, s.ctl);
+    resetBossFight(s.world, s.ctl, s.pipe);
   }
 }
 
@@ -348,7 +348,9 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
     if (dodgeInProgress) tickPerfectDodge(s);
     // Simple pursuit runs before the boss controller so a newly started telegraph
     // captures its origin after this step's movement. Bosses/elites pursue only while
-    // armed and between dangerous cast stages; ordinary enemies pursue in test sites.
+    // armed and outside dangerous cast stages; recovery is the deliberate repositioning
+    // window, and tickBoss keeps the other slot from starting a cast during it.
+    // Ordinary enemies pursue in test sites.
     tickEnemyMovement(s.world, FIXED_STEP_MS, {
       canMove: (actor) => {
         if (actor !== s.boss) return true;

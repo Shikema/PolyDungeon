@@ -17,6 +17,9 @@ import { worldSessionView } from '../../game/world-view.js';
 import { BOSS_SCENE_ID, WORLD_SCENE_CATALOG } from '../../game/content/scenes.js';
 import { BOSS_ARENA_SPAWN, BOSS_COURT } from '../../game/content/field.js';
 import { statusApplyEvent } from '../../engine/core/events.js';
+import { tickSceneZoneEffects } from '../../engine/sim/scene-effects.js';
+import { navigationPoint, resolveMove, segmentBlocked } from '../../engine/sim/collision.js';
+import { spawnSummons } from '../../engine/sim/summons.js';
 
 const idle = [{ actorId: 'player', moveX: 0, moveY: 0 }];
 
@@ -76,6 +79,16 @@ test('scene: catalog validation and area geometry', () => {
   const invalidLabels = tinyCatalog();
   invalidLabels.scenes[0].labels = [{ id: 'empty', text: '', pos: { x: 0, y: 0 } }];
   assert.ok(validateSceneCatalog(invalidLabels).some((error) => error.includes('labels[0].text')));
+});
+
+test('scene: visual pits validate their depth without becoming gameplay zones', () => {
+  const invalid = tinyCatalog();
+  invalid.scenes[0].pits = [{
+    id: 'bad_pit',
+    area: { shape: 'rect', x: 0, y: 0, w: 2, h: 2 },
+    depth: 0,
+  }];
+  assert.ok(validateSceneCatalog(invalid).some((error) => error.includes('pits[0].depth')));
 });
 
 test('scene: status zone removal references are validated', () => {
@@ -198,6 +211,32 @@ test('world: portal transfers player and preserves scene actor state', () => {
   assert.equal(session.currentSceneId, 'training', 'destination portal does not bounce');
 });
 
+test('world: inactive summon TTL expires on return even when the scene is disarmed', () => {
+  for (const { sceneId, chunks } of [
+    { sceneId: 'training', chunks: false },
+    { sceneId: 'training', chunks: true },
+    { sceneId: BOSS_SCENE_ID, chunks: false },
+  ] as const) {
+    const session = createWorldSession(undefined, chunks ? { chunkRadius: 0 } : { chunks: false });
+    goToWorldScene(session, sceneId);
+    const scene = session.scenes.get(sceneId)!;
+    const ownerId = sceneId === 'training' ? 'training_dummy_0' : 'boss';
+    const [id] = spawnSummons(scene.world, scene.defs, scene.pipe, { x: 0, y: 0 }, ownerId, [
+      { defId: 'spike_trap', count: 1, radius: 0, jitter: 0, offsets: [{ x: 0, y: 0 }] },
+    ]);
+    const instance = scene.world.summons!.byId.get(id)!;
+    instance.expiresAtMs = scene.world.timeMs + 100;
+
+    goToWorldScene(session, 'hub');
+    run(session, 120);
+    goToWorldScene(session, sceneId);
+    assert.equal(scene.world.summons?.byId.has(id), false, `${sceneId} registry expires while inactive (chunks=${chunks})`);
+    assert.equal(scene.world.actors.has(id), false, `${sceneId} actor expires while inactive (chunks=${chunks})`);
+    assert.equal(scene.suspendedSummons.has(id), false, `${sceneId} suspended registry is cleaned too`);
+    assert.equal(scene.suspendedActors.has(id), false, `${sceneId} suspended actor is cleaned too`);
+  }
+});
+
 test('world: status zones use the combat pipeline and clear opposing statuses', () => {
   const session = createWorldSession();
   goToWorldScene(session, 'training');
@@ -291,6 +330,25 @@ test('world: auto-attack damages a nearby training dummy', () => {
   assert.equal(dummy.hp, afterHit, 'cooldown prevents a duplicate automatic hit');
 });
 
+test('world: slash cooldown continues across a positioned scene return', () => {
+  const session = createWorldSession(undefined, { chunks: false });
+  goToWorldScene(session, 'training');
+  const dummy = session.targets.find((target) => target.id === 'training_dummy_1')!;
+  session.player.pos = { x: 0, y: 9 };
+  run(session);
+  const afterFirstHit = dummy.hp;
+  assert.equal(afterFirstHit, 35);
+
+  goToWorldScene(session, 'hub');
+  run(session, 30);
+  goToWorldScene(session, 'training');
+  // The authored training spawn is outside slash range; explicitly restore the
+  // target position so this measures the cooldown rather than target acquisition.
+  session.player.pos = { x: 0, y: 9 };
+  run(session);
+  assert.equal(dummy.hp, afterFirstHit - 25, 'the next hit occurs after the shared cooldown');
+});
+
 test('world: fixed-step scene simulation is deterministic', () => {
   const a = createWorldSession();
   const b = createWorldSession();
@@ -346,6 +404,49 @@ test('world: legacy boss arena arms, telegraphs and leashes through the scene lo
   assert.equal(field.fight.armed, false, 'leaving the court disengages the fight');
   assert.equal(field.ctl.attack, null);
   assert.equal(field.boss.hp, field.boss.maxHp, 'leash restores the original boss');
+});
+
+test('world: boss pits are dark depth-styled views with no collision or damage side effects', () => {
+  const session = createWorldSession(undefined, { chunks: false });
+  goToWorldScene(session, BOSS_SCENE_ID);
+  const bossScene = session.scenes.get(BOSS_SCENE_ID)!;
+  assert.equal(bossScene.def.pits?.length, 2);
+  const pit = bossScene.def.pits![0];
+  assert.equal(pit.area.shape, 'rect');
+  if (pit.area.shape !== 'rect') return;
+
+  const obstaclesBefore = (session.world.obstacles ?? []).map((obstacle) => ({ ...obstacle }));
+  const hpBefore = session.player.hp;
+  assert.ok((bossScene.def.zones ?? []).every((zone) => zone.id !== pit.id));
+  assert.ok(obstaclesBefore.every((obstacle) => obstacle.id !== pit.id));
+  const from = { x: pit.area.x - 4, y: pit.area.y };
+  const to = { x: pit.area.x + 4, y: pit.area.y };
+  session.player.pos = { ...from };
+  assert.equal(segmentBlocked(session.world.obstacles, from, to, session.player.radius), false, 'pit does not block LOS');
+  assert.deepEqual(navigationPoint(session.world.obstacles, session.world.bounds, from, to, session.player.radius), to, 'pit does not alter navigation');
+  assert.deepEqual(resolveMove(session.world, session.player, to), to, 'pit does not block movement');
+  session.player.pos = { x: pit.area.x, y: pit.area.y };
+  const view = worldSessionView(session);
+  const pitViews = view.zones.filter((zone) => zone.color === 'pit');
+  assert.equal(pitViews.length, 2);
+  assert.ok(pitViews.every((zone) => zone.depth === 0.8));
+  assert.ok(pitViews.every((zone) => zone.shape.shape === 'aabb'));
+
+  // Pits are not in SceneDef.zones, so scene membership and combat effects cannot
+  // treat them as damage/status areas. The court obstacle list is untouched too.
+  const sceneTick = tickScene(session.runtime, session.player.pos);
+  assert.equal(sceneTick.activeZoneIds.includes(pit.id), false);
+  tickSceneZoneEffects({
+    world: session.world,
+    player: session.player,
+    pipeline: session.pipe,
+    zones: bossScene.def.zones ?? [],
+    activeZoneIds: sceneTick.activeZoneIds,
+    timers: bossScene.zoneTimers,
+    dtMs: FIXED_STEP_MS,
+  });
+  assert.equal(session.player.hp, hpBefore);
+  assert.deepEqual(session.world.obstacles ?? [], obstaclesBefore);
 });
 
 test('world: hundreds of dead enemies stay in state but do not accumulate in the rendered view', () => {

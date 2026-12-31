@@ -333,6 +333,7 @@ const manual: SceneDef = {
     { id: 'manual_summon_sign', text: 'DEBUG SUMMONS', pos: { x: -18, y: -17 }, color: '#fbbf24', size: 0.8 },
     { id: 'manual_boss_sign', text: 'BOSS ENTITY · SIMPLE PURSUIT', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
     { id: 'manual_cover_sign', text: 'COVER', pos: { x: -12, y: 5 }, color: '#94a3b8', size: 0.7 },
+    { id: 'manual_deformation_sign', text: 'DEFORMATION BAY · TEMP WALL TTL', pos: { x: -20, y: 6 }, color: '#fbbf24', size: 0.65 },
   ],
   portals: [
     {
@@ -369,6 +370,12 @@ const boss: SceneDef = {
   // The boss and its summons are created by the legacy FieldSession adapter in
   // game/world.ts; keeping them out of generic scene placements avoids duplicate actors.
   zones: [],
+  // Visual-only floor depressions. They are intentionally not obstacles or damage
+  // zones: actors can walk over them and existing court collision/LOS stay unchanged.
+  pits: [
+    { id: 'boss_pit_north', area: { shape: 'rect', x: BOSS_COURT.center.x, y: -8.5, w: 6, h: 2.4 }, depth: 0.8 },
+    { id: 'boss_pit_south', area: { shape: 'rect', x: BOSS_COURT.center.x, y: 8.5, w: 6, h: 2.4 }, depth: 0.8 },
+  ],
   labels: [
     { id: 'boss_title', text: 'LEGACY BOSS ARENA', pos: { x: 14, y: -5 }, color: '#fbbf24', size: 1.3 },
     { id: 'boss_court_sign', text: 'BOSS COURT · STEP INSIDE TO ARM', pos: { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y - BOSS_COURT.h / 2 - 2 }, color: '#fbbf24', size: 1.1 },

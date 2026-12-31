@@ -13,7 +13,7 @@
 import type { World } from './world.js';
 import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
-import { resolveMove } from './collision.js';
+import { moveActor } from './collision.js';
 import { dist } from '../core/math.js';
 
 /** Live pull bookkeeping (stored in world.pulls). */
@@ -123,8 +123,7 @@ export function tickKnockbacks(world: World, dtMs: number): void {
     }
     const step = (k.speed * dtMs) / 1000;
     const before = { x: target.pos.x, y: target.pos.y };
-    const next = resolveMove(world, target, { x: before.x + k.dirX * step, y: before.y + k.dirY * step });
-    target.pos = next;
+    const next = moveActor(world, target, { x: before.x + k.dirX * step, y: before.y + k.dirY * step });
     target.vel.x = k.dirX * k.speed;
     target.vel.y = k.dirY * k.speed;
     if (dist(before, next) < 1e-4) continue; // blocked by geometry: launch ends
@@ -212,8 +211,7 @@ export function tickPulls(world: World, dtMs: number): void {
     const uy = (source.pos.y - target.pos.y) / (d || 1);
     const before = { x: target.pos.x, y: target.pos.y };
     // resolveMove keeps the target out of walls/bounds/other actors — no wall clipping.
-    const next = resolveMove(world, target, { x: before.x + ux * step, y: before.y + uy * step });
-    target.pos = next;
+    const next = moveActor(world, target, { x: before.x + ux * step, y: before.y + uy * step });
     target.vel.x = ux * p.speed;
     target.vel.y = uy * p.speed;
     const moved = dist(before, next);

@@ -872,7 +872,7 @@ test('field: spin patterns — charging does not hurt; the spinning active windo
         curSpin = a.patternId;
         spinId = a.patternId;
         s.player.hp = 100; // measure THIS pattern only
-        clearSummons(s.world, s.boss.id); // leftover minions must not add damage to the measurement
+        clearSummons(s.world, s.pipe, s.boss.id); // leftover minions must not add damage to the measurement
       }
       if (a.activeMsRolled !== null) rollMs = a.activeMsRolled;
       s.player.pos = { x: a.origin.x, y: a.origin.y }; // always inside the sweeping zone

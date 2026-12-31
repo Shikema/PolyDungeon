@@ -12,6 +12,7 @@
 
 import type { Actor, AbilityCastState, AbilityComponent } from './actor.js';
 import { isAlive } from './actor.js';
+import { faceActor, facePosition } from './facing.js';
 import type { AbilityDef, DefinitionSet } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { CombatResult } from '../core/results.js';
@@ -211,6 +212,16 @@ function selectPrimary(
   return { ok: true, target: best, pos: { ...best.pos } };
 }
 
+/** Keep a timed cast's facing on its current target or ground point. */
+function faceCastTarget(world: World, caster: Actor, def: AbilityDef, cast: AbilityCastState): void {
+  const target = cast.targetId ? world.actors.get(cast.targetId) : undefined;
+  if (target && isAlive(target)) {
+    faceActor(caster, target);
+  } else if (def.targeting === 'point' && cast.targetPos) {
+    facePosition(caster, cast.targetPos);
+  }
+}
+
 /** Recheck a targeted cast at completion; a moved/dead target can make it fizzle. */
 function castTargetsStillValid(world: World, caster: Actor, def: AbilityDef, cast: AbilityCastState): boolean {
   if (def.range === undefined && def.requireLineOfSight !== true) return true;
@@ -344,6 +355,8 @@ export function requestAbility(
 
   const selected = selectPrimary(world, actor, def, request);
   if (!selected.ok) return rejected(actorId, abilityId, selected.reason);
+  if (selected.target) faceActor(actor, selected.target);
+  else if (def.targeting === 'point') facePosition(actor, selected.pos);
   const cast: AbilityCastState = {
     abilityId,
     startedAtMs: now,
@@ -419,6 +432,7 @@ export function tickAbilityCasts(
     cancelAbilityCast(actor);
     const def = defs.abilities.tryGet(cast.abilityId);
     if (!def || def.isExecution) continue;
+    faceCastTarget(world, actor, def, cast);
     const results = resolveCast(world, pipeline, actor, def, cast);
     resolutions.push({ actorId: actor.id, abilityId: cast.abilityId, results });
   }

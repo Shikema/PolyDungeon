@@ -12,6 +12,7 @@ import type { SummonInstance } from '../engine/sim/summons.js';
 import type { Simulation } from '../engine/sim/simulation.js';
 import type { AbilityActionInput, DodgeRequest } from '../engine/sim/input.js';
 import {
+  addActor,
   deserializeActor,
   deserializeWorld,
   removeActor,
@@ -42,6 +43,7 @@ import {
 } from './world.js';
 import { ELITE_SCENE_ID, MANUAL_SCENE_ID, WORLD_SCENE_CATALOG } from './content/scenes.js';
 import type { FieldSession } from './field.js';
+import { tickManualDeformation } from './manual-deformation.js';
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -296,6 +298,7 @@ function serializeSceneState(instance: WorldSceneInstance): SavedSceneState {
 
 function restoreSceneState(instance: WorldSceneInstance, saved: SavedSceneState): void {
   instance.world = deserializeWorldState(saved.world);
+  if (instance.def.id === MANUAL_SCENE_ID) tickManualDeformation(instance.world);
   instance.actorOrder = [...saved.actorOrder];
   instance.suspendedActors = new Map(
     saved.suspendedActors.map((savedActor) => {
@@ -313,7 +316,7 @@ function restoreSceneState(instance: WorldSceneInstance, saved: SavedSceneState)
 
   // The shared player is restored separately and is never duplicated in an
   // inactive scene. It is inserted into the active world after all scenes load.
-  instance.world.actors.delete('player');
+  removeActor(instance.world, 'player');
   instance.suspendedActors.delete('player');
 
   if (!instance.field) {
@@ -344,7 +347,10 @@ export interface WorldSessionSnapshot {
 export function serializeWorldSession(session: WorldSession): WorldSessionSnapshot {
   updateWorldChunks(session);
   const scenes: Record<string, SavedSceneState> = {};
-  for (const [id, instance] of session.scenes) scenes[id] = serializeSceneState(instance);
+  for (const [id, instance] of session.scenes) {
+    if (instance.def.id === MANUAL_SCENE_ID) tickManualDeformation(instance.world);
+    scenes[id] = serializeSceneState(instance);
+  }
   return {
     version: 1,
     currentSceneId: session.currentSceneId,
@@ -413,7 +419,7 @@ export function deserializeWorldSession(
 
   const active = session.scenes.get(snapshot.currentSceneId);
   if (!active) throw new Error(`deserializeWorldSession: missing active scene '${snapshot.currentSceneId}'`);
-  if (!active.world.actors.has(player.id)) active.world.actors.set(player.id, player);
+  if (!active.world.actors.has(player.id)) addActor(active.world, player);
 
   for (const instance of session.scenes.values()) {
     if (!instance.field) continue;

@@ -1,3 +1,5 @@
+> **Исторический документ.** Актуальный статус, live/engine-матрица и приоритеты ведутся в [`PolyDungeon_STATUS.md`](PolyDungeon_STATUS.md). Чек-листы `[x]` ниже — журнал прошлых increment, а не текущий источник статуса.
+
 # PolyDungeon — архитектура, этапы разработки и очередь идей
 
 **Цель документа:** границы модулей, контракты ядра, порядок реализации и очередь идей.
@@ -665,6 +667,9 @@ BossStateMachine: { current:PhaseId, transitionTo(id), canTransition(from,to) }
 
      **Deep AI core — отдельный будущий milestone:** открытое многократное тактическое
          планирование, групповая координация и адаптивное поведение ещё НЕ реализованы.
+         **Combat initiative follow-up:** every creature needs an explicit turn/action
+         priority for the deep-AI milestone. Pattern `weight` and target-facing are not
+         substitutes for initiative priority.
          **Bounded AI v2 increment уже реализован:** явные многошаговые цепочки через optional
          `followUp.next`; следующий шаг армируется только после consumption текущего `viaChain`-шага.
          Это не group coordination/adaptive behavior и не big-bang Deep AI core. Текущий AI v2

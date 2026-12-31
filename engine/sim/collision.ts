@@ -3,7 +3,7 @@
 // find neighbors in O(1) expected time — the same primitive the 3D renderer will use
 // for culling thousands of entities on mobile.
 
-import type { Actor } from './actor.js';
+import { isGroundEffectActor, type Actor } from './actor.js';
 import type { Bounds, Obstacle, World } from './world.js';
 import { allocateSpawnId } from './world.js';
 import type { Circle, Vec2 } from '../core/math.js';
@@ -22,7 +22,7 @@ export const ACTOR_GRID_THRESHOLD = 96;
 export const actorCircle = (a: Actor): Circle => ({ pos: a.pos, r: a.radius });
 
 export function actorsOverlap(a: Actor, b: Actor): boolean {
-  if (a === b) return false;
+  if (a === b || isGroundEffectActor(a) || isGroundEffectActor(b)) return false;
   return dist(a.pos, b.pos) < a.radius + b.radius;
 }
 
@@ -43,13 +43,13 @@ export function pointInBounds(p: Vec2, b: Bounds): boolean {
   return p.x >= b.minX && p.x <= b.maxX && p.y >= b.minY && p.y <= b.maxY;
 }
 
-/** All living actors whose circle overlaps the given circle (broadphase via hash grid). */
+/** All living solid-body actors whose circle overlaps the given circle (broadphase via hash grid). */
 export function queryCircle(world: World, center: Vec2, radius: number): Actor[] {
   const hits: Actor[] = [];
   const grid = buildGrid(world);
   for (const id of grid.query(center.x, center.y, radius)) {
     const a = world.actors.get(id);
-    if (!a || !a.alive) continue;
+    if (!a || !a.alive || isGroundEffectActor(a)) continue;
     if (dist(center, a.pos) < radius + a.radius) hits.push(a);
   }
   return hits;
@@ -64,6 +64,8 @@ export function queryCircle(world: World, center: Vec2, radius: number): Actor[]
 export interface SpatialHash {
   readonly cellSize: number;
   insert(id: string, p: Vec2): void;
+  /** Move an existing id between cells without rebuilding the whole broadphase. */
+  move(id: string, from: Vec2, to: Vec2): void;
   query(x: number, y: number, radius: number): string[];
   size(): number;
 }
@@ -78,6 +80,20 @@ export function createSpatialHash(cellSize: number): SpatialHash {
       const arr = cells.get(k);
       if (arr) arr.push(id);
       else cells.set(k, [id]);
+    },
+    move(id, from, to) {
+      const fromKey = key(Math.floor(from.x / cellSize), Math.floor(from.y / cellSize));
+      const toKey = key(Math.floor(to.x / cellSize), Math.floor(to.y / cellSize));
+      if (fromKey === toKey) return;
+      const previous = cells.get(fromKey);
+      if (previous) {
+        const index = previous.indexOf(id);
+        if (index >= 0) previous.splice(index, 1);
+        if (previous.length === 0) cells.delete(fromKey);
+      }
+      const destination = cells.get(toKey);
+      if (destination) destination.push(id);
+      else cells.set(toKey, [id]);
     },
     query(x, y, radius) {
       const out = new Set<string>();
@@ -102,14 +118,14 @@ export function buildGrid(world: World, cellSize?: number): SpatialHash {
   const cs = cellSize ?? estimateCellSize(world);
   const grid = createSpatialHash(cs);
   for (const a of world.actors.values()) {
-    if (a.alive) grid.insert(a.id, a.pos);
+    if (a.alive && !isGroundEffectActor(a)) grid.insert(a.id, a.pos);
   }
   return grid;
 }
 
 function estimateCellSize(world: World): number {
   let maxR = 16;
-  for (const a of world.actors.values()) if (a.radius > maxR) maxR = a.radius;
+  for (const a of world.actors.values()) if (!isGroundEffectActor(a) && a.radius > maxR) maxR = a.radius;
   return Math.max(16, maxR * 2);
 }
 
@@ -145,21 +161,42 @@ export function pruneExpiredObstacles(world: World): void {
   // Fast path (hot in resolveMove): nothing expired → no allocation.
   if (!list.some((o) => o.expiresAtMs !== undefined && o.expiresAtMs <= world.timeMs)) return;
   const kept = list.filter((o) => o.expiresAtMs === undefined || o.expiresAtMs > world.timeMs);
-  if (kept.length !== list.length) world.obstacles = kept;
+  if (kept.length !== list.length) {
+    world.obstacles = kept;
+    // Flow-field construction imports this module, so invalidate its optional cache
+    // directly instead of introducing a runtime circular import. Otherwise a wall
+    // can disappear here while an older cached route still treats it as solid.
+    (world as World & { flowField?: unknown }).flowField = undefined;
+  }
 }
 
 /**
  * Add temporary obstacles living for `ttlMs` (ids from the world's spawn counter,
- * expiry = world.timeMs + ttlMs). Returns the created obstacles.
+ * expiry = world.timeMs + ttlMs). `idPrefix` lets a scene-owned prototype identify
+ * and remove only its own obstacles; `ownerId` provides durable ownership through
+ * serialization and scoped reset cleanup. Returns the created obstacles.
  */
-export function addTemporaryObstacles(world: World, rects: Omit<Obstacle, 'id' | 'expiresAtMs'>[], ttlMs: number): Obstacle[] {
+export function addTemporaryObstacles(
+  world: World,
+  rects: Omit<Obstacle, 'id' | 'expiresAtMs'>[],
+  ttlMs: number,
+  idPrefix = 'temp_wall',
+  ownerId?: string,
+): Obstacle[] {
   if (!world.obstacles) world.obstacles = [];
   const created: Obstacle[] = rects.map((r) => ({
     ...r,
-    id: allocateSpawnId(world, 'temp_wall'),
+    id: allocateSpawnId(world, idPrefix),
     expiresAtMs: world.timeMs + ttlMs,
+    ...(ownerId !== undefined ? { ownerId } : {}),
   }));
   world.obstacles.push(...created);
+  if (created.length > 0) {
+    // Navigation is derived from obstacle geometry. Invalidate immediately rather
+    // than waiting for the next periodic refresh, which can leave AI steering through
+    // a newly raised wall for up to FLOW_FIELD_REFRESH_MS.
+    (world as World & { flowField?: unknown }).flowField = undefined;
+  }
   return created;
 }
 
@@ -168,7 +205,15 @@ export function addTemporaryObstacles(world: World, rects: Omit<Obstacle, 'id' |
  * the segment is tiled with overlapping square blocks — a staircase wall the
  * circle collision treats as continuous). Returns the created blocks.
  */
-export function spawnWallSegment(world: World, a: Vec2, b: Vec2, thickness: number, ttlMs: number): Obstacle[] {
+export function spawnWallSegment(
+  world: World,
+  a: Vec2,
+  b: Vec2,
+  thickness: number,
+  ttlMs: number,
+  idPrefix = 'temp_wall',
+  ownerId?: string,
+): Obstacle[] {
   const len = dist(a, b);
   const size = Math.max(0.2, thickness + 0.35);
   const spacing = Math.max(0.2, thickness * 0.8);
@@ -181,7 +226,7 @@ export function spawnWallSegment(world: World, a: Vec2, b: Vec2, thickness: numb
     const cy = a.y + (b.y - a.y) * t;
     rects.push({ minX: cx - half, maxX: cx + half, minY: cy - half, maxY: cy + half });
   }
-  return addTemporaryObstacles(world, rects, ttlMs);
+  return addTemporaryObstacles(world, rects, ttlMs, idPrefix, ownerId);
 }
 
 export interface ResolveMoveOptions {
@@ -189,19 +234,16 @@ export interface ResolveMoveOptions {
   ignoreObstacles?: boolean;
 }
 
-/**
- * Resolve a proposed move for `actor` to `to` against static obstacles (unless
- * `ignoreObstacles` is set), other living actors as circles, and arena bounds. Pure:
- * returns the resolved position. Movement blocking is positional only — damage/rules
- * stay in the pipeline.
- */
-export function resolveMove(world: World, actor: Actor, to: Vec2, options: ResolveMoveOptions = {}): Vec2 {
-  pruneExpiredObstacles(world);
-  let p = clampToBounds(to, actor.radius, world.bounds);
-
-  // Static obstacles (walls): push the circle out (2 passes handles corners).
+/** Project a point through the hard bounds/obstacle constraints. */
+function resolveStaticPosition(
+  world: World,
+  actor: Actor,
+  point: Vec2,
+  ignoreObstacles: boolean,
+): Vec2 {
+  let p = clampToBounds(point, actor.radius, world.bounds);
   const obstacles = world.obstacles;
-  if (!options.ignoreObstacles && obstacles && obstacles.length) {
+  if (!ignoreObstacles && obstacles && obstacles.length) {
     for (let pass = 0; pass < 2; pass++) {
       for (const o of obstacles) {
         p = pushOutOfRect(p, actor.radius, o.minX, o.minY, o.maxX, o.maxY);
@@ -209,17 +251,42 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
     }
     p = clampToBounds(p, actor.radius, world.bounds);
   }
+  return p;
+}
 
-  // Push out of other actors (a few relaxation iterations; deterministic order).
+/**
+ * Resolve a proposed move for `actor` to `to` against static obstacles (unless
+ * `ignoreObstacles` is set), other living solid-body actors as circles, and arena bounds.
+ * Ground effects do not participate in actor separation. Pure: returns the resolved position.
+ * Movement blocking is positional only — damage/rules stay in the pipeline.
+ */
+export function resolveMove(world: World, actor: Actor, to: Vec2, options: ResolveMoveOptions = {}): Vec2 {
+  pruneExpiredObstacles(world);
+  const ignoreObstacles = options.ignoreObstacles === true;
+  const desired = resolveStaticPosition(world, actor, to, ignoreObstacles);
+
+  // A floor effect has no solid body of its own. Static walls still constrain its
+  // placement, but living bodies must not push it either.
+  if (isGroundEffectActor(actor)) return desired;
+
   // This resolver moves only the requesting actor; other actors are not displaced.
-  // Stationary actors remain scenery, while pursuit/locomotion actors move in their own ticks.
-  // Small scenes scan every actor (exact legacy behaviour); large scenes query
-  // the cached spatial hash instead — with 1000 enemies the scan is O(n²) per
-  // tick (the dominant cost by far), the hash is O(neighbours). Candidates are
-  // fetched live, so push-out math always uses current positions; the hash only
-  // prunes distant actors (rebuilt whenever the tick stamp changes).
-  const skipTeam = actor.team === 'player' ? 'player' : undefined;
+  // Small scenes scan every actor; large scenes use the cached spatial hash.
   const useGrid = world.actors.size >= ACTOR_GRID_THRESHOLD;
+  let separated = pushOutOfActors(world, actor, desired, useGrid);
+  separated = clampToBounds(separated, actor.radius, world.bounds);
+  const p = resolveStaticPosition(world, actor, separated, ignoreObstacles);
+  const staticProjectionChanged = Math.abs(p.x - separated.x) > 1e-9 || Math.abs(p.y - separated.y) > 1e-9;
+
+  // In a narrow corridor, the final wall projection can put the mover back inside
+  // another body. Only invoke the boundary search when that projection actually
+  // moved the actor; ordinary crowd relaxation retains its original behaviour.
+  if (!staticProjectionChanged || positionSatisfiesConstraints(world, actor, p, ignoreObstacles)) return p;
+  return findConstraintFreePosition(world, actor, desired, p, ignoreObstacles) ?? p;
+}
+
+/** Separate a point from all living solid bodies known to the current broadphase. */
+function pushOutOfActors(world: World, actor: Actor, point: Vec2, useGrid: boolean): Vec2 {
+  let p = point;
   for (let iter = 0; iter < 3; iter++) {
     let moved = false;
     const candidates: Actor[] = [];
@@ -233,15 +300,13 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
         const grid = createSpatialHash(4);
         let maxRadius = 0;
         for (const a of world.actors.values()) {
-          if (!a.alive) continue;
+          if (!a.alive || isGroundEffectActor(a)) continue;
           grid.insert(a.id, a.pos);
           if (a.radius > maxRadius) maxRadius = a.radius;
         }
         cached = { stamp, grid, maxRadius };
         world.actorGrid = cached;
       }
-      // Search radius covers any actor that could touch the mover (plus slack
-      // for actors that moved since this tick's hash was built).
       for (const id of cached.grid.query(p.x, p.y, actor.radius + cached.maxRadius + 0.5)) {
         const other = world.actors.get(id);
         if (other) candidates.push(other);
@@ -249,8 +314,9 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
     } else {
       for (const other of world.actors.values()) candidates.push(other);
     }
+    const skipTeam = actor.team === 'player' ? 'player' : undefined;
     for (const other of candidates) {
-      if (other === actor || !other.alive) continue;
+      if (other === actor || !other.alive || isGroundEffectActor(other)) continue;
       if (skipTeam !== undefined && other.team === skipTeam) continue;
       const dx = p.x - other.pos.x;
       const dy = p.y - other.pos.y;
@@ -258,9 +324,8 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
       const minD = actor.radius + other.radius;
       if (d >= minD) continue;
       // Perfect overlap: deterministic push along +x.
-      if (d === 0) {
-        p = { x: p.x + minD, y: p.y };
-      } else {
+      if (d === 0) p = { x: p.x + minD, y: p.y };
+      else {
         const push = (minD - d) / d;
         p = { x: p.x + dx * push, y: p.y + dy * push };
       }
@@ -270,6 +335,132 @@ export function resolveMove(world: World, actor: Actor, to: Vec2, options: Resol
     if (!moved) break;
   }
   return p;
+}
+
+/** Check both constraint layers without changing any actor or obstacle. */
+function positionSatisfiesConstraints(
+  world: World,
+  actor: Actor,
+  point: Vec2,
+  ignoreObstacles: boolean,
+): boolean {
+  const projected = resolveStaticPosition(world, actor, point, ignoreObstacles);
+  if (Math.abs(projected.x - point.x) > 1e-7 || Math.abs(projected.y - point.y) > 1e-7) return false;
+  if (isGroundEffectActor(actor)) return true;
+  const skipTeam = actor.team === 'player' ? 'player' : undefined;
+  for (const other of world.actors.values()) {
+    if (other === actor || !other.alive || isGroundEffectActor(other)) continue;
+    if (skipTeam !== undefined && other.team === skipTeam) continue;
+    if (dist(point, other.pos) + 1e-7 < actor.radius + other.radius) return false;
+  }
+  return true;
+}
+
+/**
+ * Rare narrow-corridor fallback. The closest free point normally lies on one of
+ * the actor/wall constraint boundaries, so sample those boundaries deterministically
+ * and choose the candidate nearest to the originally requested position.
+ */
+function findConstraintFreePosition(
+  world: World,
+  actor: Actor,
+  desired: Vec2,
+  fallback: Vec2,
+  ignoreObstacles: boolean,
+): Vec2 | undefined {
+  const candidates: Vec2[] = [desired, fallback];
+  const skipTeam = actor.team === 'player' ? 'player' : undefined;
+  const nearby: Actor[] = [];
+  for (const other of world.actors.values()) {
+    if (other === actor || !other.alive || isGroundEffectActor(other)) continue;
+    if (skipTeam !== undefined && other.team === skipTeam) continue;
+    const reach = actor.radius + other.radius + 8;
+    if (dist(desired, other.pos) <= reach || dist(fallback, other.pos) <= reach) nearby.push(other);
+  }
+  // Dense crowds already have a stable iterative relaxation path. The expensive
+  // boundary search is for the sparse corridor/pocket case where that path can
+  // cycle between a wall and one or two bodies.
+  if (nearby.length > 8) return undefined;
+  for (const other of nearby) {
+    const radius = actor.radius + other.radius + 1e-6;
+    for (let i = 0; i < 32; i++) {
+      const angle = (i / 32) * Math.PI * 2;
+      candidates.push({ x: other.pos.x + Math.cos(angle) * radius, y: other.pos.y + Math.sin(angle) * radius });
+    }
+  }
+  // Include wall tangents as well as actor tangents; this matters when several
+  // bodies form a pocket and no single actor circle contains the free point.
+  if (!ignoreObstacles) {
+    for (const obstacle of world.obstacles ?? []) {
+      const r = actor.radius + 1e-6;
+      const minX = obstacle.minX - r;
+      const maxX = obstacle.maxX + r;
+      const minY = obstacle.minY - r;
+      const maxY = obstacle.maxY + r;
+      for (let i = 0; i <= 8; i++) {
+        const t = i / 8;
+        const x = minX + (maxX - minX) * t;
+        const y = minY + (maxY - minY) * t;
+        candidates.push(
+          { x, y: minY }, { x, y: maxY },
+          { x: minX, y }, { x: maxX, y },
+        );
+      }
+    }
+  }
+  // A small radial search covers free pockets bounded by arena edges rather than
+  // by a nearby actor. Keep it bounded: this path is only for impossible-looking
+  // overlap/projection cycles, not the normal movement hot path.
+  for (const radius of [0.5, 1, 2, 4, 8]) {
+    for (let i = 0; i < 32; i++) {
+      const angle = (i / 32) * Math.PI * 2;
+      candidates.push({ x: desired.x + Math.cos(angle) * radius, y: desired.y + Math.sin(angle) * radius });
+    }
+  }
+  candidates.sort((a, b) => {
+    const da = (a.x - desired.x) ** 2 + (a.y - desired.y) ** 2;
+    const db = (b.x - desired.x) ** 2 + (b.y - desired.y) ** 2;
+    return da - db || a.x - b.x || a.y - b.y;
+  });
+  for (const candidate of candidates) {
+    const point = clampToBounds(candidate, actor.radius, world.bounds);
+    // Do not let the fallback teleport to the far side of a wall merely because
+    // that endpoint is free. The normal resolver remains endpoint-based; this
+    // extra guard applies only to the exceptional boundary search.
+    if (!ignoreObstacles && world.obstacles?.length && segmentBlocked(world.obstacles, actor.pos, point, actor.radius)) continue;
+    if (positionSatisfiesConstraints(world, actor, point, ignoreObstacles)) return point;
+  }
+  return undefined;
+}
+
+/** Invalidate the actor broadphase after a live position or membership change. */
+export function invalidateActorGrid(world: World): void {
+  world.actorGrid = undefined;
+}
+
+/**
+ * Resolve and commit one actor movement while keeping the optional spatial hash
+ * coherent. `resolveMove` remains pure for queries; live movement must use this
+ * wrapper (or explicitly invalidate the grid after a direct position change).
+ */
+export function moveActor(
+  world: World,
+  actor: Actor,
+  to: Vec2,
+  options: ResolveMoveOptions = {},
+): Vec2 {
+  const previous = { x: actor.pos.x, y: actor.pos.y };
+  const resolved = resolveMove(world, actor, to, options);
+  actor.pos = resolved;
+  const cached = world.actorGrid;
+  if (!cached || cached.stamp !== `${world.tick}:${world.timeMs}`) return resolved;
+  if (actor.alive && !isGroundEffectActor(actor)) {
+    cached.grid.move(actor.id, previous, resolved);
+  } else {
+    // Dead and floor-effect actors are not solid grid entries.
+    invalidateActorGrid(world);
+  }
+  return resolved;
 }
 
 /**

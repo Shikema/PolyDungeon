@@ -11,7 +11,7 @@ import type { InputCommand, AbilityActionInput, DodgeRequest } from './input.js'
 import { normalizeCommand } from './input.js';
 import { isDodgeActive, requestDodge, DODGE_SPEED_MULTIPLIER } from './dodge.js';
 import { collectDotTicks, commitStatusTimers } from '../core/combat.js';
-import { pruneExpiredObstacles, resolveMove } from './collision.js';
+import { moveActor, pruneExpiredObstacles } from './collision.js';
 import { speedMultiplier } from '../core/status.js';
 import { clamp } from '../core/math.js';
 import { requestAbility, tickAbilityCasts } from './abilities.js';
@@ -132,7 +132,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
     // Do not derive or overwrite facing here: automatic attacks may intentionally
     // keep facing a target while the dodge uses the captured movement vector.
     const dtSec = dtMs / 1000;
-    actor.pos = resolveMove(world, actor, {
+    moveActor(world, actor, {
       x: actor.pos.x + actor.vel.x * dtSec,
       y: actor.pos.y + actor.vel.y * dtSec,
     });
@@ -173,7 +173,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
         actor.vel.y = 0;
         continue;
       }
-      actor.pos = resolveMove(world, actor, { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec });
+      moveActor(world, actor, { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec });
       continue;
     }
     const effSpeed = actor.speed * speedMultiplier(actor); // statuses: slow / stun (0)
@@ -192,7 +192,7 @@ export function stepFixed(sim: Simulation, dtMs: number = FIXED_STEP_MS): void {
       actor.facing = { x: mv.moveX / len, y: mv.moveY / len };
     }
     const target = { x: actor.pos.x + actor.vel.x * dtSec, y: actor.pos.y + actor.vel.y * dtSec };
-    actor.pos = resolveMove(world, actor, target);
+    moveActor(world, actor, target);
   }
   // Clear velocities for actors with no intent (they stop when the key is released),
   // except while an active dodge owns the movement; timed casts always root.

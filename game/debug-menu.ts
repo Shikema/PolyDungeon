@@ -50,6 +50,9 @@ export interface DebugMenuOptions {
   /** Existing enemy/summon definitions available in the manual test range. */
   getSummons?: () => DebugSummonTarget[];
   summon?: (defId: string) => void;
+  /** Optional manual-only temporary-wall deformation prototype. */
+  deformManual?: () => void;
+  clearManualDeformation?: () => void;
   killPlayer: () => void;
   killTargets: () => void;
   /** Current view (for live coordinates and the shared AI/HUD readout). */
@@ -246,6 +249,11 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
     for (const target of opts.getSummons()) {
       btn(summonSec, target.label, () => opts.summon!(target.defId));
     }
+  }
+  if (opts.deformManual || opts.clearManualDeformation) {
+    const deformationSec = section('Manual map deformation');
+    if (opts.deformManual) btn(deformationSec, 'Raise temporary wall (TTL)', () => opts.deformManual!());
+    if (opts.clearManualDeformation) btn(deformationSec, 'Clear deformation', () => opts.clearManualDeformation!());
   }
   btn(testSec, 'Kill self', () => opts.killPlayer());
   btn(testSec, 'Kill targets', () => opts.killTargets());

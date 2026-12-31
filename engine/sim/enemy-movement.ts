@@ -5,12 +5,14 @@
 
 import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
+import { faceActor } from './facing.js';
 import type { World } from './world.js';
 import type { Vec2 } from '../core/math.js';
 import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
-import { navigationPoint, resolveMove, segmentBlocked } from './collision.js';
+import { moveActor, navigationPoint, segmentBlocked } from './collision.js';
 import { isDodgeActive } from './dodge.js';
+import { nearestLivingPlayer } from './targeting.js';
 
 export interface EnemyMovementOptions {
   /** Scene/controller ownership can root an actor without disabling pursuit globally. */
@@ -22,20 +24,6 @@ const PURSUIT_KINDS = new Set<string>(['enemy', 'boss', 'elite']);
 function stop(actor: Actor): void {
   actor.vel.x = 0;
   actor.vel.y = 0;
-}
-
-function nearestLivingPlayer(world: World, from: Actor): Actor | null {
-  let best: Actor | null = null;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (const actor of world.actors.values()) {
-    if (!isAlive(actor) || actor.team !== 'player') continue;
-    const distance = dist(from.pos, actor.pos);
-    if (distance < bestDistance) {
-      best = actor;
-      bestDistance = distance;
-    }
-  }
-  return best;
 }
 
 /**
@@ -50,6 +38,10 @@ export function tickEnemyMovement(world: World, dtMs: number, options: EnemyMove
   for (const actor of world.actors.values()) {
     if (!isAlive(actor) || actor.team !== 'enemy' || !PURSUIT_KINDS.has(actor.kind)) continue;
     if (actor.components.locomotion) continue;
+    const target = nearestLivingPlayer(world, actor);
+    // Facing is independent of movement ownership: a rooted, stationary, or
+    // in-range enemy still turns toward the hero instead of freezing its last pose.
+    if (target && !isDodgeActive(actor, world.timeMs)) faceActor(actor, target);
     if (actor.components.abilities?.cast) {
       stop(actor);
       continue;
@@ -61,7 +53,6 @@ export function tickEnemyMovement(world: World, dtMs: number, options: EnemyMove
       continue;
     }
 
-    const target = nearestLivingPlayer(world, actor);
     if (!target) {
       stop(actor);
       continue;
@@ -100,10 +91,10 @@ export function tickEnemyMovement(world: World, dtMs: number, options: EnemyMove
     const ux = (goal.x - actor.pos.x) / goalDistance;
     const uy = (goal.y - actor.pos.y) / goalDistance;
     const from = { x: actor.pos.x, y: actor.pos.y };
-    const resolved = resolveMove(world, actor, { x: from.x + ux * travel, y: from.y + uy * travel });
-    actor.pos = resolved;
+    const resolved = moveActor(world, actor, { x: from.x + ux * travel, y: from.y + uy * travel });
     actor.vel.x = (resolved.x - from.x) / dtSec;
     actor.vel.y = (resolved.y - from.y) / dtSec;
-    actor.facing = { x: ux, y: uy };
+    // Navigation may bend around a wall; the combat facing still points at the target.
+    faceActor(actor, target);
   }
 }

@@ -14,6 +14,7 @@ import type { World } from './world.js';
 import { getActor } from './world.js';
 import type { Actor } from './actor.js';
 import { isAlive } from './actor.js';
+import { faceActor } from './facing.js';
 import type { AbilityDef, DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec, SafeZoneMode } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import { statusRemoveEvent } from '../core/events.js';
@@ -28,7 +29,7 @@ import { speedMultiplier } from '../core/status.js';
 import { applyPull, clearPulls, clearKnockbacks } from './pulls.js';
 import { clearPerception } from './perception.js';
 import { clearFlowField } from './flowfield.js';
-import { pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
+import { invalidateActorGrid, pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
 
 export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
 
@@ -571,11 +572,20 @@ function aimAtFirstPlayer(world: World, origin: Vec2): number {
   return 0;
 }
 
+/** Keep a boss's visible/gameplay facing on its hero even while it is rooted. */
+function faceFirstPlayer(world: World, boss: Actor): void {
+  for (const actor of world.actors.values()) {
+    if (!actor.alive || actor.team !== 'player') continue;
+    faceActor(boss, actor);
+    return;
+  }
+}
+
 /**
  * Reset a boss fight to its starting state (used by arena triggers: leaving the arena
- * disengages the boss and restores it). Pure: mutates only the controller + the actor.
+ * disengages the boss and restores it). Summon removals use the combat pipeline.
  */
-export function resetBossFight(world: World, controller: BossController): void {
+export function resetBossFight(world: World, controller: BossController, pipeline: CombatPipeline): void {
   const boss = world.actors.get(controller.bossId);
   controller.current = controller.initialPhase;
   controller.attack = null;
@@ -590,13 +600,19 @@ export function resetBossFight(world: World, controller: BossController): void {
   if (boss) {
     boss.hp = boss.maxHp;
     boss.pos = { ...controller.initialPos };
+    invalidateActorGrid(world);
     boss.vel.x = 0;
     boss.vel.y = 0;
     boss.phase = controller.phaseLess ? undefined : controller.initialPhase;
     boss.invulnerable = false;
   }
-  // Summons belong to the fight: the leash reset removes them (fight restart).
-  clearSummons(world, controller.bossId);
+  // Summons and temporary geometry belong to the fight. Owner metadata makes
+  // reset scoped: unrelated static/manual obstacles must survive a leash.
+  clearSummons(world, pipeline, controller.bossId);
+  if (world.obstacles) {
+    const kept = world.obstacles.filter((obstacle) => obstacle.ownerId !== controller.bossId);
+    if (kept.length !== world.obstacles.length) world.obstacles = kept;
+  }
   controller.mainCastCount = 0;
   controller.recoveryCut = 1;
   // Shared perception/flow knowledge belongs to the fight: forget it on reset.
@@ -969,7 +985,7 @@ function advanceAttack(
         spawnSummons(world, controller.defs, pipeline, state.origin, controller.bossId, beat.summon, state.aimDeg);
       }
       // Temporary walls (e.g. charge funnel walls): raised for the cast in the
-      // aim frame, removed after their TTL by pruneExpiredObstacles.
+      // aim frame, removed after their TTL or by the owner's leash reset.
       if (beat.tempWalls && beat.tempWalls.length > 0) {
         const a = (state.aimDeg * Math.PI) / 180;
         const cs = Math.cos(a);
@@ -979,7 +995,15 @@ function advanceAttack(
             x: state.origin.x + along * cs - side * sn,
             y: state.origin.y + along * sn + side * cs,
           });
-          spawnWallSegment(world, pt(w.along - w.length / 2, w.side), pt(w.along + w.length / 2, w.side), w.thickness, w.ttlMs);
+          spawnWallSegment(
+            world,
+            pt(w.along - w.length / 2, w.side),
+            pt(w.along + w.length / 2, w.side),
+            w.thickness,
+            w.ttlMs,
+            'temp_wall',
+            controller.bossId,
+          );
         }
       }
     }
@@ -1060,6 +1084,7 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     if (boss && boss.invulnerable) boss.invulnerable = false;
     return;
   }
+  faceFirstPlayer(world, boss);
 
   // 0a. Punish stun (Q8 stagger): both slots are emptied and the boss stays down
   //     until the status expires (its timer ticks in the simulation step).
@@ -1107,6 +1132,9 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
 
   // 2. Apply a deferred transition (both slots idle), then start casts in free slots.
   //    A phase shift just started by step 1 (or by the apply) blocks all starts.
+  //    Recovery is a shared repositioning window: do not let the other slot start a
+  //    new cast here and immediately root the boss again. Existing parallel casts
+  //    still finish normally; only new cast starts wait for recovery to end.
   if (controller.transition !== null) return;
   if (
     controller.pendingPhase !== null &&
@@ -1116,7 +1144,8 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     applyPhase(world, controller, controller.pendingPhase, pipeline);
     if (controller.transition !== null) return;
   }
-  if (controller.attack === null && controller.pendingPhase === null) {
+  const recoveryWindow = isPunishWindow(controller);
+  if (!recoveryWindow && controller.attack === null && controller.pendingPhase === null) {
     const started = tryStartAttack(world, controller, boss, pipeline, 'main');
     if (started) {
       controller.mainCastCount += 1;
@@ -1131,7 +1160,7 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
       }
     }
   }
-  if (controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
+  if (!recoveryWindow && controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
     tryStartAttack(world, controller, boss, pipeline, 'parallel');
   }
 

@@ -51,6 +51,7 @@ export interface StatusApplyEvent {
   statusId: string;
   /** Explicit duration; if absent, resolved from the status definition. */
   duration?: number;
+  /** Number of stacks to add; a positive integer, default 1. */
   stacks?: number;
   abilityId?: string;
 }
@@ -102,6 +103,22 @@ export interface HazardArmEvent {
   pos: { x: number; y: number };
 }
 
+export type SummonRemoveReason =
+  | 'expired'
+  | 'ownerDead'
+  | 'dead'
+  | 'reset'
+  | 'definitionMissing'
+  | 'missingActor';
+
+/** Explicit lifecycle removal; no summon disappears only through direct map mutation. */
+export interface SummonRemoveEvent {
+  kind: 'summonRemove';
+  sourceId: string;
+  targetId: string;
+  reason: SummonRemoveReason;
+}
+
 // Soulslike boss attack event — references a data-driven pattern (telegraph, danger,
 // safe response, active hit, recovery/opening) defined in content, plus an explicit phase.
 export interface BossAttackEvent {
@@ -121,6 +138,7 @@ export type CombatEvent =
   | MinionSpawnEvent
   | DeployablePlaceEvent
   | HazardArmEvent
+  | SummonRemoveEvent
   | BossAttackEvent;
 
 export const damageEvent = (e: Omit<DamageEvent, 'kind'>): DamageEvent => ({ kind: 'damage', ...e });
@@ -148,6 +166,10 @@ export const deployablePlaceEvent = (e: Omit<DeployablePlaceEvent, 'kind'>): Dep
 });
 export const hazardArmEvent = (e: Omit<HazardArmEvent, 'kind'>): HazardArmEvent => ({
   kind: 'hazardArm',
+  ...e,
+});
+export const summonRemoveEvent = (e: Omit<SummonRemoveEvent, 'kind'>): SummonRemoveEvent => ({
+  kind: 'summonRemove',
   ...e,
 });
 export const bossAttackEvent = (e: Omit<BossAttackEvent, 'kind'>): BossAttackEvent => ({

@@ -119,6 +119,12 @@ export interface Actor {
   alive: boolean;
   immuneTo: DamageType[];
   /**
+   * True for a non-solid floor effect (acid, lava, trap, ground deployable).
+   * Old snapshots may omit it; hazard/deployable kinds retain the legacy fallback.
+   * This does not change whether an effect can be targeted by an area ability.
+   */
+  groundZone?: boolean;
+  /**
    * Runtime invulnerability (NOT a def): while true, every incoming damage event is
    * fully blocked and an execution is rejected. Set/cleared by the engine (the boss
    * controller grants it to the caster while an `invulnerableWhileCasting` beat runs).
@@ -149,7 +155,10 @@ export function createActor(opts: CreateActorOptions): Actor {
     hp: def.maxHp,
     maxHp: def.maxHp,
     stats: { attack: stats?.attack ?? 0, defense: stats?.defense ?? 0 },
-    facing: { x: 0, y: 1 },
+    // Primitive assemblies are authored facing local -Y; legacy actors retain the
+    // original +Y default. The view adapter rotates assembled parts from this state.
+    facing: def.assembly ? { x: 0, y: -1 } : { x: 0, y: 1 },
+    groundZone: def.summonBehavior?.groundZone ?? (def.kind === 'hazard' || def.kind === 'deployable' ? true : undefined),
     radius: def.radius,
     speed: def.speed,
     alive: true,
@@ -183,4 +192,9 @@ export function hasComponent<K extends keyof ActorComponents>(actor: Actor, key:
 
 export function isAlive(actor: Actor): boolean {
   return actor.alive && actor.hp > 0;
+}
+
+/** Whether an actor is a floor effect rather than a solid body. */
+export function isGroundEffectActor(actor: Actor): boolean {
+  return actor.groundZone ?? (actor.kind === 'hazard' || actor.kind === 'deployable');
 }

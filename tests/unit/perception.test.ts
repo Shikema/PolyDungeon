@@ -19,7 +19,7 @@ import {
   clearPerception,
   DEFAULT_PERCEPTION_MEMORY_MS,
 } from '../../engine/sim/perception.js';
-import { resolveMove } from '../../engine/sim/collision.js';
+import { addTemporaryObstacles, resolveMove } from '../../engine/sim/collision.js';
 import {
   createFlowField,
   ensureFlowField,
@@ -69,6 +69,18 @@ test('flow field: direction descends around an obstacle toward the target', () =
   const dirE = flowDirectionAt(ff, { x: 10, y: 0 })!;
   assert.ok(dirE.x > 0.9, 'east side heads straight to the target');
   assert.equal(flowDistanceAt(ff, { x: 15, y: 0 }), 0, 'target cell distance is zero');
+});
+
+test('flow field: adding temporary geometry invalidates a completed route immediately', () => {
+  const world = createWorld({ seed: 11, bounds: { minX: 0, minY: 0, maxX: 5, maxY: 1 } });
+  const target = { x: 4.5, y: 0.5 };
+  const options = { budgetCells: 100, refreshMs: 60_000, cellSize: 1, navRadius: 0 };
+  const open = ensureFlowField(world, target, options);
+  assert.deepEqual(flowDirectionAt(open, { x: 0.5, y: 0.5 }), { x: 1, y: 0 });
+
+  addTemporaryObstacles(world, [{ minX: 2, maxX: 3, minY: 0, maxY: 1 }], 1000);
+  const blocked = ensureFlowField(world, target, options);
+  assert.equal(flowDirectionAt(blocked, { x: 0.5, y: 0.5 }), null, 'the old route must not survive a new wall');
 });
 
 test('flow field: incremental build — queries read the last complete field, never block', () => {

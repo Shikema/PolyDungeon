@@ -481,7 +481,7 @@ test('§6.6c a transition requested during a shift is deferred until it ends', (
 test('§6.6d leash reset clears the phase-shift state and invulnerability', () => {
   const s = makeSetup({ phaseTransitionMs: 1000 });
   requestPhaseTransition(s.world, s.ctl, 'phase_3', s.pipe);
-  resetBossFight(s.world, s.ctl);
+  resetBossFight(s.world, s.ctl, s.pipe);
   assert.equal(isPhaseTransition(s.ctl), false);
   assert.equal(s.ctl.current, 'phase_2');
   assert.equal(s.boss.invulnerable, false);
@@ -566,7 +566,7 @@ test('§6.7f leash reset clears BOTH slots and casting invulnerability', () => {
   s.ctl.forceNextParallelPattern = 'meteor';
   tickBossFor(s, 500);
   assert.equal(activeAttacks(s.ctl).length, 2);
-  resetBossFight(s.world, s.ctl);
+  resetBossFight(s.world, s.ctl, s.pipe);
   assert.equal(s.ctl.attack, null);
   assert.equal(s.ctl.backgroundAttack, null);
   assert.equal(activeAttacks(s.ctl).length, 0);

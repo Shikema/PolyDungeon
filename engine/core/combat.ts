@@ -26,7 +26,7 @@ import type { CombatPipeline, CombatPipelineDeps } from './combat-contracts.js';
 import type { World } from '../sim/world.js';
 import type { Actor } from '../sim/actor.js';
 import { isAlive } from '../sim/actor.js';
-import { allocateSpawnId, getActor } from '../sim/world.js';
+import { allocateSpawnId, getActor, removeActor } from '../sim/world.js';
 import { INACTIVE_PROPOSAL } from './config.js';
 import { damageDealtMultiplier, damageTakenMultiplier } from './status.js';
 import { nextPhase, phaseIndex } from './types.js';
@@ -318,6 +318,10 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       if (!def) {
         return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `unknown status '${event.statusId}'`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
       }
+      const stacks = event.stacks ?? 1;
+      if (!Number.isInteger(stacks) || stacks < 1) {
+        return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'stacks must be a positive integer', sourceId: event.sourceId, abilityId: event.abilityId, attribution };
+      }
       // Faction-bound statuses are deliberately not zone/debug pseudo-source
       // effects. A source must be an actor present in the world; summoned actors
       // are actors too and therefore use the same explicit event path.
@@ -333,12 +337,13 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
           return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `status '${event.statusId}' has an invalid faction target`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
         }
       }
-      const existing = target.components.statuses?.find((s) => s.statusId === event.statusId);
+      // Expired records are retained for serialization/history, but they are not
+      // active stack containers. Reapplication must start a fresh buildup.
+      const existing = target.components.statuses?.find((s) => s.statusId === event.statusId && s.remainingMs > 0);
       // Live status caps are UNDECIDED. Only an explicitly defined cap on the DEF is
       // honored here; no proposal value is applied as live balance.
       if (def.maxStacks !== undefined && existing && def.stacking !== 'refresh') {
-        const add = event.stacks ?? 1;
-        if (existing.stacks + add > def.maxStacks) {
+        if (existing.stacks + stacks > def.maxStacks) {
           return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'stack cap reached', sourceId: event.sourceId, abilityId: event.abilityId, attribution };
         }
       }
@@ -348,6 +353,7 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
         statusId: event.statusId,
         applied: true,
         durationMs: event.duration ?? def.durationMs,
+        stacks,
         sourceId: event.sourceId,
         abilityId: event.abilityId,
         attribution,
@@ -364,7 +370,9 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       // Freeze-into-stun: this application would reach the threshold → consume later
       // in apply() and apply the freeze status through the same result path.
       if (def.stunAtStacks !== undefined && def.freezeStatusId) {
-        const nextStacks = (existing ? existing.stacks : 0) + (event.stacks ?? 1);
+        const nextStacks = def.stacking === 'refresh'
+          ? 1
+          : (existing ? existing.stacks : 0) + stacks;
         if (nextStacks >= def.stunAtStacks) {
           const fz = deps.definitions.statuses.tryGet(def.freezeStatusId);
           if (fz) {
@@ -386,6 +394,15 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
         return { kind: 'statusRemove', targetId: event.targetId, statusId: event.statusId, removed: false, reason: 'status not active' };
       }
       return { kind: 'statusRemove', targetId: event.targetId, statusId: event.statusId, removed: true };
+    }
+
+    case 'summonRemove': {
+      // The registry is the lifecycle authority, even if an old/broken snapshot
+      // already lost the corresponding actor. apply() cleans both representations.
+      if (!world.summons?.byId.has(event.targetId)) {
+        return { kind: 'noop', reason: `summon '${event.targetId}' is not registered` };
+      }
+      return { kind: 'summonRemove', targetId: event.targetId, removed: true, reason: event.reason };
     }
 
     case 'minionSpawn':
@@ -483,52 +500,67 @@ export function apply(result: CombatResult, world: World): void {
       const target = findActor(world, result.targetId);
       if (!target) return;
       if (!target.components.statuses) target.components.statuses = [];
-      const existing = target.components.statuses.find((s) => s.statusId === result.statusId);
-      if (existing) {
+      const statuses = target.components.statuses;
+      const requestedStacks = result.stacks ?? 1;
+      const existingIndex = statuses.findIndex((s) => s.statusId === result.statusId && s.remainingMs > 0);
+      if (existingIndex >= 0) {
+        const existing = statuses[existingIndex];
         existing.remainingMs = Math.max(existing.remainingMs, result.durationMs ?? existing.remainingMs);
-        if (result.stacking !== 'refresh') existing.stacks += 1;
-        if (existing.remainingMs <= 0) existing.remainingMs = result.durationMs ?? existing.remainingMs;
-        if (!existing.modifiers && result.modifiers) existing.modifiers = result.modifiers;
+        existing.stacks = result.stacking === 'refresh'
+          ? 1
+          : existing.stacks + requestedStacks;
+        if (result.modifiers) existing.modifiers = { ...result.modifiers };
         if (result.perStack) existing.perStack = true;
         if (result.stunAtStacks !== undefined) existing.stunAtStacks = result.stunAtStacks;
       } else {
-        target.components.statuses.push({
+        // Replace an expired record rather than adding to its old stack count. This
+        // also resets DoT progress: a new application is a new status instance.
+        const fresh = {
           statusId: result.statusId,
           sourceId: result.sourceId,
           remainingMs: result.durationMs ?? 0,
-          stacks: 1,
+          stacks: result.stacking === 'refresh' ? 1 : requestedStacks,
           tickAccumMs: 0,
           tickIndex: 0,
           abilityId: result.abilityId,
           tickEveryMs: result.tickEveryMs,
           tickAmount: result.tickAmount,
           tickDamageType: result.tickDamageType,
-          modifiers: result.modifiers,
+          modifiers: result.modifiers ? { ...result.modifiers } : undefined,
           perStack: result.perStack,
           stunAtStacks: result.stunAtStacks,
-        });
+        };
+        const expiredIndex = statuses.findIndex((s) => s.statusId === result.statusId);
+        if (expiredIndex >= 0) statuses[expiredIndex] = fresh;
+        else statuses.push(fresh);
       }
       if (result.freeze) {
+        const freeze = result.freeze;
         // Freeze-into-stun: the buildup is consumed and the freeze status is applied.
-        const cur = target.components.statuses.find((s) => s.statusId === result.statusId);
+        const cur = statuses.find((s) => s.statusId === result.statusId);
         if (cur) {
           cur.stacks = 0;
           cur.remainingMs = 0;
         }
-        const fz = target.components.statuses.find((s) => s.statusId === result.freeze!.statusId);
-        if (fz) {
-          fz.remainingMs = Math.max(fz.remainingMs, result.freeze.durationMs);
+        const freezeIndex = statuses.findIndex((s) => s.statusId === freeze.statusId && s.remainingMs > 0);
+        if (freezeIndex >= 0) {
+          const fz = statuses[freezeIndex];
+          fz.remainingMs = Math.max(fz.remainingMs, freeze.durationMs);
           fz.stacks = Math.max(1, fz.stacks);
+          if (freeze.modifiers) fz.modifiers = { ...freeze.modifiers };
         } else {
-          target.components.statuses.push({
-            statusId: result.freeze.statusId,
+          const freshFreeze = {
+            statusId: freeze.statusId,
             sourceId: result.sourceId,
-            remainingMs: result.freeze.durationMs,
+            remainingMs: freeze.durationMs,
             stacks: 1,
             tickAccumMs: 0,
             tickIndex: 0,
-            modifiers: result.freeze.modifiers,
-          });
+            modifiers: freeze.modifiers ? { ...freeze.modifiers } : undefined,
+          };
+          const expiredFreezeIndex = statuses.findIndex((s) => s.statusId === freeze.statusId);
+          if (expiredFreezeIndex >= 0) statuses[expiredFreezeIndex] = freshFreeze;
+          else statuses.push(freshFreeze);
         }
       }
       return;
@@ -539,6 +571,15 @@ export function apply(result: CombatResult, world: World): void {
       const target = findActor(world, result.targetId);
       if (!target || !target.components.statuses) return;
       target.components.statuses = target.components.statuses.filter((s) => s.statusId !== result.statusId);
+      return;
+    }
+
+    case 'summonRemove': {
+      if (!result.removed) return;
+      const target = findActor(world, result.targetId);
+      if (target) target.alive = false;
+      removeActor(world, result.targetId);
+      world.summons?.byId.delete(result.targetId);
       return;
     }
 

@@ -21,11 +21,13 @@ const COLOR_SLOW = 0x38bdf8;
 const COLOR_BURN = 0xf97316;
 const COLOR_IDEAS = 0x64748b;
 const COLOR_PORTAL = 0xa78bfa;
+const COLOR_PIT = 0x020617;
 
 /** Draw priority: static fields < danger footprint < danger fill < safe zones. */
 function zoneOrder(kind: string, outline: boolean | undefined): number {
   if (kind === 'link') return 40;
   if (kind === 'portal') return 35;
+  if (kind === 'pit') return 5;
   if (kind === 'safe') return 30;
   if (kind === 'danger') return outline === false ? 20 : 10;
   return 0;
@@ -47,6 +49,8 @@ function zoneColor(kind: string): number {
       return 0x93c5fd;
     case 'portal':
       return COLOR_PORTAL;
+    case 'pit':
+      return COLOR_PIT;
     default:
       return 0x64748b;
   }
@@ -66,11 +70,16 @@ function makeCircleZone() {
     const a = (i / 96) * Math.PI * 2;
     pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
   }
+  const innerMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.98, depthWrite: false });
+  const innerMesh = new THREE.Mesh(fillGeo, innerMat);
+  innerMesh.rotation.x = -Math.PI / 2;
+  innerMesh.position.y = 0.003;
+  innerMesh.visible = false;
   const lineMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
   const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
-  group.add(fillMesh, ringMesh, line);
+  group.add(fillMesh, ringMesh, innerMesh, line);
   group.visible = false;
-  return { group, fillMesh, ringMesh, line };
+  return { group, fillMesh, ringMesh, innerMesh, innerMat, line };
 }
 
 /**
@@ -82,12 +91,16 @@ function makeShapeZone() {
   // mixed winding per segment — backface culling would drop half of the fill.
   const fillMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide });
   const edgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 });
+  const innerFillMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.98, depthWrite: false, side: THREE.DoubleSide });
   const group = new THREE.Group();
   const fill = new THREE.Mesh(new THREE.BufferGeometry(), fillMat);
+  const innerFill = new THREE.Mesh(new THREE.BufferGeometry(), innerFillMat);
+  innerFill.position.y = 0.003;
+  innerFill.visible = false;
   const edge = new THREE.LineSegments(new THREE.BufferGeometry(), edgeMat);
-  group.add(fill, edge);
+  group.add(fill, innerFill, edge);
   group.visible = false;
-  return { group, fillMat, edgeMat, fill, edge, key: '' };
+  return { group, fillMat, edgeMat, innerFillMat, fill, innerFill, edge, key: '' };
 }
 
 interface ShapeGeo {
@@ -877,32 +890,46 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         if (ci >= circles.length) continue;
         const cz = circles[ci++];
         const col = zoneColor(z.color);
+        const isPit = z.color === 'pit';
         cz.group.visible = true;
         cz.group.renderOrder = zoneOrder(z.color, z.outline);
         // Safe zones sit visually above danger fills so both colours read at once.
-        cz.group.position.set(z.offset?.x ?? 0, z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0, z.offset?.y ?? 0);
+        // Pits use a slightly raised dark floor layer so the arena plane cannot hide
+        // the inset; the inner layer is presentation, not a physical depression.
+        const zoneY = isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? 0.03 : 0;
+        cz.group.position.set(z.offset?.x ?? 0, zoneY, z.offset?.y ?? 0);
         const r = z.radius > 0 ? z.radius : z.shape.radius;
         cz.group.scale.set(r, 1, r);
         (cz.fillMesh.material as THREE.MeshBasicMaterial).color.setHex(col);
         (cz.fillMesh.material as THREE.MeshBasicMaterial).opacity = z.opacity;
-        (cz.line.material as THREE.LineBasicMaterial).color.setHex(col);
-        (cz.line.material as THREE.LineBasicMaterial).opacity = 0.9;
+        (cz.line.material as THREE.LineBasicMaterial).color.setHex(isPit ? 0x475569 : col);
+        (cz.line.material as THREE.LineBasicMaterial).opacity = isPit ? 0.8 : 0.9;
         cz.line.visible = z.outline !== false;
         cz.ringMesh.visible = z.outline !== false;
+        cz.innerMesh.visible = isPit;
+        if (isPit) {
+          const inset = Math.max(0.58, 1 - (z.depth ?? 0.65) * 0.18);
+          cz.innerMesh.scale.set(inset, inset, 1);
+          cz.innerMat.color.setHex(0x000000);
+          cz.innerMat.opacity = 0.98;
+        }
       } else {
         if (ri >= rects.length) continue;
         const rz = rects[ri++];
         const col = zoneColor(z.color);
+        const isPit = z.color === 'pit';
         const key = shapeKey(z.shape);
         if (rz.key !== key) {
           const g = shapeGeoFor(z.shape);
           rz.fill.geometry = g.fill;
+          rz.innerFill.geometry = g.fill;
           rz.edge.geometry = g.edge;
           rz.key = key;
         }
         rz.group.visible = true;
         rz.group.renderOrder = zoneOrder(z.color, z.outline);
-        rz.group.position.set(z.offset?.x ?? 0, z.color === 'safe' ? 0.05 : z.color === 'danger' ? (z.outline === false ? 0.03 : 0.011) : 0.016, z.offset?.y ?? 0);
+        const zoneY = isPit ? 0.024 : z.color === 'safe' ? 0.05 : z.color === 'danger' ? (z.outline === false ? 0.03 : 0.011) : 0.016;
+        rz.group.position.set(z.offset?.x ?? 0, zoneY, z.offset?.y ?? 0);
         rz.group.rotation.y = -((z.shape.rotationDeg ?? 0) * Math.PI) / 180;
         // Telegraph growth: non-circle shapes expand from their anchor point. The
         // view has already scaled the zone's local offset, so we scale the geometry
@@ -911,8 +938,16 @@ export function createRenderer3D(canvas: HTMLCanvasElement): Renderer3D {
         rz.group.scale.set(scl, 1, scl);
         rz.fillMat.color.setHex(col);
         rz.fillMat.opacity = z.opacity;
-        rz.edgeMat.color.setHex(col);
+        rz.edgeMat.color.setHex(isPit ? 0x475569 : col);
         rz.edge.visible = z.outline !== false;
+        rz.innerFill.visible = isPit;
+        if (isPit) {
+          const inset = Math.max(0.58, 1 - (z.depth ?? 0.65) * 0.18);
+          // Custom zone geometry lives in XZ (unlike CircleGeometry's XY plane).
+          rz.innerFill.scale.set(inset, 1, inset);
+          rz.innerFillMat.color.setHex(0x000000);
+          rz.innerFillMat.opacity = 0.98;
+        }
       }
     }
     for (; ci < circles.length; ci++) circles[ci].group.visible = false;
