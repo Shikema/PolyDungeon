@@ -18,12 +18,15 @@ import {
   type ChunkManager,
 } from '../engine/sim/chunks.js';
 import type { SummonInstance } from '../engine/sim/summons.js';
+import type { ProjectileInstance } from '../engine/core/projectile.js';
+import { clearProjectiles } from '../engine/sim/projectiles.js';
 import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import { createSimulation, enqueueCommands, stepFixed, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { invalidateActorGrid } from '../engine/sim/collision.js';
 import { tickPulls, tickKnockbacks, clearPulls, clearKnockbacks } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, expireSummons, tickSummons } from '../engine/sim/summons.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
+import { acquireSkill } from '../engine/sim/skillset.js';
 import {
   activeAttacks,
   createBossController,
@@ -34,7 +37,7 @@ import {
 import { tickManualDeformation } from './manual-deformation.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import { tickSceneZoneEffects } from '../engine/sim/scene-effects.js';
-import { autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
+import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
 import {
   createSceneRuntime,
   enterScene,
@@ -56,7 +59,8 @@ import {
   WORLD_STATUSES,
 } from './content/scenes.js';
 import { WORLD_SKELETONS } from './content/skeletons.js';
-import { FIELD_PATTERNS } from './content/field.js';
+import { FIELD_PATTERNS, FIELD_PROJECTILES, FIELD_PLAYER_RANGED_RANGE } from './content/field.js';
+import { SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
 
 export interface WorldSceneInstance {
   def: SceneDef;
@@ -81,6 +85,8 @@ export interface WorldSceneInstance {
   suspendedSummons: Map<string, SummonInstance>;
   suspendedPulls: PullState[];
   suspendedKnockbacks: KnockbackState[];
+  /** Projectiles owned by suspended actors stay paused until their source reloads. */
+  suspendedProjectiles: ProjectileInstance[];
 }
 
 export interface WorldSessionOptions {
@@ -211,6 +217,7 @@ function makeSceneInstances(
       suspendedSummons: new Map(),
       suspendedPulls: [],
       suspendedKnockbacks: [],
+      suspendedProjectiles: [],
     };
     scenes.set(def.id, instance);
     syncSceneAiControllers(instance);
@@ -221,6 +228,7 @@ function makeSceneInstances(
 /** Attach a field-backed arena session without duplicating its actors. */
 function prepareFieldScene(instance: WorldSceneInstance, field: FieldSession): void {
   instance.field = field;
+  field.rangedAutoAttack = instance.def.rangedAutoAttack === true;
   instance.world = field.world;
   instance.targets = field.targets;
   instance.actorOrder = [...field.world.actors.keys()];
@@ -263,6 +271,9 @@ export function createWorldSession(
   const defs = createDefinitionSet();
   for (const status of WORLD_STATUSES) defs.statuses.register(status);
   for (const ability of WORLD_ABILITIES) defs.abilities.register(ability);
+  for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
+  for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
+  for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of WORLD_ACTOR_DEFS) defs.actors.register(actor);
   for (const pattern of FIELD_PATTERNS) defs.bossPatterns.register(pattern);
@@ -272,6 +283,9 @@ export function createWorldSession(
       if (!defs.actors.has(placement.defId)) referenceErrors.push(`scene '${scene.id}' actor '${placement.defId}' is not registered`);
     }
     for (const zone of scene.zones ?? []) {
+      if (zone.kind === 'skill' && zone.skillId && !defs.skills.has(zone.skillId)) {
+        referenceErrors.push(`scene '${scene.id}' zone '${zone.id}' skill '${zone.skillId}' is not registered`);
+      }
       if (zone.kind === 'status' && zone.statusId && !defs.statuses.has(zone.statusId)) {
         referenceErrors.push(`scene '${scene.id}' zone '${zone.id}' status '${zone.statusId}' is not registered`);
       }
@@ -377,6 +391,12 @@ function suspendActor(instance: WorldSceneInstance, actor: Actor): void {
     instance.suspendedKnockbacks.push(...moving);
     instance.world.knockbacks = instance.world.knockbacks.filter((knockback) => !moving.includes(knockback));
   }
+  if (instance.world.projectiles?.length) {
+    const moving = instance.world.projectiles.filter((projectile) => projectile.sourceId === actor.id);
+    instance.suspendedProjectiles.push(...moving);
+    instance.world.projectiles = instance.world.projectiles.filter((projectile) => !moving.includes(projectile));
+    if (instance.world.projectiles.length === 0) delete instance.world.projectiles;
+  }
 
   removeActor(instance.world, actor.id);
   instance.suspendedActors.set(actor.id, actor);
@@ -415,6 +435,16 @@ function restoreSuspendedRegistries(instance: WorldSceneInstance): void {
   };
   restoreEffects(instance.suspendedPulls, instance.world.pulls, (value) => { instance.world.pulls = value; });
   restoreEffects(instance.suspendedKnockbacks, instance.world.knockbacks, (value) => { instance.world.knockbacks = value; });
+
+  const liveProjectiles = [...(instance.world.projectiles ?? [])];
+  const remainingProjectiles: ProjectileInstance[] = [];
+  for (const projectile of instance.suspendedProjectiles) {
+    if (instance.world.actors.has(projectile.sourceId)) liveProjectiles.push(projectile);
+    else remainingProjectiles.push(projectile);
+  }
+  instance.suspendedProjectiles = remainingProjectiles;
+  if (liveProjectiles.length > 0) instance.world.projectiles = liveProjectiles;
+  else delete instance.world.projectiles;
 }
 
 /** Recompute loaded chunks for the active scene and move actors across the boundary. */
@@ -606,6 +636,8 @@ function applyTransition(s: WorldSession, transition: SceneTransition): void {
   // portal. Other scene actors and their world state remain untouched.
   clearPulls(previous.world);
   clearKnockbacks(previous.world);
+  clearProjectiles(previous.world);
+  previous.suspendedProjectiles.length = 0;
   previous.suspendedPulls.length = 0;
   previous.suspendedKnockbacks.length = 0;
 
@@ -649,22 +681,33 @@ function autoAttack(s: WorldSession): boolean {
     attackCooldownMs: s.attackCooldownMs,
   };
   s.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
-  if (s.attackCooldownMs > 0) return false;
+  const allowRanged = currentWorldScene(s).def.rangedAutoAttack === true;
 
-  let best: Actor | null = null;
-  let bestDistance = Infinity;
+  let melee: Actor | null = null;
+  let ranged: Actor | null = null;
+  let meleeDistance = Infinity;
+  let rangedDistance = Infinity;
+  const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
+    distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
   for (const target of s.targets) {
     if (!isAlive(target) || s.world.actors.get(target.id) !== target) continue;
     const distance = dist(s.player.pos, target.pos);
-    if (distance <= WORLD_PLAYER_ATTACK_RANGE + s.player.radius + target.radius && distance < bestDistance) {
-      best = target;
-      bestDistance = distance;
+    if (distance <= WORLD_PLAYER_ATTACK_RANGE + s.player.radius + target.radius && closer(target, melee, distance, meleeDistance)) {
+      melee = target;
+      meleeDistance = distance;
+    }
+    if (allowRanged && distance <= FIELD_PLAYER_RANGED_RANGE + target.radius && closer(target, ranged, distance, rangedDistance)) {
+      ranged = target;
+      rangedDistance = distance;
     }
   }
-  if (!best) return false;
-  const accepted = autoCastSlash(autoCast, best.id);
-  s.attackCooldownMs = autoCast.attackCooldownMs;
-  return accepted;
+  if (melee) {
+    if (s.attackCooldownMs > 0) return false;
+    const accepted = autoCastSlash(autoCast, melee.id);
+    s.attackCooldownMs = autoCast.attackCooldownMs;
+    return accepted;
+  }
+  return allowRanged && ranged !== null ? autoCastArcBolt(autoCast, ranged.id) : false;
 }
 
 /** Advance exactly one fixed simulation step, including scene and zone rules. */
@@ -723,8 +766,14 @@ export function stepWorldSession(s: WorldSession, commands: readonly InputComman
     pipeline: s.pipe,
     zones: instance.def.zones ?? [],
     activeZoneIds: sceneResult.activeZoneIds,
+    enteredZoneIds: sceneResult.enteredZoneIds,
     timers: instance.zoneTimers,
     dtMs: FIXED_STEP_MS,
+    acquireSkill: (skillId) => {
+      // Manual-range pads are automatic acquisition/reacquisition triggers. The
+      // engine cap decides whether this entry grants a level or is capped.
+      acquireSkill(s.player, s.defs, skillId);
+    },
   });
   autoAttack(s);
   // Kept in the regular scene loop for future hazard/minion placements; the boss

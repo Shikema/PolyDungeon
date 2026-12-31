@@ -22,6 +22,16 @@ export interface ViewZone {
   opacity: number;
 }
 
+export interface ViewProjectile {
+  id: string;
+  defId: string;
+  x: number;
+  y: number;
+  dir: { x: number; y: number };
+  radius: number;
+  color: number;
+}
+
 export interface ViewActor {
   id: string;
   kind: 'player' | 'boss' | 'elite' | 'dummy' | 'minion' | 'hazard' | 'deployable';
@@ -31,10 +41,14 @@ export interface ViewActor {
   half: number;
   color: number; // hex
   alive: boolean;
-  /** Optional presentation metadata for actor nameplates and textual HP. */
+  /** Optional presentation metadata for compact actor info and debug adapters. */
   name?: string;
   hp?: number;
   maxHp?: number;
+  /** Live pattern-AI profile shown by the compact actor label. */
+  ai?: string;
+  /** Skeleton, assembly, or actor-definition identifier shown by the compact label. */
+  base?: string;
   /** Optional data-only primitive parts. Absent means the legacy colored cube/square. */
   parts?: EnemyPartDef[];
   /** Attack animation nudge 0..1 (optional scale bump). */
@@ -53,8 +67,8 @@ export function isTargetViewActor(actor: ViewActor): boolean {
   return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable';
 }
 
-/** Status plates are limited to ordinary enemies, elites and bosses. */
-export function isStatusPlateViewActor(actor: ViewActor): boolean {
+/** Ordinary enemies, elites and bosses use the compact four-line actor label. */
+export function isActorLabelViewActor(actor: ViewActor): boolean {
   return isTargetViewActor(actor) && (actor.kind === 'dummy' || actor.kind === 'elite' || actor.kind === 'boss');
 }
 
@@ -88,6 +102,8 @@ export interface ViewState {
   focusRect?: { x: number; y: number; w: number; h: number };
   timeMs: number;
   actors: ViewActor[];
+  /** Transient shots are presentation-only; simulation remains in World.projectiles. */
+  projectiles?: ViewProjectile[];
   zones: ViewZone[];
   walls: ViewWall[];
   labels?: ViewLabel[];

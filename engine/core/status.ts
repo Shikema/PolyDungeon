@@ -56,6 +56,17 @@ export function effectiveModifiers(actor: Actor): EffectiveModifiers {
   let speedMult = 1;
   let damageTakenMult = 1;
   let damageDealtMult = 1;
+  // Owned-skill passive modifiers are persistent, folded level data. They are
+  // intentionally separate from timed statuses so they survive scene transitions
+  // and JSON restores without needing a artificial long-lived status.
+  const ownedSkills = Object.values(actor.components.skillset?.skills ?? {});
+  for (const skill of ownedSkills) {
+    const modifiers = skill.passive;
+    if (!modifiers) continue;
+    if (modifiers.speedMult !== undefined) speedMult *= modifiers.speedMult;
+    if (modifiers.damageTakenMult !== undefined) damageTakenMult *= modifiers.damageTakenMult;
+    if (modifiers.damageDealtMult !== undefined) damageDealtMult *= modifiers.damageDealtMult;
+  }
   const statuses = actor.components.statuses;
   if (!statuses || statuses.length === 0) return { speedMult, damageTakenMult, damageDealtMult };
   for (const s of statuses) {

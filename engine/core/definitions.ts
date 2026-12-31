@@ -3,14 +3,18 @@
 // shape and cross-references. Content (enemies, bosses, abilities) is added later as data
 // that references these ids.
 
-import type { ActorKind, DamageType, Element, PhaseId, StatusKind, Team } from './types.js';
-import { isDamageType, isElement, PHASE_ORDER } from './types.js';
+import type { ActorKind, AttackType, DamageType, Element, PhaseId, StatusKind, Team } from './types.js';
+import { isAttackType, isDamageType, isElement, PHASE_ORDER } from './types.js';
+import type { ProjectileDef } from './projectile.js';
+import { validateProjectileDef } from './projectile.js';
 import type { EnemyAssemblyDef } from './assembly.js';
 import { validateEnemyAssemblyDef } from './assembly.js';
 import type { SkeletonDef } from './skeleton.js';
 import { validateSkeletonDef } from './skeleton.js';
 import type { LocomotionDef } from './locomotion.js';
 import { validateLocomotionDef } from './locomotion.js';
+import type { SkillProgressionDef, SkillSynergyDef } from './skillset.js';
+import { validateSkillProgressionDef, validateSkillSynergyDef, validateSkillSynergyGraph } from './skillset.js';
 import { Registry } from './registry.js';
 
 // ---------------------------------------------------------------------------
@@ -158,6 +162,13 @@ export interface AbilityDef {
   /** Allow passive/automatic activation (for example, the game loop's auto-cast).
    * Default false; this is a data flag, not a UI control. */
   autoCast?: boolean;
+  /**
+   * Effect delivery type. Absent preserves the original instant direct-event behavior;
+   * `melee` is explicit close-range data and `projectile` resolves on swept hits.
+   */
+  attackType?: AttackType;
+  /** Required only for attackType: 'projectile'; references DefinitionSet.projectiles. */
+  projectileId?: string;
   /** Cast duration before the effect resolves. Zero resolves on the activation step. */
   castTimeMs?: number;
   /** Maximum caster-to-primary-target distance. Absent means unlimited range. */
@@ -204,6 +215,26 @@ export function validateAbilityDef(def: unknown): string[] {
   }
   if (d.autoCast !== undefined && typeof d.autoCast !== 'boolean') {
     errs.push('autoCast must be boolean when present');
+  }
+  if (d.attackType !== undefined && (typeof d.attackType !== 'string' || !isAttackType(d.attackType))) {
+    errs.push(`attackType must be one of instant, melee, projectile when present`);
+  }
+  if (d.projectileId !== undefined && (typeof d.projectileId !== 'string' || d.projectileId.length === 0)) {
+    errs.push('projectileId must be a non-empty string when present');
+  }
+  const attackType = d.attackType as AttackType | undefined;
+  if (attackType === 'projectile') {
+    if (typeof d.projectileId !== 'string' || d.projectileId.length === 0) {
+      errs.push("attackType 'projectile' requires projectileId");
+    }
+    if (d.targeting === 'self' || d.targeting === 'point') {
+      errs.push("projectile abilities require actor targeting, not self/point");
+    }
+    if (typeof d.areaRadius === 'number' && d.areaRadius > 0) {
+      errs.push('projectile abilities use swept hits, not areaRadius');
+    }
+  } else if (d.projectileId !== undefined) {
+    errs.push("projectileId requires attackType 'projectile'");
   }
   if (d.castTimeMs !== undefined && (typeof d.castTimeMs !== 'number' || !Number.isFinite(d.castTimeMs) || d.castTimeMs < 0)) {
     errs.push('castTimeMs must be a finite number >= 0 when present');
@@ -1066,6 +1097,11 @@ export function validateBossPatternDef(def: unknown): string[] {
 export interface DefinitionSet {
   statuses: Registry<StatusDef>;
   abilities: Registry<AbilityDef>;
+  /** Immutable projectile motion/collision definitions, separate from abilities. */
+  projectiles: Registry<ProjectileDef>;
+  /** Owned-skill level data and authored synergy recipes. */
+  skills: Registry<SkillProgressionDef>;
+  synergies: Registry<SkillSynergyDef>;
   actors: Registry<ActorDef>;
   skeletons: Registry<SkeletonDef>;
   bossPatterns: Registry<BossPatternDef>;
@@ -1082,6 +1118,9 @@ const wrap = (fn: (def: unknown) => string[]) =>
 export function createDefinitionSet(): DefinitionSet {
   const statuses = new Registry<StatusDef>(wrap(validateStatusDef));
   const abilities = new Registry<AbilityDef>(wrap(validateAbilityDef));
+  const projectiles = new Registry<ProjectileDef>(wrap(validateProjectileDef));
+  const skills = new Registry<SkillProgressionDef>(wrap(validateSkillProgressionDef));
+  const synergies = new Registry<SkillSynergyDef>(wrap(validateSkillSynergyDef));
   const actors = new Registry<ActorDef>(wrap(validateActorDef));
   const skeletons = new Registry<SkeletonDef>(wrap(validateSkeletonDef));
   const bossPatterns = new Registry<BossPatternDef>(wrap(validateBossPatternDef));
@@ -1089,6 +1128,9 @@ export function createDefinitionSet(): DefinitionSet {
   return {
     statuses,
     abilities,
+    projectiles,
+    skills,
+    synergies,
     actors,
     skeletons,
     bossPatterns,
@@ -1098,6 +1140,27 @@ export function createDefinitionSet(): DefinitionSet {
       errs.push(
         ...abilities.checkRefs((a) => a.appliesStatusIds ?? [], statuses as unknown as Registry<{ id: string }>),
       );
+      // ability → projectile motion/collision definition
+      errs.push(
+        ...abilities.checkRefs(
+          (a) => (a.attackType === 'projectile' && a.projectileId ? [a.projectileId] : []),
+          projectiles as unknown as Registry<{ id: string }>,
+        ),
+      );
+      // owned skill → ability; synergy inputs/results → owned skills and ability
+      errs.push(
+        ...skills.checkRefs((s) => (s.abilityId ? [s.abilityId] : []), abilities as unknown as Registry<{ id: string }>),
+      );
+      errs.push(
+        ...synergies.checkRefs((s) => s.inputs, skills as unknown as Registry<{ id: string }>),
+      );
+      errs.push(
+        ...synergies.checkRefs((s) => [s.id], skills as unknown as Registry<{ id: string }>),
+      );
+      errs.push(
+        ...synergies.checkRefs((s) => [s.resultAbilityId], abilities as unknown as Registry<{ id: string }>),
+      );
+      errs.push(...validateSkillSynergyGraph({ skills, synergies }));
       // actor → abilities
       errs.push(
         ...actors.checkRefs((a) => a.abilityIds ?? [], abilities as unknown as Registry<{ id: string }>),

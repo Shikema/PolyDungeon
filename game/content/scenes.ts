@@ -15,6 +15,7 @@ import {
   FIELD_BOSS,
   FIELD_DUMMY,
   FIELD_PATTERNS,
+  FIELD_PROJECTILES,
   FIELD_SUMMONS,
   bossCourtObstacles,
 } from './field.js';
@@ -35,7 +36,7 @@ export const WORLD_PLAYER: ActorDef = {
   maxHp: 100,
   radius: 0.5,
   speed: 6,
-  abilityIds: ['slash'],
+  abilityIds: ['slash', 'arc_bolt'],
 };
 
 export const WORLD_DUMMY: ActorDef = {
@@ -138,6 +139,7 @@ export const WORLD_SLASH_COOLDOWN_MS = 350;
 export const WORLD_ABILITIES: AbilityDef[] = [
   {
     id: 'slash',
+    attackType: 'melee',
     damageType: 'physical',
     baseAmount: 25,
     cooldownMs: WORLD_SLASH_COOLDOWN_MS,
@@ -294,6 +296,8 @@ const trial: SceneDef = {
 const manual: SceneDef = {
   id: MANUAL_SCENE_ID,
   label: 'Manual test range',
+  // Automatic ranged vertical slice lives here, next to debug-only enemies.
+  rangedAutoAttack: true,
   bounds: { minX: -30, minY: -24, maxX: 30, maxY: 24 },
   spawn: { x: -25, y: 19 },
   zones: [
@@ -332,6 +336,8 @@ const manual: SceneDef = {
     { id: 'manual_practice_safe', label: 'Safe practice island', area: { shape: 'circle', x: -23, y: 10, radius: 3 }, kind: 'safe' },
     { id: 'manual_dummies', label: 'Debug AI roster · summon enemies', area: { shape: 'rect', x: 0, y: 2, w: 16, h: 12 }, kind: 'info' },
     { id: 'manual_summons', label: 'Debug summon pad · existing summons', area: { shape: 'rect', x: -18, y: -10, w: 16, h: 10 }, kind: 'info' },
+    { id: 'manual_ember_pad', label: 'EMBER WARD · auto acquire/reacquire', area: { shape: 'rect', x: -22, y: -20, w: 4, h: 3 }, kind: 'skill', skillId: 'ember_ward' },
+    { id: 'manual_frost_pad', label: 'FROST BOLT · auto acquire/reacquire', area: { shape: 'rect', x: -15, y: -20, w: 4, h: 3 }, kind: 'skill', skillId: 'frost_bolt' },
     { id: 'manual_boss_entity', label: 'Debug boss · full pattern AI', area: { shape: 'circle', x: 22, y: -10, radius: 5 }, kind: 'info' },
   ],
   labels: [
@@ -342,6 +348,7 @@ const manual: SceneDef = {
     { id: 'manual_boss_sign', text: 'DEBUG BOSS · RECURSIVE CHAINS', pos: { x: 22, y: -17 }, color: '#c4b5fd', size: 0.65 },
     { id: 'manual_cover_sign', text: 'COVER', pos: { x: -12, y: 5 }, color: '#94a3b8', size: 0.7 },
     { id: 'manual_deformation_sign', text: 'DEFORMATION BAY · TEMP WALL TTL', pos: { x: -20, y: 6 }, color: '#fbbf24', size: 0.65 },
+    { id: 'manual_skill_sign', text: 'SKILL PADS · STEP IN TO ACQUIRE', pos: { x: -18, y: -16 }, color: '#fbbf24', size: 0.65 },
   ],
   portals: [
     {

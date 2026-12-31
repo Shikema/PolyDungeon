@@ -251,6 +251,8 @@ function main(): void {
     { label: 'Manual test range', x: -20, y: 16, sceneId: 'manual' },
     { label: 'Manual summon pad', x: -18, y: -10, sceneId: 'manual' },
     { label: 'Manual deformation bay', x: -20, y: 1, sceneId: 'manual' },
+    { label: 'Manual ember skill pad', x: -22, y: -20, sceneId: 'manual' },
+    { label: 'Manual frost skill pad', x: -15, y: -20, sceneId: 'manual' },
     { label: 'Manual chill', x: -12, y: 14, sceneId: 'manual' },
     { label: 'Manual burn', x: 0, y: 14, sceneId: 'manual' },
     { label: 'Manual damage/safe', x: 12, y: 2, sceneId: 'manual' },

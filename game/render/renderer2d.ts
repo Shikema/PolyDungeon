@@ -4,8 +4,8 @@
 // unit tests and is not an automatic WebGL fallback.
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
-import { formatHp } from '../actor-label.js';
-import { isStatusPlateViewActor, isTargetViewActor } from '../view-state.js';
+import { actorLabelLines } from '../actor-label.js';
+import { isActorLabelViewActor, isTargetViewActor } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 
 const COLORS: Record<string, string> = {
@@ -310,49 +310,52 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.restore();
   }
 
-  function drawActorStatus(view: ViewState): void {
-    const actors = view.actors.filter((actor) =>
-      isStatusPlateViewActor(actor)
-      && actor.name !== undefined
-      && actor.hp !== undefined
-      && actor.maxHp !== undefined
-      && actor.maxHp > 0,
-    );
-    if (actors.length === 0) return;
+  function drawProjectiles(view: ViewState): void {
+    for (const projectile of view.projectiles ?? []) {
+      const x = wx(projectile.x);
+      const y = wy(projectile.y);
+      const radius = Math.max(2, projectile.radius * scale * 1.5);
+      const color = `#${projectile.color.toString(16).padStart(6, '0')}`;
+      ctx!.save();
+      ctx!.strokeStyle = color;
+      ctx!.fillStyle = color;
+      ctx!.lineWidth = Math.max(1.5, radius * 0.55);
+      ctx!.globalAlpha = 0.55;
+      ctx!.beginPath();
+      ctx!.moveTo(x - projectile.dir.x * radius * 4, y - projectile.dir.y * radius * 4);
+      ctx!.lineTo(x, y);
+      ctx!.stroke();
+      ctx!.globalAlpha = 1;
+      ctx!.beginPath();
+      ctx!.arc(x, y, radius, 0, Math.PI * 2);
+      ctx!.fill();
+      ctx!.restore();
+    }
+  }
 
-    const fontSize = Math.max(8, Math.min(12, scale * 0.5));
-    const plateHeight = 28;
-    const gap = 6;
-    for (const actor of actors) {
-      if (actor.name === undefined || actor.hp === undefined || actor.maxHp === undefined) continue;
-      const hpText = formatHp(actor.hp, actor.maxHp);
-      const textLength = Math.max(actor.name.length, hpText.length + 3);
-      const width = Math.max(54, Math.min(140, textLength * fontSize * 0.62 + 14));
+  function drawActorLabel(view: ViewState): void {
+    const fontSize = Math.max(8, Math.min(10, scale * 0.35));
+    const lineHeight = fontSize + 2;
+    for (const actor of view.actors) {
+      if (!isActorLabelViewActor(actor)) continue;
+      const lines = actorLabelLines(actor);
+      if (!lines) continue;
       const centerX = wx(actor.x);
-      // Anchor the plate to the actor's own footprint. Never move it sideways or
-      // into a fallback grid when labels or actors are crowded.
       const modelRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
       const modelTop = wy(actor.y) - modelRadius;
-      const rect = {
-        x: centerX - width / 2,
-        y: modelTop - gap - plateHeight,
-        w: width,
-        h: plateHeight,
-      };
+      const firstY = modelTop - 6 - (lines.length - 1) * lineHeight;
       ctx!.save();
-      ctx!.fillStyle = 'rgba(2, 6, 23, 0.88)';
-      ctx!.fillRect(rect.x, rect.y, rect.w, rect.h);
-      ctx!.strokeStyle = 'rgba(148, 163, 184, 0.55)';
-      ctx!.lineWidth = 1;
-      ctx!.strokeRect(rect.x + 0.5, rect.y + 0.5, rect.w - 1, rect.h - 1);
-      ctx!.font = `700 ${fontSize}px system-ui, sans-serif`;
+      ctx!.font = `600 ${fontSize}px system-ui, sans-serif`;
       ctx!.textAlign = 'center';
       ctx!.textBaseline = 'middle';
-      ctx!.fillStyle = actor.kind === 'boss' ? '#f0abfc' : actor.kind === 'elite' ? '#fbbf24' : '#e2e8f0';
-      ctx!.fillText(actor.name, centerX, rect.y + 8, rect.w - 10);
-      ctx!.font = `600 ${fontSize}px system-ui, sans-serif`;
-      ctx!.fillStyle = '#cbd5e1';
-      ctx!.fillText(formatHp(actor.hp, actor.maxHp), centerX, rect.y + 20, rect.w - 10);
+      ctx!.lineWidth = 3;
+      ctx!.strokeStyle = 'rgba(2, 6, 23, 0.9)';
+      lines.forEach((line, index) => {
+        const y = firstY + index * lineHeight;
+        ctx!.strokeText(line, centerX, y);
+        ctx!.fillStyle = index === 0 ? '#e2e8f0' : '#cbd5e1';
+        ctx!.fillText(line, centerX, y);
+      });
       ctx!.restore();
     }
   }
@@ -446,7 +449,8 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       }
       ctx!.globalAlpha = 1;
     }
-    drawActorStatus(view);
+    drawProjectiles(view);
+    drawActorLabel(view);
   }
 
   return { resize, render, dispose(): void {} };

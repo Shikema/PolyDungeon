@@ -3,6 +3,17 @@
 
 export type DamageType = 'physical' | 'magical' | 'holy' | 'cursed' | 'pure';
 
+/**
+ * How an ability produces its effect. `instant` preserves the original direct-event
+ * pipeline; `melee` is the existing close-range attack; `projectile` spawns a
+ * serializable travelling entity whose hits resolve later through the same pipeline.
+ */
+export type AttackType = 'instant' | 'melee' | 'projectile';
+
+export function isAttackType(x: string): x is AttackType {
+  return (['instant', 'melee', 'projectile'] as const).includes(x as AttackType);
+}
+
 // Elements are SEPARATE from damage types. Direct element metadata must NOT silently
 // apply a status — status application is always explicit (see events.StatusApplyEvent).
 export type Element = 'fire' | 'ice' | 'lightning' | 'void' | 'none';

@@ -17,7 +17,11 @@ export interface SceneZoneTick {
   activeZoneIds: readonly string[];
   /** Mutable per-zone timers, index-aligned with zones. */
   timers: number[];
+  /** Zones entered on this tick; skill pads use this instead of periodic timers. */
+  enteredZoneIds?: readonly string[];
   dtMs: number;
+  /** Session adapter grants/reacquires an owned skill; no UI action is involved. */
+  acquireSkill?: (skillId: string) => void;
 }
 
 /**
@@ -25,11 +29,21 @@ export interface SceneZoneTick {
  * status/damage zones overlapping the player; it does not alter ordinary combat.
  */
 export function tickSceneZoneEffects(tick: SceneZoneTick): void {
-  const { world, player, pipeline, zones, activeZoneIds, timers, dtMs } = tick;
+  const { world, player, pipeline, zones, activeZoneIds, enteredZoneIds, timers, dtMs, acquireSkill } = tick;
   const active = new Set(activeZoneIds);
+  const entered = new Set(enteredZoneIds ?? []);
   const safe = zones.some((zone) => zone.kind === 'safe' && active.has(zone.id));
 
   zones.forEach((zone, index) => {
+    // Skill pads are entry triggers, not periodic status/damage zones. The scene
+    // runtime's entered set remains correct across scene transitions and JSON restores.
+    if (zone.kind === 'skill') {
+      if (active.has(zone.id) && entered.has(zone.id) && zone.skillId) {
+        acquireSkill?.(zone.skillId);
+      }
+      return;
+    }
+
     timers[index] = Math.max(0, (timers[index] ?? 0) - dtMs);
     if (!active.has(zone.id)) {
       // Re-entering a zone starts with an immediate effect.

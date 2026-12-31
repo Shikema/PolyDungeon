@@ -3,6 +3,8 @@ export * from './actor.js';
 export * from './world.js';
 export * from './input.js';
 export * from './abilities.js';
+export * from './projectiles.js';
+export * from './skillset.js';
 export * from './dodge.js';
 export * from './locomotion.js';
 export * from './enemy-movement.js';

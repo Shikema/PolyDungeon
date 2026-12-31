@@ -26,6 +26,7 @@ export interface AutoCastContext {
 }
 
 const SLASH_ID = 'slash';
+export const ARC_BOLT_ID = 'arc_bolt';
 // Only absorbs floating-point drift; real legacy cooldowns of any size are honored.
 const CLOCK_EPSILON_MS = 1e-9;
 
@@ -76,6 +77,16 @@ export function autoCastSlash(ctx: AutoCastContext, targetId: string): boolean {
     targetId,
   });
   ctx.attackCooldownMs = abilityCooldownRemaining(ctx.player, SLASH_ID, ctx.world.timeMs);
+  return result.accepted;
+}
+
+/** Automatic ranged attack uses its own absolute runtime cooldown, never a UI action. */
+export function autoCastArcBolt(ctx: AutoCastContext, targetId: string): boolean {
+  if (abilityCooldownRemaining(ctx.player, ARC_BOLT_ID, ctx.world.timeMs) > 0) return false;
+  const result = requestAutoCast(ctx.world, ctx.defs, ctx.pipe, ctx.player.id, {
+    abilityId: ARC_BOLT_ID,
+    targetId,
+  });
   return result.accepted;
 }
 

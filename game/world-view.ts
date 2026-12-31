@@ -14,6 +14,8 @@ import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
 import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
+import { projectileViews } from './projectile-view.js';
+import { skillsetView } from '../engine/sim/skillset.js';
 import type { ViewActor, ViewLabel, ViewState, ViewZone } from './view-state.js';
 
 function areaView(area: SceneArea, color: ViewZone['color'], label: string, opacity: number): ViewZone {
@@ -266,7 +268,11 @@ export function worldSessionView(s: WorldSession): ViewState {
       half: actor.radius,
       color: actorColor(actor),
       alive: actor.alive,
-      ...(actorStatusMetadata(actor) ?? {}),
+      ...(actorStatusMetadata(
+        actor,
+        scene.defs.actors.tryGet(actor.defId),
+        scene.aiControllers.get(actor.id)?.aiProfile,
+      ) ?? {}),
     });
   }
   // Dead enemies remain in world/target state for persistence and combat bookkeeping,
@@ -297,6 +303,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     .filter((status) => status.remainingMs > 0)
     .map((status) => `${status.statusId}×${status.stacks}`);
   const enemiesAlive = s.targets.filter((target) => target.alive).length;
+  const ownedSkills = skillsetView(s.player).map((skill) => `${skill.id}·${skill.level}${skill.origin === 'synergy' ? '·syn' : ''}`);
   let msg = '';
   // The hub title and portal signs already provide the instruction. Keeping a
   // duplicate bottom message would collide with the scene title in the fitted view.
@@ -310,6 +317,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     ['Enemies', `${enemiesAlive} / ${s.targets.length}`],
     ['Player HP', formatHp(s.player.hp, s.player.maxHp)],
     ['Statuses', statuses.length ? statuses.join(' ') : '—'],
+    ['Skills', ownedSkills.length ? ownedSkills.join(' ') : '—'],
     ['Zone', zoneNote],
     chunkLine,
   ];
@@ -325,6 +333,7 @@ export function worldSessionView(s: WorldSession): ViewState {
     focusRect: sceneFocusRect(scene),
     timeMs: s.world.timeMs,
     actors: renderActors,
+    projectiles: projectileViews(s.world, scene.defs),
     zones,
     walls: (s.world.obstacles ?? []).map((obstacle) => ({
       minX: obstacle.minX,

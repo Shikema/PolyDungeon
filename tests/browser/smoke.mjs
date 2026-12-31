@@ -274,12 +274,19 @@ try {
     bossKind: window.__pd.session.scenes.get('boss')?.field?.boss.kind ?? 'missing',
     armed: window.__pd.session.scenes.get('boss')?.field?.fight.armed ?? true,
     pitDepths: window.__pd.getView().zones.filter((zone) => zone.color === 'pit').map((zone) => zone.depth),
+    compactBoss: (() => {
+      const actor = window.__pd.getView().actors.find((item) => item.kind === 'boss');
+      return actor ? { ai: actor.ai, base: actor.base, hp: actor.hp, maxHp: actor.maxHp } : null;
+    })(),
   }));
   ok(bossBoot.hud.includes('Legacy boss arena'), 'boss arena HUD identifies the legacy scene');
   ok(bossBoot.labels.some((text) => text.includes('BOSS COURT')), 'map labels include the boss court sign');
   ok(bossBoot.bossKind === 'boss' && bossBoot.armed === false, 'legacy boss starts dormant outside the court');
   ok(bossBoot.pitDepths.length === 2 && bossBoot.pitDepths.every((depth) => depth === 0.8),
     'boss room exposes two dark visual pit zones with depth styling');
+  ok(bossBoot.compactBoss?.ai === 'full' && bossBoot.compactBoss?.base === 'warden'
+    && bossBoot.compactBoss?.hp === 1600 && bossBoot.compactBoss?.maxHp === 1600,
+  'boss view exposes compact live AI/base/HP metadata');
 
   await openDebug(page);
   await debugClick(page, 'Boss court');
@@ -434,6 +441,13 @@ try {
   });
   ok(basicDebug?.profile === 'basic' && basicDebug.patterns?.includes('cleave'),
     'debug button summons a live basic-AI ordinary enemy');
+  const compactInfo = await page.evaluate((id) => {
+    const actor = window.__pd.getView().actors.find((item) => item.id === id);
+    return actor ? { ai: actor.ai, base: actor.base, hp: actor.hp, maxHp: actor.maxHp } : null;
+  }, basicDebug?.id);
+  ok(compactInfo?.ai === 'basic' && compactInfo?.base === 'training_dummy'
+    && compactInfo?.hp === 60 && compactInfo?.maxHp === 60,
+  'summoned enemy view exposes compact live AI/base/HP metadata');
   const summoned = await page.evaluate(() => {
     const session = window.__pd.session;
     const instance = [...(session.world.summons?.byId.values() ?? [])].at(-1);
@@ -504,6 +518,207 @@ try {
   ok(saveLoad.restartedScene === 'hub' && saveLoad.scene === 'manual' && saveLoad.hp === 17
     && saveLoad.suspended && saveLoad.aiController,
   'localStorage save → restart → load restores scene, suspended actor and AI controller state');
+
+  // Exercise the authored recursive chain in the real browser scene loop. The
+  // observer applies frozen during cleave's telegraph, just like the live unit
+  // integration regression, and records the actual cast transitions.
+  await page.evaluate(() => {
+    window.__pd.restart();
+    window.__pd.goToScene('manual');
+  });
+  await page.waitForTimeout(100);
+  await openDebug(page);
+  await debugClick(page, 'Pause');
+  await debugClick(page, 'Summon Boss entity');
+  const chainSetup = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const scene = session.scenes.get('manual');
+    const warden = session.targets.find((target) => target.defId === 'warden');
+    const controller = warden ? scene?.aiControllers.get(warden.id) : undefined;
+    if (!warden || !controller) return null;
+    session.chunkLoading = false;
+    session.player.pos = { x: 0, y: 0 };
+    session.player.hp = 100_000;
+    session.player.maxHp = 100_000;
+    session.attackCooldownMs = 1_000_000_000;
+    warden.pos = { x: 8, y: 0 };
+    warden.speed = 0;
+    controller.forceNextPattern = 'hook';
+    const probe = {
+      started: [],
+      previous: null,
+      frozen: false,
+      quakeChain: false,
+      quakeActive: false,
+      timer: null,
+    };
+    probe.timer = setInterval(() => {
+      const attack = controller.attack;
+      if (attack && attack !== probe.previous) {
+        probe.started.push(attack.patternId);
+        probe.previous = attack;
+      }
+      if (!probe.frozen && attack?.patternId === 'cleave' && attack.stage === 'telegraph') {
+        const result = session.pipe.resolveEvent(session.world, {
+          kind: 'statusApply',
+          sourceId: 'debug',
+          targetId: 'player',
+          statusId: 'frozen',
+        });
+        probe.frozen = result.applied === true;
+      }
+      if (attack?.patternId === 'quake' && attack.stage === 'telegraph') {
+        probe.quakeChain = controller.lastDecision?.viaChain === true;
+      }
+      if (attack?.patternId === 'quake' && attack.stage === 'active' && attack.detonated) {
+        probe.quakeActive = true;
+      }
+    }, 10);
+    window.__chainProbe = probe;
+    return { id: warden.id, profile: controller.aiProfile };
+  });
+  ok(chainSetup?.profile === 'full', 'browser debug warden uses full AI');
+  await debugClick(page, 'Pause');
+  await closeDebug(page);
+  await page.waitForFunction(() => window.__chainProbe?.quakeActive === true, undefined, { timeout: 15_000 });
+  const chain = await page.evaluate(() => {
+    const probe = window.__chainProbe;
+    clearInterval(probe.timer);
+    delete window.__chainProbe;
+    return {
+      started: probe.started,
+      frozen: probe.frozen,
+      quakeChain: probe.quakeChain,
+      quakeActive: probe.quakeActive,
+    };
+  });
+  ok(chain.frozen && chain.quakeChain && chain.quakeActive
+    && chain.started.slice(0, 3).join('→') === 'hook→cleave→quake',
+  'browser live AI executes hook → cleave → quake through the combat pipeline');
+
+  // P1 browser vertical slice: a real non-melee player projectile, then automatic
+  // acquisition pads and the bounded owned-skill chain. No ability action is sent.
+  await page.evaluate(() => {
+    window.__pd.restart();
+    window.__pd.goToScene('manual');
+  });
+  await page.waitForTimeout(100);
+  await openDebug(page);
+  await debugClick(page, 'Summon Dummy');
+  await closeDebug(page);
+  const projectileSetup = await page.evaluate(() => {
+    const session = window.__pd.session;
+    session.chunkLoading = false;
+    const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+    if (!dummy) return null;
+    session.scenes.get('manual')?.aiControllers.delete(dummy.id);
+    dummy.components.ai = undefined;
+    dummy.pos = { x: 0, y: 0 };
+    dummy.speed = 0;
+    dummy.hp = 100_000;
+    dummy.maxHp = 100_000;
+    session.player.pos = { x: -5, y: 0 };
+    session.player.hp = 100_000;
+    session.player.maxHp = 100_000;
+    session.attackCooldownMs = 1_000_000_000;
+    const probe = { seen: [], timer: null };
+    probe.timer = setInterval(() => {
+      for (const projectile of session.world.projectiles ?? []) {
+        if (!probe.seen.includes(projectile.abilityId)) probe.seen.push(projectile.abilityId);
+      }
+    }, 5);
+    window.__projectileProbe = probe;
+    return { id: dummy.id };
+  });
+  ok(!!projectileSetup, 'browser projectile probe has a live debug target');
+  await page.waitForFunction(() => window.__projectileProbe?.seen.includes('arc_bolt'), undefined, { timeout: 5000 });
+  const projectileResult = await page.evaluate(() => {
+    const probe = window.__projectileProbe;
+    clearInterval(probe.timer);
+    delete window.__projectileProbe;
+    return { seen: probe.seen };
+  });
+  ok(projectileResult.seen.includes('arc_bolt'), 'browser live scene creates an actual non-melee arc_bolt projectile');
+
+  // Step onto the two authored acquisition pads. Leaving and re-entering is the
+  // only reacquisition route; there are no ability buttons/hotkeys in this path.
+  await page.evaluate(() => { window.__pd.session.player.pos = { x: -22, y: -20 }; });
+  await page.waitForFunction(() => window.__pd.session.player.components.skillset?.skills.ember_ward?.level === 1, undefined, { timeout: 3000 });
+  await page.evaluate(() => { window.__pd.session.player.pos = { x: 0, y: 0 }; });
+  await page.waitForTimeout(80);
+  await page.evaluate(() => { window.__pd.session.player.pos = { x: -15, y: -20 }; });
+  await page.waitForFunction(() => {
+    const skills = window.__pd.session.player.components.skillset?.skills;
+    return skills?.frost_bolt?.level === 1 && !!skills.arc_surge && !!skills.tempest_surge;
+  }, undefined, { timeout: 3000 });
+  const acquisition = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const skills = session.player.components.skillset?.skills ?? {};
+    return {
+      ember: skills.ember_ward?.level ?? 0,
+      frost: skills.frost_bolt?.level ?? 0,
+      arc: skills.arc_surge?.depth ?? 0,
+      tempest: skills.tempest_surge?.depth ?? 0,
+      crafts: session.player.components.skillset?.synergyCrafts ?? 0,
+      abilityButtons: [...document.querySelectorAll('button')]
+        .map((button) => button.textContent ?? '')
+        .filter((text) => /frost_bolt|arc_surge|tempest_surge|ember_ward/.test(text)),
+    };
+  });
+  ok(acquisition.ember === 1 && acquisition.frost === 1 && acquisition.arc === 1 && acquisition.tempest === 2
+    && acquisition.crafts === 2 && acquisition.abilityButtons.length === 0,
+  'browser skill pads acquire passively and craft only the bounded authored synergy chain');
+
+  // Re-position the same target and observe the owned automatic projectile skills.
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+    if (dummy) {
+      dummy.pos = { x: 0, y: 0 };
+      dummy.hp = 100_000;
+      dummy.maxHp = 100_000;
+    }
+    session.player.pos = { x: -5, y: 0 };
+    session.player.components.abilities ??= { cooldowns: {} };
+    session.player.components.abilities.cooldowns.arc_bolt = Number.MAX_SAFE_INTEGER;
+    session.attackCooldownMs = 1_000_000_000;
+    const probe = { seen: [], timer: null };
+    probe.timer = setInterval(() => {
+      for (const projectile of session.world.projectiles ?? []) {
+        if (!probe.seen.includes(projectile.abilityId)) probe.seen.push(projectile.abilityId);
+      }
+    }, 5);
+    window.__skillProjectileProbe = probe;
+  });
+  await page.waitForFunction(() => {
+    const seen = window.__skillProjectileProbe?.seen ?? [];
+    return seen.includes('frost_bolt') && seen.includes('arc_surge') && seen.includes('tempest_surge');
+  }, undefined, { timeout: 8000 });
+  const skillProjectiles = await page.evaluate(() => {
+    const probe = window.__skillProjectileProbe;
+    clearInterval(probe.timer);
+    delete window.__skillProjectileProbe;
+    return probe.seen;
+  });
+  ok(skillProjectiles.includes('frost_bolt') && skillProjectiles.includes('arc_surge') && skillProjectiles.includes('tempest_surge'),
+    'browser owned skills automatically fire projectile follow-ups without player input');
+
+  const progressionSave = await page.evaluate(() => {
+    const pd = window.__pd;
+    pd.save();
+    pd.restart();
+    pd.load();
+    const skills = pd.session.player.components.skillset?.skills ?? {};
+    return {
+      ember: skills.ember_ward?.level ?? 0,
+      frost: skills.frost_bolt?.level ?? 0,
+      arc: !!skills.arc_surge,
+      tempest: !!skills.tempest_surge,
+      crafts: pd.session.player.components.skillset?.synergyCrafts ?? 0,
+    };
+  });
+  ok(progressionSave.ember === 1 && progressionSave.frost === 1 && progressionSave.arc && progressionSave.tempest
+    && progressionSave.crafts === 2, 'browser save/load preserves owned levels and bounded synergy state');
 
   await browser.close();
 } finally {

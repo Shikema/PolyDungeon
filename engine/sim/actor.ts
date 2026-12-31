@@ -7,6 +7,7 @@ import type { ActorKind, DamageType, PhaseId, Team } from '../core/types.js';
 import type { Vec2 } from '../core/math.js';
 import type { LocomotionDef } from '../core/locomotion.js';
 import { createLocomotionDef } from '../core/locomotion.js';
+import type { SkillsetComponent } from '../core/skillset.js';
 
 /** Live stat block. Rates/scaling formulas are UNDECIDED — no balance constants here. */
 export interface Stats {
@@ -95,6 +96,8 @@ export function createLocomotionComponent(def: LocomotionDef, defaultSpeed: numb
 export interface ActorComponents {
   statuses?: StatusInstance[];
   abilities?: AbilityComponent;
+  /** Owned passive/automatic skills, levels and authored synergy state. */
+  skillset?: SkillsetComponent;
   dodge?: DodgeComponent;
   locomotion?: LocomotionComponent;
   ai?: { controllerId: string };

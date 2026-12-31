@@ -97,6 +97,8 @@ test('assembly: crossfire guard is constructed with original parts and exposed t
   const view = worldSessionView(session);
   const viewGuard = view.actors.find((actor) => actor.id === 'trial_guard_0')!;
   assert.equal(viewGuard.parts?.length, 6);
+  assert.equal(viewGuard.ai, 'basic', 'compact label exposes the live AI profile');
+  assert.equal(viewGuard.base, 'trial_guard_sentinel', 'compact label exposes the assembly base');
   assert.deepEqual(new Set(viewGuard.parts?.map((part) => part.shape)), new Set(['box', 'sphere', 'cylinder', 'cone']));
   assert.notEqual(viewGuard.parts, guardDef.assembly!.parts);
   assert.notEqual(viewGuard.parts![0].offset, guardDef.assembly!.parts[0].offset);
@@ -104,4 +106,6 @@ test('assembly: crossfire guard is constructed with original parts and exposed t
   goToWorldScene(session, 'training');
   const dummy = worldSessionView(session).actors.find((actor) => actor.id === 'training_dummy_0')!;
   assert.equal(dummy.parts, undefined, 'unassembled enemies retain their placeholder rendering');
+  assert.equal(dummy.ai, 'basic');
+  assert.equal(dummy.base, 'training_dummy', 'unassembled actors use their definition as the base');
 });

@@ -8,6 +8,8 @@ import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
 import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
+import { projectileViews } from './projectile-view.js';
+import { skillsetView } from '../engine/sim/skillset.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
 import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
@@ -118,7 +120,7 @@ export function fieldView(s: FieldSession): ViewState {
       half: d.radius,
       color: 0x94a3b8,
       alive: d.alive,
-      ...(actorStatusMetadata(d) ?? {}),
+      ...(actorStatusMetadata(d, s.defs.actors.tryGet(d.defId)) ?? {}),
     });
   }
 
@@ -153,7 +155,7 @@ export function fieldView(s: FieldSession): ViewState {
         half: a.radius,
         color,
         alive: a.alive,
-        ...(actorStatusMetadata(a) ?? {}),
+        ...(actorStatusMetadata(a, s.defs.actors.tryGet(a.defId)) ?? {}),
       });
     }
   }
@@ -175,7 +177,7 @@ export function fieldView(s: FieldSession): ViewState {
     half: s.boss.radius,
     color: bossColor,
     alive: s.boss.alive,
-    ...(actorStatusMetadata(s.boss) ?? {}),
+    ...(actorStatusMetadata(s.boss, s.defs.actors.tryGet(s.boss.defId), s.ctl.aiProfile) ?? {}),
   });
 
   // Keep dead actors in the simulation for scene state and save data, but do not
@@ -294,6 +296,7 @@ export function fieldView(s: FieldSession): ViewState {
   // HUD
   const pStatuses = s.player.components.statuses ?? [];
   const statusNames = pStatuses.filter((x) => x.remainingMs > 0).map((x) => `${x.statusId}×${x.stacks}`);
+  const ownedSkills = skillsetView(s.player).map((skill) => `${skill.id}·${skill.level}${skill.origin === 'synergy' ? '·syn' : ''}`);
   const dummies = s.targets.filter((d) => d !== s.boss);
   const dummyAlive = dummies.filter((d) => d.alive).length;
 
@@ -366,6 +369,7 @@ export function fieldView(s: FieldSession): ViewState {
     focusRect,
     timeMs: t,
     actors: renderActors,
+    projectiles: projectileViews(s.world, s.defs),
     zones,
     walls,
     hud: {
@@ -375,6 +379,7 @@ export function fieldView(s: FieldSession): ViewState {
         [elite ? 'Elite' : 'Boss', `${fightLine} · ${formatHp(s.boss.hp, s.boss.maxHp)}`],
         ['Player HP', formatHp(s.player.hp, s.player.maxHp)],
         ['Statuses', statusNames.length ? statusNames.join(' ') : '—'],
+        ['Skills', ownedSkills.length ? ownedSkills.join(' ') : '—'],
         ['AI', s.fight.armed ? aiLine : '—'],
         ['Zone', zoneNote || '—'],
       ],

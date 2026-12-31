@@ -16,7 +16,10 @@ import { faceActor, facePosition } from './facing.js';
 import type { AbilityDef, DefinitionSet } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { CombatResult } from '../core/results.js';
+import type { ProjectileInstance } from '../core/projectile.js';
+import { isOwnedSkillAbility, resolveSkillAbilityDef } from '../core/skillset.js';
 import { damageEvent, statusApplyEvent } from '../core/events.js';
+import { projectileDefinitionForAbility, spawnProjectile } from './projectiles.js';
 import { clamp, dist, type Vec2 } from '../core/math.js';
 import { isStunned } from '../core/status.js';
 import { segmentBlocked } from './collision.js';
@@ -33,12 +36,15 @@ export interface AbilityActivationResult {
   cast?: AbilityCastState;
   /** Combat results produced by an immediate cast (empty for a timed cast start). */
   results: CombatResult[];
+  /** A projectile spawned by an immediate projectile ability, if any. */
+  projectile?: ProjectileInstance;
 }
 
 export interface AbilityResolution {
   actorId: string;
   abilityId: string;
   results: CombatResult[];
+  projectile?: ProjectileInstance;
 }
 
 export interface AbilityCastView {
@@ -224,6 +230,10 @@ function faceCastTarget(world: World, caster: Actor, def: AbilityDef, cast: Abil
 
 /** Recheck a targeted cast at completion; a moved/dead target can make it fizzle. */
 function castTargetsStillValid(world: World, caster: Actor, def: AbilityDef, cast: AbilityCastState): boolean {
+  if (def.attackType === 'projectile' && cast.targetId) {
+    const target = world.actors.get(cast.targetId);
+    if (!target || !isAlive(target)) return false;
+  }
   if (def.range === undefined && def.requireLineOfSight !== true) return true;
   const center = cast.targetId ? world.actors.get(cast.targetId)?.pos : cast.targetPos;
   if (!center) return false;
@@ -273,13 +283,28 @@ function effectTargets(
   return targets;
 }
 
+interface CastResolution {
+  results: CombatResult[];
+  projectile?: ProjectileInstance;
+}
+
 function resolveCast(
   world: World,
+  defs: DefinitionSet,
   pipeline: CombatPipeline,
   caster: Actor,
   def: AbilityDef,
   cast: AbilityCastState,
-): CombatResult[] {
+): CastResolution {
+  if (!castTargetsStillValid(world, caster, def, cast)) return { results: [] };
+  if (def.attackType === 'projectile') {
+    const projectileDef = projectileDefinitionForAbility(defs, def);
+    if (!projectileDef || !cast.targetPos) return { results: [] };
+    const targetPos = cast.targetId ? world.actors.get(cast.targetId)?.pos ?? cast.targetPos : cast.targetPos;
+    const projectile = spawnProjectile(world, projectileDef, def, caster, targetPos);
+    return { results: [], projectile };
+  }
+
   const results: CombatResult[] = [];
   for (const target of effectTargets(world, caster, def, cast)) {
     if (!isAlive(target)) continue;
@@ -310,7 +335,7 @@ function resolveCast(
       );
     }
   }
-  return results;
+  return { results };
 }
 
 function rejected(actorId: string, abilityId: string, reason: string): AbilityActivationResult {
@@ -336,15 +361,18 @@ export function requestAbility(
   if (!isAlive(actor)) return rejected(actorId, abilityId, 'actor is dead');
   if (isStunned(actor)) return rejected(actorId, abilityId, 'actor is stunned');
 
-  const def = defs.abilities.tryGet(abilityId);
+  const def = resolveSkillAbilityDef(defs, actor, abilityId);
   if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
   if (def.isExecution) {
     return rejected(actorId, abilityId, 'execution requires an explicit ExecuteEvent context');
   }
+  if (def.attackType === 'projectile' && !projectileDefinitionForAbility(defs, def)) {
+    return rejected(actorId, abilityId, `unknown projectile '${def.projectileId ?? ''}'`);
+  }
   // An absent actor ability list is backward-compatible/open for generic actors;
   // an explicitly supplied list is authoritative.
   const actorDef = defs.actors.tryGet(actor.defId);
-  if (actorDef?.abilityIds && !actorDef.abilityIds.includes(abilityId)) {
+  if (actorDef?.abilityIds && !actorDef.abilityIds.includes(abilityId) && !isOwnedSkillAbility(defs, actor, abilityId)) {
     return rejected(actorId, abilityId, `actor '${actorId}' cannot use '${abilityId}'`);
   }
   if (actor.components.abilities?.cast) return rejected(actorId, abilityId, 'cast already in progress');
@@ -370,8 +398,8 @@ export function requestAbility(
   if (!component.cooldowns) component.cooldowns = {};
   component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
   if ((def.castTimeMs ?? 0) <= 0) {
-    const results = resolveCast(world, pipeline, actor, def, cast);
-    return { actorId, abilityId, accepted: true, results };
+    const resolution = resolveCast(world, defs, pipeline, actor, def, cast);
+    return { actorId, abilityId, accepted: true, ...resolution };
   }
   component.cast = cast;
   return { actorId, abilityId, accepted: true, cast: cloneCast(cast), results: [] };
@@ -391,9 +419,11 @@ export function requestAutoCast(
   input: AbilityActionInput,
 ): AbilityActivationResult {
   const abilityId = typeof input === 'string' ? input : input.abilityId;
-  const def = defs.abilities.tryGet(abilityId);
+  const actor = world.actors.get(actorId);
+  const def = actor ? resolveSkillAbilityDef(defs, actor, abilityId) : defs.abilities.tryGet(abilityId);
   if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
-  if (def.autoCast !== true) {
+  const ownedAutomatic = actor !== undefined && isOwnedSkillAbility(defs, actor, abilityId);
+  if (def.autoCast !== true && !ownedAutomatic) {
     return rejected(actorId, abilityId, `ability '${abilityId}' is not configured for automatic casting`);
   }
   return requestAbility(world, defs, pipeline, actorId, input);
@@ -430,11 +460,12 @@ export function tickAbilityCasts(
     }
     if (world.timeMs + 1e-9 < cast.completesAtMs) continue;
     cancelAbilityCast(actor);
-    const def = defs.abilities.tryGet(cast.abilityId);
+    const actorDef = world.actors.get(actor.id);
+    const def = actorDef ? resolveSkillAbilityDef(defs, actorDef, cast.abilityId) : defs.abilities.tryGet(cast.abilityId);
     if (!def || def.isExecution) continue;
     faceCastTarget(world, actor, def, cast);
-    const results = resolveCast(world, pipeline, actor, def, cast);
-    resolutions.push({ actorId: actor.id, abilityId: cast.abilityId, results });
+    const resolution = resolveCast(world, defs, pipeline, actor, def, cast);
+    resolutions.push({ actorId: actor.id, abilityId: cast.abilityId, ...resolution });
   }
   return resolutions;
 }

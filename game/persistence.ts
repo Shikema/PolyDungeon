@@ -9,6 +9,7 @@ import type { FlowField } from '../engine/sim/flowfield.js';
 import type { KnockbackState, PullState } from '../engine/sim/pulls.js';
 import type { PerceptionState } from '../engine/sim/perception.js';
 import type { SummonInstance } from '../engine/sim/summons.js';
+import type { ProjectileInstance } from '../engine/core/projectile.js';
 import type { Simulation } from '../engine/sim/simulation.js';
 import type { AbilityActionInput, DodgeRequest } from '../engine/sim/input.js';
 import {
@@ -46,6 +47,7 @@ import {
 import { ELITE_SCENE_ID, MANUAL_SCENE_ID, WORLD_SCENE_CATALOG } from './content/scenes.js';
 import type { FieldSession } from './field.js';
 import { tickManualDeformation } from './manual-deformation.js';
+import { normalizeSkillset } from '../engine/sim/skillset.js';
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -283,6 +285,8 @@ export interface SavedSceneState {
   suspendedSummons: SummonInstance[];
   suspendedPulls: PullState[];
   suspendedKnockbacks: KnockbackState[];
+  /** Optional for snapshots written before projectile suspension support. */
+  suspendedProjectiles?: ProjectileInstance[];
   chunks: SerializedChunkManager;
   zoneTimers: number[];
   field?: SavedFieldState;
@@ -301,6 +305,7 @@ function serializeSceneState(instance: WorldSceneInstance): SavedSceneState {
     suspendedSummons: cloneJson([...instance.suspendedSummons.values()]),
     suspendedPulls: cloneJson(instance.suspendedPulls),
     suspendedKnockbacks: cloneJson(instance.suspendedKnockbacks),
+    suspendedProjectiles: cloneJson(instance.suspendedProjectiles),
     chunks: serializeChunkManager(instance.chunks),
     zoneTimers: [...instance.zoneTimers],
     field: instance.field ? serializeFieldState(instance.field) : undefined,
@@ -322,6 +327,7 @@ function restoreSceneState(instance: WorldSceneInstance, saved: SavedSceneState)
   );
   instance.suspendedPulls = cloneJson(saved.suspendedPulls);
   instance.suspendedKnockbacks = cloneJson(saved.suspendedKnockbacks);
+  instance.suspendedProjectiles = cloneJson(saved.suspendedProjectiles ?? []);
   instance.chunks = deserializeChunkManager(saved.chunks);
   instance.zoneTimers = [...saved.zoneTimers];
 
@@ -499,6 +505,7 @@ export function deserializeWorldSession(
   // Older snapshots may have inactive scene clocks from before per-step
   // reconciliation. Catch those scenes up once before restoring their registries.
   reconcileWorldSceneStatuses(session);
+  normalizeSkillset(session.player, session.defs);
   updateWorldChunks(session);
   return session;
 }
