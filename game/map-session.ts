@@ -62,7 +62,7 @@ import {
   FIELD_PROJECTILES,
 } from './content/field.js';
 import { WORLD_SKELETONS } from './content/skeletons.js';
-import { SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
+import { SKILL_CATALOG, SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
 import {
   MAP_ACTOR_DEFS,
   MAP_ABILITIES,
@@ -201,6 +201,7 @@ function createMapDefinitions(): DefinitionSet {
   for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
+  for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
   for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of MAP_ACTOR_DEFS) defs.actors.register(actor);
   for (const pattern of FIELD_PATTERNS) defs.bossPatterns.register(pattern);

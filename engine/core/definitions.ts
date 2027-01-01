@@ -15,6 +15,8 @@ import type { LocomotionDef } from './locomotion.js';
 import { validateLocomotionDef } from './locomotion.js';
 import type { SkillProgressionDef, SkillSynergyDef } from './skillset.js';
 import { validateSkillProgressionDef, validateSkillSynergyDef, validateSkillSynergyGraph } from './skillset.js';
+import type { AbilityCatalogDef } from './ability-pool.js';
+import { validateAbilityCatalogDef, validateAbilityCatalogGraph } from './ability-pool.js';
 import { Registry } from './registry.js';
 
 // ---------------------------------------------------------------------------
@@ -175,6 +177,10 @@ export interface AbilityDef {
   range?: number;
   /** Optional radius around the primary target/point; zero means a single target. */
   areaRadius?: number;
+  /** Area origin: target/point (default) or the caster for self-centred vortices. */
+  areaOrigin?: 'target' | 'caster';
+  /** Optional forced displacement toward the caster after a successful hit. */
+  pull?: PullSpec;
   /** Target selection rule. Defaults to nearestEnemy for backwards compatibility. */
   targeting?: AbilityTargetMode;
   /** Optional line-of-sight check against world obstacles. Default: false. */
@@ -244,6 +250,28 @@ export function validateAbilityDef(def: unknown): string[] {
   }
   if (d.areaRadius !== undefined && (typeof d.areaRadius !== 'number' || !Number.isFinite(d.areaRadius) || d.areaRadius < 0)) {
     errs.push('areaRadius must be a finite number >= 0 when present');
+  }
+  if (d.areaOrigin !== undefined && d.areaOrigin !== 'target' && d.areaOrigin !== 'caster') {
+    errs.push("areaOrigin must be 'target' or 'caster' when present");
+  }
+  if (d.pull !== undefined) {
+    const pull = d.pull as Record<string, unknown>;
+    if (typeof d.pull !== 'object' || d.pull === null || Array.isArray(d.pull)) {
+      errs.push('pull must be an object when present');
+    } else {
+      if (typeof pull.maxRange !== 'number' || !Number.isFinite(pull.maxRange) || pull.maxRange < 0) {
+        errs.push('pull.maxRange must be a finite number >= 0');
+      }
+      if (typeof pull.pullMs !== 'number' || !Number.isFinite(pull.pullMs) || pull.pullMs <= 0) {
+        errs.push('pull.pullMs must be a finite number > 0');
+      }
+      if (typeof pull.stopDistance !== 'number' || !Number.isFinite(pull.stopDistance) || pull.stopDistance < 0) {
+        errs.push('pull.stopDistance must be a finite number >= 0');
+      }
+      if (pull.requireLineOfSight !== undefined && typeof pull.requireLineOfSight !== 'boolean') {
+        errs.push('pull.requireLineOfSight must be boolean when present');
+      }
+    }
   }
   if (d.targeting !== undefined && (typeof d.targeting !== 'string' || !ABILITY_TARGET_MODES.includes(d.targeting as AbilityTargetMode))) {
     errs.push(`targeting must be one of ${ABILITY_TARGET_MODES.join(', ')}`);
@@ -1102,6 +1130,8 @@ export interface DefinitionSet {
   /** Owned-skill level data and authored synergy recipes. */
   skills: Registry<SkillProgressionDef>;
   synergies: Registry<SkillSynergyDef>;
+  /** Immutable offer metadata; live owned-skill state stays on actors. */
+  abilityCatalog: Registry<AbilityCatalogDef>;
   actors: Registry<ActorDef>;
   skeletons: Registry<SkeletonDef>;
   bossPatterns: Registry<BossPatternDef>;
@@ -1121,6 +1151,7 @@ export function createDefinitionSet(): DefinitionSet {
   const projectiles = new Registry<ProjectileDef>(wrap(validateProjectileDef));
   const skills = new Registry<SkillProgressionDef>(wrap(validateSkillProgressionDef));
   const synergies = new Registry<SkillSynergyDef>(wrap(validateSkillSynergyDef));
+  const abilityCatalog = new Registry<AbilityCatalogDef>(wrap(validateAbilityCatalogDef));
   const actors = new Registry<ActorDef>(wrap(validateActorDef));
   const skeletons = new Registry<SkeletonDef>(wrap(validateSkeletonDef));
   const bossPatterns = new Registry<BossPatternDef>(wrap(validateBossPatternDef));
@@ -1131,6 +1162,7 @@ export function createDefinitionSet(): DefinitionSet {
     projectiles,
     skills,
     synergies,
+    abilityCatalog,
     actors,
     skeletons,
     bossPatterns,
@@ -1161,6 +1193,8 @@ export function createDefinitionSet(): DefinitionSet {
         ...synergies.checkRefs((s) => [s.resultAbilityId], abilities as unknown as Registry<{ id: string }>),
       );
       errs.push(...validateSkillSynergyGraph({ skills, synergies }));
+      // offer catalog → owned-skill progression and prerequisite references
+      errs.push(...validateAbilityCatalogGraph({ skills, abilityCatalog }));
       // actor → abilities
       errs.push(
         ...actors.checkRefs((a) => a.abilityIds ?? [], abilities as unknown as Registry<{ id: string }>),

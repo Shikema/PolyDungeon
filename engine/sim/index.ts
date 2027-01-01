@@ -13,4 +13,6 @@ export * from './simulation.js';
 export * from './boss.js';
 export * from './chunks.js';
 export * from '../core/status.js';
+export * from '../core/ability-pool.js';
+export * from '../core/ability-generator.js';
 export * from './map.js';

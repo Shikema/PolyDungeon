@@ -23,6 +23,7 @@ import { projectileDefinitionForAbility, spawnProjectile } from './projectiles.j
 import { clamp, dist, type Vec2 } from '../core/math.js';
 import { isStunned } from '../core/status.js';
 import { segmentBlocked } from './collision.js';
+import { applyPull } from './pulls.js';
 import type { AbilityAction, AbilityActionInput } from './input.js';
 import type { Simulation } from './simulation.js';
 import type { World } from './world.js';
@@ -254,7 +255,9 @@ function effectTargets(
 
   const primary = cast.targetId ? world.actors.get(cast.targetId) : undefined;
   if (cast.targetId && (!primary || !isAlive(primary))) return [];
-  const center = primary?.pos ?? cast.targetPos;
+  const center = def.areaOrigin === 'caster'
+    ? { ...caster.pos }
+    : primary?.pos ?? cast.targetPos;
   if (!center) return [];
 
   const radius = def.areaRadius ?? 0;
@@ -286,6 +289,24 @@ function effectTargets(
 interface CastResolution {
   results: CombatResult[];
   projectile?: ProjectileInstance;
+}
+
+/** Apply an ability's optional pull through the existing collision-safe pull runtime. */
+function applyAbilityPull(
+  world: World,
+  caster: Actor,
+  target: Actor,
+  pull: NonNullable<AbilityDef['pull']>,
+): void {
+  if (!opposing(caster, target) || !isAlive(target)) return;
+  if (dist(caster.pos, target.pos) > pull.maxRange + 1e-9) return;
+  if (pull.requireLineOfSight !== false && segmentBlocked(world.obstacles, caster.pos, target.pos, 0)) return;
+  applyPull(world, {
+    sourceId: caster.id,
+    targetId: target.id,
+    stopDistance: pull.stopDistance,
+    pullMs: pull.pullMs,
+  });
 }
 
 function resolveCast(
@@ -334,6 +355,7 @@ function resolveCast(
         ),
       );
     }
+    if (def.pull) applyAbilityPull(world, caster, target, def.pull);
   }
   return { results };
 }

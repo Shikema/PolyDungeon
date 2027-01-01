@@ -89,6 +89,9 @@ reward economy в этом increment не реализованы.
 | Session JSON persistence | **LIVE** | explicit map terrain/chunk ownership/loading, canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
 | Non-melee projectile combat | **PARTIAL / LIVE (replacement map)** | automatic `arc_bolt` fallback and authored frost/surge/tempest projectiles use swept hits, obstacles, lifetime/range and combat events; broader projectile design remains open |
 | Passive owned skills | **PARTIAL / LIVE (map debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
+| Ability catalog / deterministic offers | **ENGINE_ONLY** | immutable catalog metadata and seeded weighted offer generation are covered by unit tests and registered in map/field definitions; no live reward UI or production acquisition is wired |
+| Ability generator / own roster | **ENGINE_ONLY** | six authored blueprints expand into deterministic definitions; legacy hook/vortex pull and anchor immobilize are runtime-tested, duplicate active attackType values are rejected, and no production reward path is wired |
+| Class/subclass ability design | **DESIGN_ONLY** | `PolyDungeon_CLASS_ABILITY_DESIGN.md` proposes 4 heroes × 4 subclasses × 4 automatic abilities (64 total), persistent passives/upgrades, and separate runtime work; no classes, acquisition, rewards, or controls are implemented |
 | Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain with authored level costs; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
 ## 4. Уже реализовано
@@ -125,6 +128,44 @@ reward economy в этом increment не реализованы.
 - Skill-zone pads in the replacement map acquire/reacquire skills only on a real zone entry. Standing still or loading while already inside does not grant another level; post-restore exit/re-entry is covered. Pads are debug-only test content, not player-facing buttons or a production loot/reward economy.
 - Owned levels, origin/depth, folded passives/overrides, trigger/ability cooldowns and synergy crafts serialize through v2 JSON save/load.
 - Skill HUD rows are compact; automatic owned abilities require no input beyond normal movement/combat.
+
+### Глобальный ability pool / offers — ENGINE_ONLY
+
+- `engine/core/ability-pool.ts` и `DefinitionSet.abilityCatalog` хранят immutable offer definitions:
+  `skillId`, family, tags, tier, rarity/weight, logical slots, offer level cap и prerequisites.
+  Effects остаются в immutable `SkillProgressionDef.levels`; owned levels/origin/depth/cooldowns
+  по-прежнему живут только в runtime `SkillsetComponent` actor и не попадают в catalog.
+- `generateAbilityOffers` делает weighted sampling without replacement: по умолчанию до **3**
+  уникальных eligible options, stable ordering независимо от registration order, фильтры по
+  inventory, prerequisites, caps, tier и slot. Генератор получает отдельный `RNG`; world/layout RNG
+  не читается и не изменяется. Если eligible pool меньше, возвращаются только реальные options.
+- `SKILL_CATALOG` подключён к map и field definitions для authored `ember_ward`/`frost_bolt`
+  и generated roster. Synergy-only `arc_surge`/`tempest_surge` не попадают в ordinary offers
+  и остаются authored recipes. Это не production acquisition economy: currencies, drops,
+  room/boss rewards, новых controls и automatic acquisition не добавлены.
+
+### Ability generator / собственный roster — ENGINE_ONLY
+
+- `engine/core/ability-generator.ts` expanding authored `AbilityBlueprint` records into plain
+  `AbilityDef`, `ProjectileDef`, `SkillProgressionDef` и `AbilityCatalogDef`; generation uses
+  an isolated seeded RNG and stable blueprint ordering. Bounded rolls vary proposals without
+  changing existing balance values or creating runtime state.
+- `game/content/ability-blueprints.ts` содержит собственные **6 abilities**, взятые за основу
+  legacy-идей из `PolyDungeon_ENGINE_HANDOFF.md`: `hook` (projectile + pull), `gravity_well`
+  (caster-centred vortex + pull + chilled), `anchor_chains` (melee + existing immobilizing
+  status), `iron_bastion` (passive defense), `windstep` (passive mobility) и `void_pact`
+  (passive offense). Authored prerequisites gate selected offers; they do not create automatic recipes.
+- `validateAbilityRosterDiversity` rejects duplicate active `attackType` values instead of
+  allowing renamed copies. The active roster uses projectile, instant and melee exactly once;
+  passive roster covers defense, mobility and offense with distinct modifier effects.
+- `AbilityDef.areaOrigin` supports a caster-centred area, while optional `AbilityDef.pull` is
+  folded into immediate casts and projectile instances. Pull uses the existing collision-safe
+  `pulls.ts` runtime and map/field v2 persistence; it is not a new reward or input system.
+  Cone knockback, blink/swap, mirror double, time slow, silence/heal block, projectile reflection,
+  buff stealing and wind corridor remain future runtime work rather than fake catalog entries.
+- Fixed content seed `20261230` keeps definition ids and generated values stable. Generated
+  definitions are registered for explicit acquisition/tests, but no production reward UI,
+  drops, currencies or room/boss acquisition is connected.
 
 ### Инфраструктура и визуал
 
@@ -186,9 +227,9 @@ reward economy в этом increment не реализованы.
 Приоритет задан по зависимости: сначала интеграция и фундамент, затем контент и только
 после него более широкие системы.
 
-**Текущий следующий шаг после этого increment:** P1 production acquisition economy.
-Balance/abuse review продолжится числовым tuning и ручным playthrough; Deep AI remains
-a separate P3 milestone and is not started.
+**Текущий следующий шаг после этого increment:** P1 production acquisition economy на основе
+готового ability catalog/offers и generated roster. Balance/abuse review продолжится числовым tuning
+и ручным playthrough; Deep AI remains a separate P3 milestone and is not started.
 
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
@@ -288,12 +329,12 @@ a separate P3 milestone and is not started.
 
 На момент обновления документа:
 
-- `npm test` — **422/422** unit tests passed, including canonical/compact chunk geometry,
+- `npm test` — **440/440** unit tests passed, including canonical/compact chunk geometry,
   timed elevation and pit/restore, deterministic combat and AI replay, projectile and owned-skill
-  persistence, P1 recipe/status/controller balance regressions, living-enemy door gating,
-  opposite-side arrivals, physical entry and save/load.
+  persistence, P1 recipe/status/controller balance regressions, deterministic ability-pool offers,
+  living-enemy door gating, opposite-side arrivals, physical entry and save/load.
 - `npm run typecheck` — passed.
-- `npm run build` — passed (`release/polydungeon.html`, approximately 846 KB; ignored artifact).
+- `npm run build` — passed (`release/polydungeon.html`, approximately 859 KB; ignored artifact).
 - `npm run test:browser` — **36/36** browser smoke checks passed with Chromium NSS/NSPR
   libraries supplied through the sandbox `LD_LIBRARY_PATH` workaround; the standard runner
   still requires those system libraries. Coverage includes canonical 400 chunks/6,400 cells,
@@ -306,6 +347,26 @@ a separate P3 milestone and is not started.
 
 ## 9. Changelog
 
+- **2026-12-30:** добавлен seeded **ability generator** и разнообразный собственный roster из
+  6 abilities с legacy-механиками из документов: `hook` (projectile + pull), `gravity_well`
+  (caster-centred vortex + pull + chilled), `anchor_chains` (melee + immobilizing status),
+  `iron_bastion` (passive defense), `windstep` (passive mobility), `void_pact` (passive offense).
+  `validateAbilityRosterDiversity` отклоняет duplicate active `attackType` вместо генерации
+  renamed copies. Authored blueprints expand into deterministic definitions with bounded rolls
+  and authored prerequisites; existing balance values and automatic recipes не изменены.
+  Optional ability `pull` и `areaOrigin: caster` используют существующий collision-safe pull
+  runtime и v2 persistence. Остальные legacy-идеи не помечены как implemented без runtime.
+  Generated definitions are registered for explicit acquisition/tests, but production rewards/
+  economy remain unwired. Added `tests/unit/ability-generator.test.ts`.
+  Typecheck, **440/440** unit tests, production build (**859 KB**) и **36/36** browser smoke
+  checks passed; новых currencies, drops, room/boss rewards и controls не добавлено.
+- **2026-12-30:** добавлен engine-only глобальный ability catalog и deterministic weighted
+  offer pool (`abilityCatalog`, `generateAbilityOffers`): tags/family/tier/rarity/weight,
+  logical slots, offer caps и prerequisites; default до 3 уникальных options с отдельным RNG.
+  Catalog зарегистрирован в map/field definitions для существующих base skills; synergy-only
+  результаты и production acquisition economy не изменены. Added `tests/unit/ability-pool.test.ts`.
+  Typecheck, **430/430** unit tests, production build (**849 KB**) и **36/36** browser smoke
+  checks passed; новые rewards, currencies, drops и controls не добавлены.
 - **2026-12-30:** P1 balance/abuse review: добавлены authored `requiredLevels` для
   recursive skill recipes (`arc_surge`: ember_ward ≥2 + frost_bolt ≥1; `tempest_surge`:
   дополнительно frost_bolt ≥2), `burning maxStacks: 5` в map/field content и normalization

@@ -3,6 +3,7 @@
 
 import type { DamageType, Element, Team } from './types.js';
 import type { Vec2 } from './math.js';
+import type { PullSpec } from './definitions.js';
 
 /** Immutable motion/collision data for one projectile kind. */
 export interface ProjectileDef {
@@ -46,6 +47,8 @@ export interface ProjectileInstance {
   element?: Element;
   baseAmount: number;
   appliesStatusIds: string[];
+  /** Optional pull payload folded from the ability at spawn and saved with the shot. */
+  pull?: PullSpec;
   pierce: boolean;
   collideWithObstacles: boolean;
   /** Actors already hit by a piercing shot; prevents duplicate hits on later steps. */
