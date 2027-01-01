@@ -14,7 +14,7 @@ import { heroAscensionVisualParts } from './content/hero-classes.js';
 import { skillsetView } from '../engine/sim/skillset.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
-import type { ViewState, ViewZone, ViewActor, ViewWall } from './view-state.js';
+import type { ViewState, ViewZone, ViewActor, ViewWall, ViewPresentationOptions } from './view-state.js';
 import { FIELD_ARENA, BOSS_COURT, inRect } from './content/field.js';
 
 /** Rotate a local-frame vector by `deg` degrees (positive = +x toward +y). */
@@ -87,8 +87,12 @@ export function toViewZone(
   };
 }
 
-export function fieldView(s: FieldSession): ViewState {
+export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}): ViewState {
   const t = s.world.timeMs;
+  const noFlashing = options.noFlashing === true;
+  // Freeze procedural character motion as well as pulse/opacity effects. The
+  // simulation clock and all gameplay timing remain untouched.
+  const animationTime = noFlashing ? 0 : t;
   const actors: ViewActor[] = [];
   const groundZones: ViewZone[] = [];
   const groundZoneIds = new Set<string>();
@@ -191,15 +195,20 @@ export function fieldView(s: FieldSession): ViewState {
   for (const viewActor of renderActors) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
-    const parts = assemblyViewParts(actor, s.defs, t);
+    const parts = assemblyViewParts(actor, s.defs, animationTime);
     const ascensionParts = heroAscensionVisualParts(actor);
     if (parts || ascensionParts) viewActor.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
     const cast = abilityCastView(actor, t);
     if (cast) {
       viewActor.cast = cast;
-      viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
+      viewActor.pulse = noFlashing ? 0 : Math.sin(cast.progress * Math.PI) * 0.35;
     }
-    applyHeroAbilityFeedback(viewActor, actor, t);
+    if (noFlashing) {
+      delete viewActor.heroFeedback;
+      viewActor.pulse = 0;
+    } else {
+      applyHeroAbilityFeedback(viewActor, actor, t);
+    }
   }
 
   const zones: ViewZone[] = [...groundZones];
@@ -241,18 +250,21 @@ export function fieldView(s: FieldSession): ViewState {
       }
       // 2) Filling core: bright fill that GROWS with the cast (no extra outline).
       const fillGrowth = a.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
-      const fillOpacity =
-        a.stage === 'telegraph' ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(t / 90)) : 0.62;
+      const fillOpacity = a.stage === 'telegraph'
+        ? 0.34 + 0.20 * progress + (noFlashing ? 0 : 0.04 * (0.5 + 0.5 * Math.sin(t / 90)))
+        : 0.62;
       for (const danger of beat.dangerAreas) {
         zones.push(toViewZone(danger, o, a.aimDeg, fillGrowth, 'danger', fillOpacity, false, elapsed));
       }
       for (const safe of beat.safeSegments ?? []) {
-        zones.push(toViewZone(safe, o, a.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(t / 140), true, elapsed));
+        const opacity = noFlashing ? 0.34 : 0.3 + 0.08 * Math.sin(t / 140);
+        zones.push(toViewZone(safe, o, a.aimDeg, 1, 'safe', opacity, true, elapsed));
       }
       // Random safe circle spawned near the player (safeSpawn rule): origin-relative,
       // not aim-rotated. Full size immediately at beat entry.
       for (const safe of a.spawnedSafe ?? []) {
-        zones.push(toViewZone(safe, o, 0, 1, 'safe', 0.34 + 0.08 * Math.sin(t / 140), true, 0));
+        const opacity = noFlashing ? 0.34 : 0.34 + 0.08 * Math.sin(t / 140);
+        zones.push(toViewZone(safe, o, 0, 1, 'safe', opacity, true, 0));
       }
     } else if (a.stage === 'recovery') {
       anyRecovery = true;
@@ -369,6 +381,7 @@ export function fieldView(s: FieldSession): ViewState {
     ? { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y, w: BOSS_COURT.w + m * 2, h: BOSS_COURT.h + m * 2 }
     : undefined;
   return {
+    ...(noFlashing ? { noFlashing: true, flashing: 'no-flashing' as const } : {}),
     arena: { w: FIELD_ARENA.maxX - FIELD_ARENA.minX, h: FIELD_ARENA.maxY - FIELD_ARENA.minY },
     focus: { x: s.player.pos.x, y: s.player.pos.y },
     focusRect,

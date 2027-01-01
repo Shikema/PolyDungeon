@@ -45,6 +45,25 @@ export interface StatusModifiers {
   damageDealtMult?: number;
 }
 
+export interface StatusReactionDef {
+  /** Another active status required on the same target. */
+  withStatusId: string;
+  /** Statuses consumed by the reaction. Omitted means both statuses remain. */
+  removeStatusIds?: string[];
+  /** Additional explicit statuses applied by the reaction. */
+  applyStatusIds?: string[];
+  /** Optional reaction hit through the ordinary damage pipeline. */
+  damage?: {
+    amount: number;
+    damageType: DamageType;
+    element?: Element;
+  };
+  /** Restrict the combo to two different enemy actors of one subclass. */
+  sameSubclassOnly?: boolean;
+  /** Require the two status sources to be different actors. */
+  differentSourceOnly?: boolean;
+}
+
 export interface StatusDef {
   id: string;
   kind: StatusKind;
@@ -82,6 +101,8 @@ export interface StatusDef {
    * Required when stunAtStacks is set.
    */
   freezeStatusId?: string;
+  /** Data-driven combos between statuses applied by different ability sources. */
+  reactions?: StatusReactionDef[];
 }
 
 export function validateStatusDef(def: unknown): string[] {
@@ -118,6 +139,47 @@ export function validateStatusDef(def: unknown): string[] {
   }
   if (d.freezeStatusId !== undefined && d.stunAtStacks === undefined) {
     errs.push('freezeStatusId requires stunAtStacks');
+  }
+  if (d.reactions !== undefined) {
+    if (!Array.isArray(d.reactions)) errs.push('reactions must be an array');
+    else {
+      d.reactions.forEach((value, index) => {
+        const path = `reactions[${index}]`;
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          errs.push(`${path} must be an object`);
+          return;
+        }
+        const reaction = value as Record<string, unknown>;
+        if (typeof reaction.withStatusId !== 'string' || reaction.withStatusId.length === 0) {
+          errs.push(`${path}.withStatusId must be a non-empty string`);
+        }
+        for (const key of ['removeStatusIds', 'applyStatusIds'] as const) {
+          const ids = reaction[key];
+          if (ids !== undefined && (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || id.length === 0))) {
+            errs.push(`${path}.${key} must be an array of non-empty strings`);
+          }
+        }
+        for (const key of ['sameSubclassOnly', 'differentSourceOnly'] as const) {
+          if (reaction[key] !== undefined && typeof reaction[key] !== 'boolean') errs.push(`${path}.${key} must be boolean`);
+        }
+        if (reaction.damage !== undefined) {
+          const damage = reaction.damage as Record<string, unknown>;
+          if (typeof damage !== 'object' || damage === null || Array.isArray(damage)) {
+            errs.push(`${path}.damage must be an object`);
+          } else {
+            if (typeof damage.amount !== 'number' || !Number.isFinite(damage.amount) || (damage.amount as number) < 0) {
+              errs.push(`${path}.damage.amount must be a finite number >= 0`);
+            }
+            if (typeof damage.damageType !== 'string' || !isDamageType(damage.damageType)) {
+              errs.push(`${path}.damage.damageType is invalid`);
+            }
+            if (damage.element !== undefined && (typeof damage.element !== 'string' || !isElement(damage.element))) {
+              errs.push(`${path}.damage.element is invalid`);
+            }
+          }
+        }
+      });
+    }
   }
   if (d.modifiers !== undefined) {
     const m = d.modifiers as Record<string, unknown>;
@@ -181,10 +243,22 @@ export interface AbilityDef {
   areaRadius?: number;
   /** Area origin: target/point (default) or the caster for self-centred vortices. */
   areaOrigin?: 'target' | 'caster';
+  /** Optional front-arc filter for an area melee attack, in degrees (0 < arc <= 360). */
+  arcDeg?: number;
+  /** Number of direct hits against each surviving target; defaults to one. */
+  hits?: number;
+  /** Optional forced displacement away from the caster after a successful direct hit. */
+  knockback?: KnockbackSpec;
   /** Optional forced displacement toward the caster after a successful hit. */
   pull?: PullSpec;
   /** Target selection rule. Defaults to nearestEnemy for backwards compatibility. */
   targeting?: AbilityTargetMode;
+  /**
+   * Optional independent support target. `nearestAlly` lets healing, cleanse and
+   * selfStatusIds benefit the most needy living ally instead of always the caster.
+   * The offensive primary target and all existing self-support defaults are unchanged.
+   */
+  supportTargeting?: 'self' | 'nearestAlly';
   /** Optional line-of-sight check against world obstacles. Default: false. */
   requireLineOfSight?: boolean;
   /** Renderer/animation identifier; gameplay never depends on a mesh or animation. */
@@ -200,9 +274,37 @@ export interface AbilityDef {
    * only ids listed here (resolved via the status registry) may be applied.
    */
   appliesStatusIds?: string[];
+  /** Explicit buffs applied to the caster after a successful cast. */
+  selfStatusIds?: string[];
+  /** Explicit debuffs removed from the caster after a successful cast. */
+  cleanseStatusIds?: string[];
+  /** Explicit statuses consumed from each surviving target (for example, curse consumption). */
+  removeStatusIds?: string[];
+  /** Bounded healing to the caster; healing is a combat event, not a hidden mutation. */
+  healAmount?: number;
+  /** Optional HP cost paid by the caster when this ability resolves. */
+  selfDamageFraction?: number;
+  /** Summons created at the cast's target point through the ordinary summon pipeline. */
+  summon?: SummonSpec[];
+  /**
+   * Maximum number of living summons owned by the caster for THIS ability.
+   * Absent means unlimited; zero explicitly disables summons. The limit is per
+   * owner and per ability, not a global encounter budget and not a boss default.
+   */
+  summonCap?: number;
+  /** Optional buffs applied to actors created by `summon`. */
+  summonStatusIds?: string[];
 }
 
 const ABILITY_TARGET_MODES: readonly AbilityTargetMode[] = ['self', 'nearestEnemy', 'nearest', 'point'];
+
+/** A summon cap is an explicit, serializable integer. Absence is unlimited. */
+function validateSummonCap(value: unknown, path: string): string[] {
+  if (value === undefined) return [];
+  return Number.isSafeInteger(value) && (value as number) >= 0
+    ? []
+    : [`${path} must be a non-negative integer when present`];
+}
 
 export function validateAbilityDef(def: unknown): string[] {
   const errs: string[] = [];
@@ -256,6 +358,33 @@ export function validateAbilityDef(def: unknown): string[] {
   if (d.areaOrigin !== undefined && d.areaOrigin !== 'target' && d.areaOrigin !== 'caster') {
     errs.push("areaOrigin must be 'target' or 'caster' when present");
   }
+  if (d.hits !== undefined && (!Number.isSafeInteger(d.hits) || (d.hits as number) < 1)) {
+    errs.push('hits must be a positive integer when present');
+  }
+  if (d.arcDeg !== undefined && (typeof d.arcDeg !== 'number' || !Number.isFinite(d.arcDeg)
+    || d.arcDeg <= 0 || d.arcDeg > 360)) {
+    errs.push('arcDeg must be finite and in the range (0, 360] when present');
+  }
+  if (d.arcDeg !== undefined && (!(typeof d.areaRadius === 'number') || d.areaRadius <= 0)) {
+    errs.push('arcDeg requires areaRadius > 0');
+  }
+  if (d.knockback !== undefined) {
+    const knockback = d.knockback as Record<string, unknown>;
+    if (typeof d.knockback !== 'object' || d.knockback === null || Array.isArray(d.knockback)) {
+      errs.push('knockback must be an object when present');
+    } else {
+      if (typeof knockback.distance !== 'number' || !Number.isFinite(knockback.distance) || knockback.distance <= 0) {
+        errs.push('knockback.distance must be a finite number > 0');
+      }
+      if (typeof knockback.durationMs !== 'number' || !Number.isFinite(knockback.durationMs) || knockback.durationMs <= 0) {
+        errs.push('knockback.durationMs must be a finite number > 0');
+      }
+    }
+  }
+  if (attackType === 'projectile' && ((typeof d.hits === 'number' && d.hits > 1)
+    || d.arcDeg !== undefined || d.knockback !== undefined)) {
+    errs.push('projectile abilities do not support direct-hit hits, arcDeg or knockback');
+  }
   if (d.pull !== undefined) {
     const pull = d.pull as Record<string, unknown>;
     if (typeof d.pull !== 'object' || d.pull === null || Array.isArray(d.pull)) {
@@ -278,6 +407,9 @@ export function validateAbilityDef(def: unknown): string[] {
   if (d.targeting !== undefined && (typeof d.targeting !== 'string' || !ABILITY_TARGET_MODES.includes(d.targeting as AbilityTargetMode))) {
     errs.push(`targeting must be one of ${ABILITY_TARGET_MODES.join(', ')}`);
   }
+  if (d.supportTargeting !== undefined && d.supportTargeting !== 'self' && d.supportTargeting !== 'nearestAlly') {
+    errs.push("supportTargeting must be 'self' or 'nearestAlly'");
+  }
   if (d.requireLineOfSight !== undefined && typeof d.requireLineOfSight !== 'boolean') {
     errs.push('requireLineOfSight must be boolean when present');
   }
@@ -290,9 +422,50 @@ export function validateAbilityDef(def: unknown): string[] {
   if (d.isExecution !== undefined && typeof d.isExecution !== 'boolean') {
     errs.push('isExecution must be boolean when present');
   }
-  if (d.appliesStatusIds !== undefined) {
-    if (!Array.isArray(d.appliesStatusIds) || d.appliesStatusIds.some((s) => typeof s !== 'string' || s.length === 0)) {
-      errs.push('appliesStatusIds must be an array of non-empty strings');
+  for (const key of ['appliesStatusIds', 'selfStatusIds', 'cleanseStatusIds', 'removeStatusIds', 'summonStatusIds'] as const) {
+    const value = d[key];
+    if (value !== undefined && (!Array.isArray(value) || value.some((s) => typeof s !== 'string' || s.length === 0))) {
+      errs.push(`${key} must be an array of non-empty strings`);
+    }
+  }
+  if (d.healAmount !== undefined && (typeof d.healAmount !== 'number' || !Number.isFinite(d.healAmount) || d.healAmount < 0)) {
+    errs.push('healAmount must be a finite number >= 0');
+  }
+  if (d.selfDamageFraction !== undefined
+    && (typeof d.selfDamageFraction !== 'number' || !Number.isFinite(d.selfDamageFraction)
+      || d.selfDamageFraction < 0 || d.selfDamageFraction > 1)) {
+    errs.push('selfDamageFraction must be a finite number in the range 0..1');
+  }
+  errs.push(...validateSummonCap(d.summonCap, 'summonCap'));
+  if (d.summon !== undefined) {
+    if (!Array.isArray(d.summon)) {
+      errs.push('summon must be an array when present');
+    } else {
+      d.summon.forEach((value, index) => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+          errs.push(`summon[${index}] must be an object`);
+          return;
+        }
+        const spec = value as Record<string, unknown>;
+        if (typeof spec.defId !== 'string' || spec.defId.length === 0) {
+          errs.push(`summon[${index}].defId must be a non-empty string`);
+        }
+        if (!Number.isInteger(spec.count) || (spec.count as number) < 1) {
+          errs.push(`summon[${index}].count must be a positive integer`);
+        }
+        for (const key of ['radius', 'jitter'] as const) {
+          if (spec[key] !== undefined && (typeof spec[key] !== 'number' || !Number.isFinite(spec[key] as number) || (spec[key] as number) < 0)) {
+            errs.push(`summon[${index}].${key} must be >= 0 when present`);
+          }
+        }
+        if (spec.placement !== undefined && spec.placement !== 'ring' && spec.placement !== 'random' && spec.placement !== 'forward') {
+          errs.push(`summon[${index}].placement is invalid`);
+        }
+        if (spec.infiniteLifetime !== undefined && typeof spec.infiniteLifetime !== 'boolean') {
+          errs.push(`summon[${index}].infiniteLifetime must be boolean when present`);
+        }
+        errs.push(...validateSummonCap(spec.summonCap, `summon[${index}].summonCap`));
+      });
     }
   }
   return errs;
@@ -367,22 +540,48 @@ export interface SummonSpec {
   offsets?: { x: number; y: number }[];
   /** Per-spawn lifetime override. True keeps this effect until its owner/fight ends; false forces finite expiry. */
   infiniteLifetime?: boolean;
+  /**
+   * Optional cap for this individual summon spec. When an ability cap is also
+   * present, both limits apply; absent spec cap does not create a default limit.
+   */
+  summonCap?: number;
 }
 
 // ---------------------------------------------------------------------------
 // Actor definitions (data for enemies/bosses; live state lives in engine/sim/actor)
 // ---------------------------------------------------------------------------
 
+/** Immutable enemy-kit identity and optional boss-threshold summon content. */
+export interface EnemyKitDef {
+  subclassId: string;
+  bossSummons?: {
+    /** Fraction of max HP lost between waves; 0.2 means every 20%. */
+    hpStepFraction: number;
+    /** Number of distinct mob definitions per wave. */
+    count: number;
+    /** Candidate unlock mob actor definition ids. */
+    mobDefIds: string[];
+    /** Optional explicit cap for HP-threshold waves; absent preserves unlimited boss waves. */
+    summonCap?: number;
+  };
+}
+
 /** Optional bounded pattern-AI configuration for an actor definition. */
 export interface ActorAiDef {
-  /** `basic` scores distance/usage only; `full` also evaluates intents and chains. */
-  profile?: 'basic' | 'full';
-  /** Optional allow-list of registered boss-pattern ids for this actor. */
+  /** `basic`/`full` use boss patterns; `abilities` uses the actor's abilityIds through the shared ability runtime. */
+  profile?: 'basic' | 'full' | 'abilities';
+  /** Optional allow-list of registered boss-pattern ids for pattern-AI actors. */
   patternIds?: string[];
+  /** Roll a persistent random subset from the registered boss-pattern catalog. */
+  patternPool?: 'boss';
+  /** Number of patterns in the rolled subset; defaults to four. */
+  patternCount?: number;
 }
 
 export interface ActorDef {
   id: string;
+  /** Optional presentation name; gameplay identity remains the stable id. */
+  name?: string;
   kind: ActorKind;
   team: Team;
   maxHp: number; // > 0
@@ -403,6 +602,8 @@ export interface ActorDef {
   locomotion?: LocomotionDef;
   /** Opt-in hero kit state; ordinary enemies and legacy actors omit it. */
   hero?: HeroActorDef;
+  /** Enemy-only subclass identity used by encounters and status reactions. */
+  enemyKit?: EnemyKitDef;
 }
 
 const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'elite', 'minion', 'deployable', 'hazard', 'merchant'];
@@ -413,6 +614,9 @@ export function validateActorDef(def: unknown): string[] {
   if (typeof def !== 'object' || def === null) return ['expected object'];
   const d = def as Record<string, unknown>;
   if (typeof d.id !== 'string' || d.id.length === 0) errs.push('id must be a non-empty string');
+  if (d.name !== undefined && (typeof d.name !== 'string' || d.name.length === 0)) {
+    errs.push('name must be a non-empty string when present');
+  }
   if (typeof d.kind !== 'string' || !ACTOR_KINDS.includes(d.kind as ActorKind)) {
     errs.push(`kind must be one of ${ACTOR_KINDS.join('|')}, got ${String(d.kind)}`);
   }
@@ -432,13 +636,27 @@ export function validateActorDef(def: unknown): string[] {
       errs.push('ai must be an object when present');
     } else {
       const ai = d.ai as Record<string, unknown>;
-      if (ai.profile !== undefined && ai.profile !== 'basic' && ai.profile !== 'full') {
-        errs.push("ai.profile must be 'basic' or 'full'");
+      if (ai.profile !== undefined && ai.profile !== 'basic' && ai.profile !== 'full' && ai.profile !== 'abilities') {
+        errs.push("ai.profile must be 'basic', 'full' or 'abilities'");
       }
       if (ai.patternIds !== undefined) {
         if (!Array.isArray(ai.patternIds) || ai.patternIds.length === 0 || ai.patternIds.some((id) => typeof id !== 'string' || id.length === 0)) {
           errs.push('ai.patternIds must be a non-empty array of non-empty strings');
         }
+      }
+      if (ai.patternPool !== undefined && ai.patternPool !== 'boss') errs.push("ai.patternPool must be 'boss'");
+      if (ai.patternPool !== undefined && ai.profile !== 'abilities') {
+        errs.push('ai.patternPool requires the abilities profile (hybrid ability + pattern AI)');
+      }
+      if (ai.patternPool !== undefined && ai.patternIds !== undefined) {
+        errs.push('ai.patternPool and ai.patternIds are mutually exclusive');
+      }
+      if (ai.patternCount !== undefined
+        && (!Number.isSafeInteger(ai.patternCount) || (ai.patternCount as number) < 1 || (ai.patternCount as number) > 32)) {
+        errs.push('ai.patternCount must be an integer in the range 1..32');
+      }
+      if (ai.patternCount !== undefined && ai.patternPool === undefined) {
+        errs.push('ai.patternCount requires ai.patternPool');
       }
     }
   }
@@ -461,8 +679,38 @@ export function validateActorDef(def: unknown): string[] {
       if (typeof hero.heroClass !== 'string' || !['warrior', 'rogue', 'mage', 'demonologist'].includes(hero.heroClass)) {
         errs.push('hero.heroClass is invalid');
       }
-      if (typeof hero.subclassId !== 'string' || hero.subclassId.length === 0) {
-        errs.push('hero.subclassId must be a non-empty string');
+      if (hero.subclassId !== undefined
+        && (typeof hero.subclassId !== 'string' || hero.subclassId.length === 0)) {
+        errs.push('hero.subclassId must be a non-empty string when present');
+      }
+    }
+  }
+  if (d.enemyKit !== undefined) {
+    const kit = d.enemyKit as Record<string, unknown>;
+    if (typeof kit !== 'object' || kit === null || Array.isArray(kit)) {
+      errs.push('enemyKit must be an object');
+    } else {
+      if (typeof kit.subclassId !== 'string' || kit.subclassId.length === 0) {
+        errs.push('enemyKit.subclassId must be a non-empty string');
+      }
+      if (kit.bossSummons !== undefined) {
+        const summons = kit.bossSummons as Record<string, unknown>;
+        if (typeof summons !== 'object' || summons === null || Array.isArray(summons)) {
+          errs.push('enemyKit.bossSummons must be an object');
+        } else {
+          if (typeof summons.hpStepFraction !== 'number' || !Number.isFinite(summons.hpStepFraction)
+            || (summons.hpStepFraction as number) <= 0 || (summons.hpStepFraction as number) > 1) {
+            errs.push('enemyKit.bossSummons.hpStepFraction must be in the range (0, 1]');
+          }
+          if (!Number.isSafeInteger(summons.count) || (summons.count as number) < 1) {
+            errs.push('enemyKit.bossSummons.count must be a positive integer');
+          }
+          if (!Array.isArray(summons.mobDefIds) || summons.mobDefIds.length === 0
+            || summons.mobDefIds.some((id) => typeof id !== 'string' || id.length === 0)) {
+            errs.push('enemyKit.bossSummons.mobDefIds must be a non-empty array of non-empty strings');
+          }
+          errs.push(...validateSummonCap(summons.summonCap, 'enemyKit.bossSummons.summonCap'));
+        }
       }
     }
   }
@@ -520,6 +768,9 @@ export interface AiRange {
   max?: number;
 }
 
+export type AiIntentId = 'engage' | 'zone' | 'summon' | 'exploit' | 'hook' | 'ultimate'
+  | 'interrupt' | 'punish' | 'survive' | 'burst' | 'reposition';
+
 /** Situation-dependent attractiveness of a pattern (see engine/sim/ai.ts). */
 export interface BossPatternAi {
   range?: AiRange;
@@ -529,6 +780,10 @@ export interface BossPatternAi {
   farAt?: number;
   closeBonus?: number;
   closeAt?: number;
+  /** Optional tactical classification used by situational AI scoring. */
+  attackType?: 'melee' | 'projectile' | 'area' | 'summon' | 'charge' | 'hook' | 'zone';
+  mobility?: 'none' | 'dash' | 'blink' | 'pull';
+  situationalIntents?: AiIntentId[];
   addsPenalty?: number;
   addsAt?: number;
   allowRepeat?: boolean;
@@ -718,6 +973,8 @@ export interface BossPatternStage {
   safeSpawn?: SafeSpawnRule;
   /** Summons spawned when this beat's telegraph starts (minions/deployables/hazards). */
   summon?: SummonSpec[];
+  /** Optional per-owner cap for summons from this beat; absent means unlimited. */
+  summonCap?: number;
   /**
    * The caster is INVULNERABLE for the whole duration of this beat (telegraph +
    * active): all damage is blocked and executions are rejected. The controller
@@ -777,6 +1034,8 @@ export interface BossPatternDef {
   safeSpawn?: SafeSpawnRule;
   /** Summons spawned at telegraph start (single-shot patterns): see SummonSpec. */
   summon?: SummonSpec[];
+  /** Optional per-owner cap for this pattern's summons; absent means unlimited. */
+  summonCap?: number;
   /** Caster invulnerability while this beat casts (single-shot patterns). */
   invulnerableWhileCasting?: boolean;
   /** Random active-window duration (single-shot patterns): see BossPatternStage.randomActiveMs. */
@@ -937,6 +1196,7 @@ export function validateBossPatternDef(def: unknown): string[] {
     if (obj.invulnerableWhileCasting !== undefined && typeof obj.invulnerableWhileCasting !== 'boolean') {
       errs.push(`${path}.invulnerableWhileCasting must be boolean when present`);
     }
+    errs.push(...validateSummonCap(obj.summonCap, `${path}.summonCap`));
     if (obj.summon !== undefined) {
       if (!Array.isArray(obj.summon)) {
         errs.push(`${path}.summon must be an array when present`);
@@ -962,6 +1222,7 @@ export function validateBossPatternDef(def: unknown): string[] {
           if (s2.infiniteLifetime !== undefined && typeof s2.infiniteLifetime !== 'boolean') {
             errs.push(`${path}.summon[${i}].infiniteLifetime must be boolean when present`);
           }
+          errs.push(...validateSummonCap(s2.summonCap, `${path}.summon[${i}].summonCap`));
           if (s2.offsets !== undefined) {
             if (!Array.isArray(s2.offsets) || s2.offsets.length === 0) errs.push(`${path}.summon[${i}].offsets must be a non-empty array when present`);
             else s2.offsets.forEach((off, j) => {
@@ -1106,6 +1367,17 @@ export function validateBossPatternDef(def: unknown): string[] {
         }
       }
       if (ai.allowRepeat !== undefined && typeof ai.allowRepeat !== 'boolean') errs.push('ai.allowRepeat must be boolean when present');
+      if (ai.attackType !== undefined && !['melee', 'projectile', 'area', 'summon', 'charge', 'hook', 'zone'].includes(ai.attackType as string)) {
+        errs.push('ai.attackType has an unsupported value');
+      }
+      if (ai.mobility !== undefined && !['none', 'dash', 'blink', 'pull'].includes(ai.mobility as string)) {
+        errs.push('ai.mobility has an unsupported value');
+      }
+      if (ai.situationalIntents !== undefined) {
+        if (!Array.isArray(ai.situationalIntents) || ai.situationalIntents.some((id) => typeof id !== 'string')) {
+          errs.push('ai.situationalIntents must be an array of intent ids');
+        }
+      }
       if (ai.cooldownMs !== undefined && (typeof ai.cooldownMs !== 'number' || !(ai.cooldownMs >= 0))) errs.push('ai.cooldownMs must be a number >= 0');
       if (ai.intents !== undefined) {
         const it = ai.intents as Record<string, unknown>;
@@ -1241,15 +1513,31 @@ export function createDefinitionSet(): DefinitionSet {
         }
       }
       for (const actor of actors.all()) {
-        if (!actor.hero) continue;
+        if (!actor.hero || actor.hero.subclassId === undefined) continue;
         const kit = heroKitList.find((candidate) => candidate && typeof candidate === 'object'
           && candidate.id === actor.hero?.subclassId);
         if (!kit) errs.push(`actor '${actor.id}' references missing hero kit '${actor.hero.subclassId}'`);
         else if (kit.hero !== actor.hero.heroClass) errs.push(`actor '${actor.id}' hero class does not match kit '${kit.id}'`);
       }
-      // ability → statuses
+      // ability → statuses (target, caster, cleanse, consume, and summon buffs)
       errs.push(
-        ...abilities.checkRefs((a) => a.appliesStatusIds ?? [], statuses as unknown as Registry<{ id: string }>),
+        ...abilities.checkRefs(
+          (a) => [
+            ...(a.appliesStatusIds ?? []),
+            ...(a.selfStatusIds ?? []),
+            ...(a.cleanseStatusIds ?? []),
+            ...(a.removeStatusIds ?? []),
+            ...(a.summonStatusIds ?? []),
+          ],
+          statuses as unknown as Registry<{ id: string }>,
+        ),
+      );
+      // ability → summoned actor definitions
+      errs.push(
+        ...abilities.checkRefs(
+          (a) => (a.summon ?? []).map((spec) => spec.defId),
+          actors as unknown as Registry<{ id: string }>,
+        ),
       );
       // ability → projectile motion/collision definition
       errs.push(
@@ -1333,9 +1621,16 @@ export function createDefinitionSet(): DefinitionSet {
       errs.push(
         ...actors.checkRefs((a) => (a.summonBehavior?.statusId ? [a.summonBehavior.statusId] : []), statuses as unknown as Registry<{ id: string }>),
       );
-      // status → freeze status
+      // status → freeze status and explicit status-combo references
       errs.push(
-        ...statuses.checkRefs((s) => (s.freezeStatusId ? [s.freezeStatusId] : []), statuses as unknown as Registry<{ id: string }>),
+        ...statuses.checkRefs((s) => [
+          ...(s.freezeStatusId ? [s.freezeStatusId] : []),
+          ...(s.reactions ?? []).flatMap((reaction) => [
+            reaction.withStatusId,
+            ...(reaction.removeStatusIds ?? []),
+            ...(reaction.applyStatusIds ?? []),
+          ]),
+        ], statuses as unknown as Registry<{ id: string }>),
       );
       return errs;
     },

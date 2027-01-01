@@ -22,6 +22,7 @@ import {
   HERO_BASE_ABILITIES,
   HERO_KITS,
 } from '../../game/content/hero-kits.js';
+import { HERO_BASIC_ABILITIES, HERO_BASIC_PROJECTILES } from '../../game/content/hero-basic-abilities.js';
 
 function makeRuntime(): {
   defs: DefinitionSet;
@@ -33,11 +34,16 @@ function makeRuntime(): {
   const defs = createDefinitionSet();
   defs.heroKits = HERO_KITS;
   defs.heroAbilities = HERO_ALL_ABILITY_DEFINITIONS;
+  for (const ability of HERO_BASIC_ABILITIES) defs.abilities.register(ability);
+  for (const projectile of HERO_BASIC_PROJECTILES) defs.projectiles.register(projectile);
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
   defs.actors.register({ id: 'enemy', kind: 'enemy', team: 'enemy', maxHp: 100, radius: 1, speed: 0 });
   assert.deepEqual(defs.validateReferences(), []);
   const world = createWorld({ seed: 11, bounds: { minX: -30, minY: -30, maxX: 30, maxY: 30 } });
   const player = createActor({ id: 'hero', def: defs.actors.get('warrior_hero'), pos: { x: 0, y: 0 } });
+  // Actor definitions now start base-only. Scheduler fixtures that exercise a kit
+  // select it explicitly instead of relying on a free default subclass.
+  changeHeroSubclass(player, defs, 'war_berserk');
   const enemy = createActor({ id: 'enemy', def: defs.actors.get('enemy'), pos: { x: 2, y: 0 } });
   addActor(world, player);
   addActor(world, enemy);
@@ -101,6 +107,19 @@ test('user-corrected kit details remain explicit in the roster', () => {
   assert.ok(byId.has('mag_elements_void_pull'));
   assert.ok(byId.has('mag_light_resonance'));
   assert.ok(!byId.has('mag_light_aegis'));
+});
+
+test('hero actor definitions start base-only without granting a subclass kit', () => {
+  const { defs, world } = makeRuntime();
+  for (const heroDef of HERO_ACTOR_DEFS) {
+    const actor = createActor({ id: `${heroDef.id}-base-only`, def: heroDef, pos: { x: 0, y: 0 } });
+    addActor(world, actor);
+    assert.equal(actor.components.heroAbilities?.subclassId, undefined);
+    assert.deepEqual(actor.components.heroAbilities?.ownedSubclassIds, []);
+    assert.deepEqual(heroActiveAbilityIds(actor, defs), []);
+    assert.deepEqual(heroPassiveIds(actor, defs), []);
+    assert.deepEqual(planHeroAbilities(world, defs, actor), []);
+  }
 });
 
 test('metadata-only scheduler never creates combat or cooldown state', () => {

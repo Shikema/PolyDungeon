@@ -20,6 +20,7 @@ import {
   type HeroXpGain,
 } from '../core/hero_progression.js';
 import {
+  HERO_CLASS_IDS,
   createHeroAbilityComponent,
   heroKitById,
   type HeroClassId,
@@ -62,8 +63,22 @@ export function recomputeHeroStats(actor: Actor, component = actor.components.he
  */
 export function syncHeroProgression(actor: Actor, defs: Pick<DefinitionSet, 'heroKits'>): void {
   const component = actor.components.heroProgression;
+  if (!component) return;
   const kit = kitFor(actor, defs);
-  if (!component || !kit) return;
+  if (!kit) {
+    // Base classes earn XP and stat choices without owning a subclass kit. Do not
+    // leave stale active tiers or an ascension binding behind when a save is
+    // normalized as base-only. Owned passive levels remain independent state.
+    const owned = new Set(actor.components.heroAbilities?.ownedSubclassIds ?? []);
+    for (const candidate of defs.heroKits ?? []) {
+      for (const id of [...candidate.shortIds, candidate.ultimateId]) delete component.abilityLevels[id];
+      if (!owned.has(candidate.id)) delete component.abilityLevels[candidate.passiveId];
+    }
+    delete component.subclassId;
+    delete component.ascensionKitId;
+    recomputeHeroStats(actor, component);
+    return;
+  }
   const level = heroKitLevel(component);
   // The current kit is authoritative. In particular, switching back to an owned
   // kit starts that kit at its base passive instead of restoring an old tier.
@@ -87,44 +102,78 @@ export function ensureHeroProgression(
   heroClass?: HeroClassId,
   subclassId?: string,
 ): HeroProgressionComponent {
-  let hero = actor.components.heroAbilities;
-  if (hero && (heroClass === undefined || heroClass === hero.heroClass)
-    && subclassId !== undefined && hero.subclassId !== subclassId) {
-    // The initializer also accepts an explicit subclass selection. Use the same
-    // current-kit reset boundary as changeHeroSubclass instead of silently
-    // ignoring the requested id when the broad class is unchanged.
-    const previousSubclassId = hero.subclassId;
-    const kit = heroKitById(defs, subclassId);
-    if (!previousSubclassId || !kit || kit.hero !== hero.heroClass) {
-      throw new Error('ensureHeroProgression: a valid hero class and subclass are required');
+  const existingHero = actor.components.heroAbilities;
+  const existingComponent = actor.components.heroProgression;
+  // Omitting the fourth argument is the legacy restore/sync form and preserves
+  // the current kit. Passing an explicit undefined is a request for base-only.
+  const explicitSubclassSelection = arguments.length >= 4;
+  const classId = heroClass ?? existingHero?.heroClass ?? existingComponent?.heroClass;
+  if (!classId || !HERO_CLASS_IDS.includes(classId)) {
+    throw new Error('ensureHeroProgression: a valid hero class is required');
+  }
+
+  const requestedKit = heroKitById(defs, subclassId);
+  if (subclassId !== undefined && (!requestedKit || requestedKit.hero !== classId)) {
+    throw new Error(`ensureHeroProgression: kit '${subclassId}' does not belong to '${classId}'`);
+  }
+  const sameClass = existingHero?.heroClass === classId;
+  let selectedSubclassId: string | undefined;
+  if (explicitSubclassSelection) selectedSubclassId = subclassId;
+  else if (heroClass !== undefined && !sameClass) selectedSubclassId = undefined;
+  else selectedSubclassId = existingHero?.subclassId;
+  const selectedKit = heroKitById(defs, selectedSubclassId);
+  if (selectedSubclassId !== undefined && (!selectedKit || selectedKit.hero !== classId)) {
+    throw new Error('ensureHeroProgression: invalid current kit');
+  }
+
+  const previousHeroSubclassId = sameClass ? existingHero?.subclassId : undefined;
+  let hero = existingHero;
+  if (!hero || !sameClass) {
+    hero = createHeroAbilityComponent({
+      heroClass: classId,
+      ...(selectedKit ? { subclassId: selectedKit.id } : {}),
+    });
+    actor.components.heroAbilities = hero;
+  } else if (previousHeroSubclassId !== selectedSubclassId) {
+    if (selectedKit) {
+      hero.subclassId = selectedKit.id;
+      hero.activeAbilityIds = [...selectedKit.shortIds, selectedKit.ultimateId];
+      hero.ownedSubclassIds = [...new Set([
+        ...(hero.ownedSubclassIds ?? []),
+        ...(previousHeroSubclassId ? [previousHeroSubclassId] : []),
+        selectedKit.id,
+      ])].sort((a, b) => a.localeCompare(b));
+    } else {
+      delete hero.subclassId;
+      hero.activeAbilityIds = [];
     }
-    hero.subclassId = kit.id;
-    hero.activeAbilityIds = [...kit.shortIds, kit.ultimateId];
+  } else if (selectedKit) {
+    // Repair legacy active-id lists without moving kitStartLevel.
+    hero.activeAbilityIds = [...selectedKit.shortIds, selectedKit.ultimateId];
     hero.ownedSubclassIds = [...new Set([
       ...(hero.ownedSubclassIds ?? []),
-      ...(previousSubclassId ? [previousSubclassId] : []),
-      kit.id,
+      ...(previousHeroSubclassId ? [previousHeroSubclassId] : []),
+      selectedKit.id,
     ])].sort((a, b) => a.localeCompare(b));
-    if (actor.components.heroProgression) {
-      resetHeroProgressionForSubclass(actor, defs, previousSubclassId, kit.id);
-    }
-  } else if (!hero || (heroClass !== undefined && hero.heroClass !== heroClass)) {
-    const classId = heroClass ?? hero?.heroClass;
-    const kitId = subclassId ?? hero?.subclassId;
-    const kit = heroKitById(defs, kitId);
-    if (!classId || !kit || kit.hero !== classId) {
-      throw new Error('ensureHeroProgression: a valid hero class and subclass are required');
-    }
-    hero = createHeroAbilityComponent({ heroClass: classId, subclassId: kit.id });
-    actor.components.heroAbilities = hero;
+  } else {
+    hero.activeAbilityIds = [];
   }
+
   const kit = heroKitById(defs, hero.subclassId);
-  if (!kit || kit.hero !== hero.heroClass) throw new Error('ensureHeroProgression: invalid current kit');
+  if (hero.subclassId !== undefined && (!kit || kit.hero !== classId)) {
+    throw new Error('ensureHeroProgression: invalid current kit');
+  }
   let component = actor.components.heroProgression;
+  if (component && component.heroClass !== classId) {
+    // A broad-class change starts a new progression; owned kits are not carried
+    // across classes. The session adapter normally deletes it before this call.
+    delete actor.components.heroProgression;
+    component = undefined;
+  }
   if (!component) {
     component = {
-      heroClass: hero.heroClass!,
-      subclassId: kit.id,
+      heroClass: classId,
+      ...(kit ? { subclassId: kit.id } : {}),
       level: 1,
       xp: 0,
       kitStartLevel: 1,
@@ -138,6 +187,14 @@ export function ensureHeroProgression(
       },
     };
     actor.components.heroProgression = component;
+  } else if (component.subclassId !== kit?.id) {
+    // Reconcile an existing save with the selected/current hero state. This also
+    // handles base -> subclass and subclass -> base without inventing a kit.
+    resetHeroProgressionForSubclass(actor, defs, component.subclassId, kit?.id);
+  } else if (kit) {
+    component.subclassId = kit.id;
+  } else {
+    delete component.subclassId;
   }
   normalizeHeroProgression(component, actor);
   // A legacy actor can have a hero component but no progression component. Its
@@ -238,19 +295,23 @@ export function chooseHeroStat(actor: Actor, stat: HeroStatId): boolean {
   return true;
 }
 
-/** Current-only subclass reset: old active tiers are discarded and the new kit starts at base. */
+/**
+ * Current-only subclass reset: old active tiers are discarded and the new kit
+ * starts at base. An omitted next kit is the explicit base-class state; owned
+ * passives are retained, while active short/ultimate tiers are removed.
+ */
 export function resetHeroProgressionForSubclass(
   actor: Actor,
   defs: Pick<DefinitionSet, 'heroKits'>,
   previousSubclassId: string | undefined,
-  nextSubclassId: string,
+  nextSubclassId: string | undefined,
 ): void {
   const component = actor.components.heroProgression;
   if (!component) return;
-  const previous = heroKitById(defs, previousSubclassId);
+  const previous = heroKitById(defs, previousSubclassId ?? component.subclassId);
   const next = heroKitById(defs, nextSubclassId);
-  if (!next) return;
-  if (previousSubclassId === nextSubclassId) {
+  if (nextSubclassId !== undefined && !next) return;
+  if (next && previousSubclassId === next.id) {
     // Selecting the already-current kit is not a subclass switch and must not
     // erase progress or move kitStartLevel forward.
     component.subclassId = next.id;
@@ -259,6 +320,14 @@ export function resetHeroProgressionForSubclass(
   }
   if (previous) {
     for (const id of [...previous.shortIds, previous.ultimateId]) delete component.abilityLevels[id];
+  }
+  if (!next) {
+    // The base class has no current subclass kit. Keep any owned passives, but
+    // do not leave active subclass tiers or an ascension binding behind.
+    delete component.subclassId;
+    delete component.ascensionKitId;
+    syncHeroProgression(actor, defs);
+    return;
   }
   // A newly selected active kit always starts at kit level 1, including a kit
   // whose passive was owned during an earlier selection. Passive membership is

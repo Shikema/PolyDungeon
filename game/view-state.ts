@@ -130,7 +130,16 @@ export interface ViewLabel {
   size?: number;
 }
 
+export interface ViewPresentationOptions {
+  /** Presentation only: suppress rapid pulses without removing zones or hints. */
+  noFlashing?: boolean;
+}
+
 export interface ViewState {
+  /** Exact accessibility mode is also available to renderer adapters. */
+  flashing?: 'normal' | 'no-flashing';
+  /** Boolean convenience for renderers and tests; equivalent to `flashing`. */
+  noFlashing?: boolean;
   arena: { w: number; h: number };
   /** Camera focus (player position) — large maps follow it instead of fitting all. */
   focus: { x: number; y: number };
@@ -150,4 +159,8 @@ export interface ViewState {
   walls: ViewWall[];
   labels?: ViewLabel[];
   hud: { title: string; lines: Array<[string, string]>; msg: string };
+}
+
+export function isViewNoFlashing(view: ViewState): boolean {
+  return view.noFlashing === true || view.flashing === 'no-flashing';
 }

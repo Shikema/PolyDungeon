@@ -18,7 +18,12 @@ import { addActor } from '../../engine/sim/world.js';
 import { spawnSummons } from '../../engine/sim/summons.js';
 import { heroPassiveIds } from '../../engine/core/hero_abilities.js';
 import { createMapSession, ensureCanonicalMapActors } from '../../game/map-session.js';
-import { applyHeroClassToSession, changeSessionSubclass } from '../../game/hero-session.js';
+import {
+  applyHeroClassToSession,
+  changeSessionSubclass,
+  ensureSessionHeroProgression,
+  heroProgressionView,
+} from '../../game/hero-session.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { mapSessionView } from '../../game/map-view.js';
 import { heroAscensionVisualParts } from '../../game/content/hero-classes.js';
@@ -31,7 +36,7 @@ import {
 import { createReleaseRunSession, chooseRunDoor } from '../../game/run-session.js';
 import type { HeroClassId } from '../../engine/core/hero_abilities.js';
 
-function heroSession(classId: HeroClassId = 'warrior', subclassId = 'war_berserk') {
+function heroSession(classId: HeroClassId = 'warrior', subclassId?: string) {
   const session = createMapSession();
   applyHeroClassToSession(session, classId, subclassId);
   return session;
@@ -61,14 +66,77 @@ test('release XP curve uses triangular costs and exact cumulative thresholds', (
   assert.equal(heroXpThreshold(10), 165);
   assert.equal(heroXpThreshold(20), 1330);
   assert.equal(heroXpThreshold(30), 4495);
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   gainHeroXp(session.player, session.defs, 4495);
   assert.equal(session.player.components.heroProgression?.level, 30);
   assert.deepEqual(session.player.components.heroProgression?.pendingStatChoices, [...HERO_STAT_CHOICE_LEVELS]);
 });
 
+test('all four classes start base-only and keep progression free of subclass abilities', () => {
+  const classes = [
+    ['warrior', 'war_berserk'],
+    ['rogue', 'rog_assassin'],
+    ['mage', 'mag_elements'],
+    ['demonologist', 'dem_gate'],
+  ] as const;
+  for (const [classId, formerDefaultKit] of classes) {
+    const session = createMapSession();
+    const component = applyHeroClassToSession(session, classId);
+    const hero = session.player.components.heroAbilities;
+    assert.equal(hero?.subclassId, undefined, classId);
+    assert.deepEqual(hero?.activeAbilityIds, [], classId);
+    assert.deepEqual(hero?.ownedSubclassIds, [], classId);
+    assert.equal(component.subclassId, undefined, classId);
+    assert.deepEqual(component.abilityLevels, {}, classId);
+    assert.deepEqual(heroPassiveIds(session.player, session.defs), [], classId);
+    const initialView = heroProgressionView(session);
+    assert.equal(initialView?.subclassId, undefined, classId);
+    assert.equal(initialView?.kitLevel, undefined, classId);
+    assert.deepEqual(initialView?.abilities, [], classId);
+
+    gainHeroXp(session.player, session.defs, heroXpThreshold(16));
+    assert.equal(component.level, 16, classId);
+    assert.deepEqual(component.pendingStatChoices, [16], classId);
+    assert.equal(Object.keys(component.abilityLevels).some((id) => id.startsWith(formerDefaultKit)), false, classId);
+    assert.equal(chooseHeroStat(session.player, 'attack'), true, classId);
+
+    const restored = mapSessionFromJSON(mapSessionToJSON(session));
+    ensureSessionHeroProgression(restored);
+    assert.equal(restored.player.components.heroAbilities?.subclassId, undefined, classId);
+    assert.equal(restored.player.components.heroProgression?.subclassId, undefined, classId);
+    assert.deepEqual(restored.player.components.heroProgression?.abilityLevels, {}, classId);
+    assert.deepEqual(heroProgressionView(restored)?.abilities, [], classId);
+  }
+});
+
+test('a base-only save can reattach progression without selecting a subclass', () => {
+  const session = createMapSession();
+  applyHeroClassToSession(session, 'mage');
+  delete session.player.components.heroProgression;
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.player.components.heroProgression, undefined);
+  const component = ensureSessionHeroProgression(restored);
+  assert.equal(component?.heroClass, 'mage');
+  assert.equal(component?.subclassId, undefined);
+  assert.deepEqual(component?.abilityLevels, {});
+  assert.equal(restored.player.components.heroAbilities?.subclassId, undefined);
+});
+
+test('an explicit subclass selection from base-only starts that kit at the current hero level', () => {
+  const session = createMapSession();
+  applyHeroClassToSession(session, 'warrior');
+  gainHeroXp(session.player, session.defs, heroXpThreshold(5));
+  assert.equal(changeSessionSubclass(session, 'war_guard').ok, true);
+  const component = session.player.components.heroProgression!;
+  assert.equal(component.subclassId, 'war_guard');
+  assert.equal(component.kitStartLevel, 5);
+  assert.equal(component.abilityLevels.war_guard_stance, 1);
+  assert.equal(component.abilityLevels.war_berserk_fury, undefined);
+  assert.equal(component.abilityLevels.war_berserk_rend, undefined);
+});
+
 test('automatic ability tiers follow the authored schedule', () => {
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   const component = session.player.components.heroProgression!;
   const expected: Array<[number, number, number, number, number]> = [
     [1, 1, 0, 0, 0],
@@ -110,7 +178,7 @@ test('manual stat choices are one per listed level and use the class table', () 
 });
 
 test('normalization keeps one stat choice per level and explicit subclass selection is honored', () => {
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   const component = session.player.components.heroProgression!;
   component.level = 16;
   component.statChoices = [
@@ -127,7 +195,7 @@ test('normalization keeps one stat choice per level and explicit subclass select
 });
 
 test('subclass change resets active tiers, starts the new kit at base, and keeps passives owned', () => {
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   const component = session.player.components.heroProgression!;
   gainHeroXp(session.player, session.defs, heroXpThreshold(10));
   assert.equal(component.abilityLevels.war_berserk_fury, 3);
@@ -144,7 +212,7 @@ test('subclass change resets active tiers, starts the new kit at base, and keeps
 });
 
 test('switching back to an owned kit starts at base and repeated sync is idempotent', () => {
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   const component = session.player.components.heroProgression!;
   gainHeroXp(session.player, session.defs, heroXpThreshold(10));
   assert.equal(component.abilityLevels.war_berserk_fury, 3);
@@ -181,21 +249,21 @@ test('switching back to an owned kit starts at base and repeated sync is idempot
 
 test('player-side kills award fixed release XP exactly once', () => {
   for (const [kind, expected] of [['enemy', 1], ['minion', 1], ['elite', 5], ['boss', 20]] as const) {
-    const session = heroSession();
+    const session = heroSession('warrior', 'war_berserk');
     const target = addEnemy(session, `${kind}-target`, kind);
     kill(session, target);
     assert.equal(session.player.components.heroProgression?.xp, expected, kind);
     kill(session, target);
     assert.equal(session.player.components.heroProgression?.xp, expected, `${kind} is not rewarded twice`);
   }
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   const target = addEnemy(session, 'environment-target', 'enemy');
   kill(session, target, 'environment');
   assert.equal(session.player.components.heroProgression?.xp, 0);
 });
 
 test('level 30 ascension adds one effective tier and a subclass-themed mesh', () => {
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   gainHeroXp(session.player, session.defs, heroXpThreshold(30));
   const component = session.player.components.heroProgression!;
   while (component.pendingStatChoices.length) chooseHeroStat(session.player, 'attack');
@@ -217,7 +285,7 @@ test('level 30 ascension adds one effective tier and a subclass-themed mesh', ()
 });
 
 test('ascension effective tiers do not leak to an older owned kit', () => {
-  const session = heroSession();
+  const session = heroSession('warrior', 'war_berserk');
   gainHeroXp(session.player, session.defs, heroXpThreshold(30));
   const component = session.player.components.heroProgression!;
   component.abilityLevels.war_guard_stance = 3;

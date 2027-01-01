@@ -8,17 +8,22 @@ import type { MapSession } from './map-session.js';
 import {
   HERO_CLASSES,
   heroAscensionName,
-  heroClassInfo,
   heroKitsForClass,
   isHeroKitUnlocked,
   loadHeroMetaProfile,
   type HeroMetaProfile,
 } from './content/hero-classes.js';
+import { subclassUnlockForKit } from './content/subclass-unlocks.js';
 import { heroProgressionView } from './hero-session.js';
+import {
+  DEFAULT_GAME_SETTINGS,
+  type GameSettings,
+} from './settings.js';
 
 export interface HeroSelection {
   classId: HeroClassId;
-  subclassId: string;
+  /** Omitted means the base class; a subclass requires an achievement unlock. */
+  subclassId?: string;
 }
 
 export interface MainMenuOptions {
@@ -34,6 +39,9 @@ export interface MainMenuOptions {
   setQuality(profile: RendererQualityProfile): void;
   getCameraDistance(): number;
   setCameraDistance(distance: number): void;
+  /** Optional for lightweight embedders; the browser entry point supplies these. */
+  getSettings?(): GameSettings;
+  setSettings?(patch: Partial<GameSettings>): void;
 }
 
 function element<T extends HTMLElement>(id: string): T {
@@ -74,7 +82,12 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
   const message = element('menu-message');
   const quality = element<HTMLSelectElement>('menu-quality');
   const camera = element<HTMLInputElement>('menu-camera');
+  const audio = element<HTMLInputElement>('menu-audio');
+  const haptics = element<HTMLInputElement>('menu-haptics');
+  const invertControls = element<HTMLSelectElement>('menu-invert-controls');
+  const flashing = element<HTMLSelectElement>('menu-flashing');
   const reference = element('reference-content');
+  let settings: GameSettings = options.getSettings?.() ?? { ...DEFAULT_GAME_SETTINGS };
   let profile: HeroMetaProfile = loadHeroMetaProfile();
   let selection: HeroSelection | undefined;
   let deleteArmed = false;
@@ -93,6 +106,18 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
     message.textContent = text;
   }
 
+  function updateSettings(patch: Partial<GameSettings>): void {
+    settings = { ...settings, ...patch };
+    options.setSettings?.(patch);
+  }
+
+  function refreshSettingsControls(): void {
+    audio.checked = settings.audio;
+    haptics.checked = settings.haptics;
+    invertControls.value = settings.invertControls ? 'inverted' : 'default';
+    flashing.value = settings.flashing;
+  }
+
   function showMain(): void {
     mainView.hidden = false;
     settingsView.hidden = true;
@@ -101,6 +126,13 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
   }
 
   function select(next: HeroSelection): void {
+    if (!HERO_CLASSES.some((info) => info.id === next.classId)) return;
+    if (next.subclassId === undefined) {
+      selection = { classId: next.classId };
+      showMessage('');
+      render();
+      return;
+    }
     const kit = heroKitsForClass(next.classId).find((candidate) => candidate.id === next.subclassId);
     if (!kit || !isHeroKitUnlocked(profile, kit.id)) return;
     selection = { classId: next.classId, subclassId: kit.id };
@@ -119,7 +151,9 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
       description.textContent = info.description;
       card.append(title, description);
       card.addEventListener('click', () => {
-        selection = { classId: info.id, subclassId: info.baseKitId };
+        // Choosing a broad class starts base-only; never silently grant its first
+        // subclass kit. An unlocked subclass can be chosen explicitly below.
+        selection = { classId: info.id };
         showMessage('');
         render();
       });
@@ -142,9 +176,13 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
       card.disabled = !unlocked;
       card.setAttribute('aria-pressed', String(selection.subclassId === kit.id));
       const small = document.createElement('small');
+      const requirement = subclassUnlockForKit(kit.id);
+      const kills = profile.subclassKills?.[kit.id] ?? 0;
       small.textContent = unlocked
-        ? (kit.id === heroClassInfo(selection.classId).baseKitId ? 'Базовый набор' : 'Открыт за достижения')
-        : 'Будущий сабкласс · открыть за достижения (критерий не задан)';
+        ? `Открыт за достижения${requirement ? ` · ${kills}/${requirement.requiredKills}` : ''}`
+        : requirement
+          ? `Убийства: ${kills}/${requirement.requiredKills} · ${requirement.mobs.map((mob) => mob.name).join(' / ')} / ${requirement.bossName}`
+          : 'Будущий сабкласс · критерий не задан';
       card.appendChild(small);
       card.addEventListener('click', () => {
         if (!unlocked) return;
@@ -187,14 +225,16 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
       heading('Трансцендент (прототип)'),
       paragraph('Предварительный прототип: на уровне 30 открытые способности текущего набора получают +1 уровень усиления, а герой получает тематический mesh сабкласса. Финальные правила передачи между сабклассами и визуальное оформление остаются дизайном.'),
       heading('Сабклассы'),
-      paragraph('Базовые наборы доступны сразу. Будущие сабклассы видны в меню, но открываются только при выполненных достижениях; критерии разблокировки пока не заданы.'),
+      paragraph('Базовый класс доступен сразу без сабкласса. Для каждого сабкласса есть три уникальных моба и именной босс; их убийства увеличивают общий счётчик этого сабкласса. При достижении порога сабкласс открывается и сохраняется в профиле. Порог, статы встреч и базовые атаки — предварительный прототип, а не финальный баланс.'),
     );
   }
 
   function render(): void {
-    if (selection) {
+    if (selection?.subclassId !== undefined) {
       const kit = heroKitsForClass(selection.classId).find((candidate) => candidate.id === selection!.subclassId);
-      if (!kit || !isHeroKitUnlocked(profile, kit.id)) selection = { classId: selection.classId, subclassId: heroClassInfo(selection.classId).baseKitId };
+      // A stale or newly locked subclass selection falls back to base-only, never
+      // to a free kit that happens to be first in the roster.
+      if (!kit || !isHeroKitUnlocked(profile, kit.id)) selection = { classId: selection.classId };
     }
     renderClasses();
     renderSubclasses();
@@ -220,6 +260,8 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
     referenceView.hidden = true;
     quality.value = options.getQuality();
     camera.value = String(options.getCameraDistance());
+    settings = options.getSettings?.() ?? settings;
+    refreshSettingsControls();
   });
   element('menu-reference').addEventListener('click', () => {
     mainView.hidden = true;
@@ -232,6 +274,14 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
   }
   quality.addEventListener('change', () => options.setQuality(quality.value as RendererQualityProfile));
   camera.addEventListener('input', () => options.setCameraDistance(Number(camera.value)));
+  audio.addEventListener('change', () => updateSettings({ audio: audio.checked }));
+  haptics.addEventListener('change', () => updateSettings({ haptics: haptics.checked }));
+  invertControls.addEventListener('change', () => {
+    updateSettings({ invertControls: invertControls.value === 'inverted' });
+  });
+  flashing.addEventListener('change', () => {
+    updateSettings({ flashing: flashing.value === 'no-flashing' ? 'no-flashing' : 'normal' });
+  });
   element('menu-save').addEventListener('click', () => {
     options.onSave();
     render();
@@ -241,7 +291,7 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
     if (!deleteArmed) {
       deleteArmed = true;
       render();
-      showMessage('Дисклеймер: будет удалён сохранённый забег. Достижения и открытые сабклассы останутся. Нажмите ещё раз для подтверждения.');
+      showMessage('Дисклеймер: будет удалён сохранённый забег. Достижения, счётчики и открытые сабклассы останутся. Нажмите ещё раз для подтверждения.');
       deleteTimer = setTimeout(() => {
         disarmDelete();
         showMessage('Подтверждение удаления истекло.');
@@ -250,7 +300,7 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
     }
     disarmDelete();
     options.onDeleteSave();
-    showMessage('Сохранённый забег удалён. Достижения и открытые сабклассы сохранены.');
+    showMessage('Сохранённый забег удалён. Достижения, счётчики и открытые сабклассы сохранены.');
     render();
   });
 
@@ -259,6 +309,8 @@ export function createMainMenu(options: MainMenuOptions): MainMenuController {
       open = true;
       root.hidden = false;
       profile = loadHeroMetaProfile();
+      settings = options.getSettings?.() ?? settings;
+      refreshSettingsControls();
       showMain();
       render();
     },

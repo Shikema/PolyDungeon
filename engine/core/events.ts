@@ -43,6 +43,15 @@ export interface CounterattackEvent {
   amount: number;
 }
 
+/** Explicit bounded healing; never an implicit side effect of damage or an element. */
+export interface HealEvent {
+  kind: 'heal';
+  sourceId: string;
+  targetId: string;
+  amount: number;
+  abilityId?: string;
+}
+
 // Status application is ALWAYS explicit — element metadata never silently applies a status.
 export interface StatusApplyEvent {
   kind: 'statusApply';
@@ -132,6 +141,7 @@ export type CombatEvent =
   | DamageEvent
   | DotTickEvent
   | CounterattackEvent
+  | HealEvent
   | StatusApplyEvent
   | StatusRemoveEvent
   | ExecuteEvent
@@ -147,6 +157,7 @@ export const counterattackEvent = (e: Omit<CounterattackEvent, 'kind'>): Counter
   kind: 'counterattack',
   ...e,
 });
+export const healEvent = (e: Omit<HealEvent, 'kind'>): HealEvent => ({ kind: 'heal', ...e });
 export const statusApplyEvent = (e: Omit<StatusApplyEvent, 'kind'>): StatusApplyEvent => ({
   kind: 'statusApply',
   ...e,

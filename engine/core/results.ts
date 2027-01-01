@@ -32,6 +32,15 @@ export interface DamageResult {
  * Explicit execution result. Separate from ordinary damage: it sets hp to 0 directly
  * under the boss-AoE execution rule and is always attributed with isExecution = true.
  */
+export interface HealResult {
+  kind: 'heal';
+  sourceId: string;
+  targetId: string;
+  requested: number;
+  healed: number;
+  abilityId?: string;
+}
+
 export interface ExecuteResult {
   kind: 'execute';
   sourceId: string;
@@ -119,6 +128,7 @@ export interface NoopResult {
 
 export type CombatResult =
   | DamageResult
+  | HealResult
   | ExecuteResult
   | StatusResult
   | StatusRemoveResult

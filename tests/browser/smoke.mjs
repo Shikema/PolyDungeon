@@ -69,6 +69,13 @@ try {
     && ['Воин', 'Вор', 'Маг', 'Демонолог'].every((name) => menuBoot.classes.some((text) => text.includes(name)))
     && menuBoot.startDisabled && menuBoot.deleteLabel === 'Удалить сохранение' && menuBoot.resumeHidden,
   'pregame menu offers four broad classes and the required controls before selection');
+  const menuFits = await page.evaluate(() => {
+    const card = document.querySelector('.menu-card');
+    const screen = document.querySelector('.menu-screen');
+    return !!card && !!screen && card.scrollHeight <= card.clientHeight
+      && screen.scrollHeight <= window.innerHeight;
+  });
+  ok(menuFits, 'pregame menu fits one screen without card or page scrolling');
 
   await page.evaluate(() => {
     const card = [...document.querySelectorAll('#class-list .class-card')]
@@ -81,14 +88,39 @@ try {
       count: cards.length,
       locked: cards.filter((card) => card.disabled).length,
       baseEnabled: cards.some((card) => !card.disabled && card.textContent?.includes('Берсерк')),
-      futureHint: cards.some((card) => card.disabled && card.textContent?.includes('критерий не задан')),
+      progressHint: cards.some((card) => card.disabled && card.textContent?.includes('Убийства: 0/2')),
+      startDisabled: document.getElementById('menu-start')?.disabled ?? true,
     };
   });
-  ok(subclassMenu.count === 4 && subclassMenu.locked === 3 && subclassMenu.baseEnabled && subclassMenu.futureHint,
-    'class selection shows future subclasses as achievement-locked without inventing criteria');
+  ok(subclassMenu.count === 4 && subclassMenu.locked === 4 && !subclassMenu.baseEnabled
+    && subclassMenu.progressHint && !subclassMenu.startDisabled,
+  'class selection starts base-only while every subclass remains locked behind unique encounters');
 
   await page.evaluate(() => document.getElementById('menu-settings')?.click());
   const settingsVisible = await page.evaluate(() => !document.getElementById('menu-settings-view')?.hidden);
+  const preferences = await page.evaluate(() => {
+    const audio = document.getElementById('menu-audio');
+    const haptics = document.getElementById('menu-haptics');
+    const invert = document.getElementById('menu-invert-controls');
+    const flashing = document.getElementById('menu-flashing');
+    if (!(audio instanceof HTMLInputElement) || !(haptics instanceof HTMLInputElement)
+      || !(invert instanceof HTMLSelectElement) || !(flashing instanceof HTMLSelectElement)) return { found: false };
+    audio.checked = false;
+    haptics.checked = false;
+    invert.value = 'inverted';
+    flashing.value = 'no-flashing';
+    for (const control of [audio, haptics, invert, flashing]) control.dispatchEvent(new Event('change', { bubbles: true }));
+    return {
+      found: true,
+      settings: window.__pd?.getSettings(),
+      stored: localStorage.getItem('polydungeon.settings.v1'),
+    };
+  });
+  ok(preferences.found && preferences.settings?.audio === false && preferences.settings?.haptics === false
+    && preferences.settings?.invertControls === true && preferences.settings?.flashing === 'no-flashing'
+    && preferences.stored?.includes('no-flashing'),
+  'audio, haptics, inverted input and no-flashing preferences update and persist');
+  await page.evaluate(() => window.__pd?.setSettings({ audio: true, haptics: true, invertControls: false, flashing: 'normal' }));
   await page.evaluate(() => document.querySelector('#menu-settings-view [data-menu-back]')?.click());
   await page.evaluate(() => document.getElementById('menu-reference')?.click());
   const referenceText = await page.evaluate(() => document.getElementById('reference-content')?.textContent ?? '');
@@ -100,8 +132,10 @@ try {
   const menuStarted = await page.evaluate(() => ({
     mode: window.__pd?.session.run?.mode,
     hidden: document.getElementById('main-menu')?.hidden,
+    subclassId: window.__pd?.session.player.components.heroAbilities?.subclassId ?? null,
   }));
-  ok(menuStarted.mode === 'release' && menuStarted.hidden === true, '«В бой!» starts the selected class in release mode');
+  ok(menuStarted.mode === 'release' && menuStarted.hidden === true && menuStarted.subclassId === null,
+    '«В бой!» starts the selected base class in release mode without a subclass');
 
   await page.evaluate(() => { window.__menuSession = window.__pd.session; });
   await page.keyboard.press('Escape');
@@ -115,9 +149,25 @@ try {
   ok(resumeVisible && resumed.same && resumed.hidden === true, 'Escape and resume return to the exact unsaved run');
 
   const started = await page.evaluate(() => window.__pd?.start({
-    classId: 'warrior', subclassId: 'war_berserk', mode: 'test', seed: 42,
+    classId: 'warrior', mode: 'test', seed: 42,
   }));
-  ok(started === true, 'browser starts gameplay only after an explicit class selection');
+  ok(started === true, 'browser starts gameplay after an explicit base-class selection');
+  const noFlashingView = await page.evaluate(() => {
+    window.__pd?.setSettings({ flashing: 'no-flashing' });
+    const view = window.__pd?.getView();
+    const result = {
+      mode: view?.flashing,
+      flag: view?.noFlashing,
+      pulses: view?.actors.map((actor) => actor.pulse ?? 0) ?? [],
+      zones: view?.zones.length ?? 0,
+      hint: view?.hud.msg ?? '',
+    };
+    window.__pd?.setSettings({ flashing: 'normal' });
+    return result;
+  });
+  ok(noFlashingView.mode === 'no-flashing' && noFlashingView.flag === true
+    && noFlashingView.pulses.every((pulse) => pulse === 0) && noFlashingView.zones > 0,
+  'no-flashing keeps static zones and hints while removing actor pulses');
 
   await openDebug(page);
   const camera = await page.evaluate(() => {
@@ -378,7 +428,9 @@ try {
   'v2 save/load restores an active arena, boss controller state and canonical player');
   await page.evaluate(() => window.__pd.leaveArena());
 
-  await page.evaluate(() => window.__pd.restart());
+  await page.evaluate(() => window.__pd.start({
+    classId: 'mage', mode: 'test', seed: 42,
+  }));
   await openDebug(page);
   await debugClick(page, 'Summon Dummy');
   await page.evaluate(() => {
@@ -397,7 +449,7 @@ try {
     session.attackCooldownMs = 0;
   });
   await page.waitForFunction(() => window.__pd.session.world.projectiles
-    ?.some((projectile) => projectile.abilityId === 'arc_bolt'), undefined, { timeout: 5000 });
+    ?.some((projectile) => projectile.abilityId === 'mag_basic_arcane_bolt'), undefined, { timeout: 5000 });
   const projectileSaveLoad = await page.evaluate(() => {
     const pd = window.__pd;
     pd.save();
@@ -410,7 +462,7 @@ try {
       dummyHp: session.targets.find((target) => target.defId === 'training_dummy')?.hp,
     };
   });
-  ok(projectileSaveLoad.version === 2 && projectileSaveLoad.projectiles.includes('arc_bolt')
+  ok(projectileSaveLoad.version === 2 && projectileSaveLoad.projectiles.includes('mag_basic_arcane_bolt')
     && projectileSaveLoad.dummyHp === 100_000,
   'v2 save/load preserves an in-flight automatic projectile');
   await page.waitForFunction(() => {
@@ -432,7 +484,7 @@ try {
   ok(legacyReset.legacy === null && legacyReset.active === null && legacyReset.notice.includes('версии 1'),
     'v1 scene save is explicitly reset with a visible notice');
   await page.evaluate(() => window.__pd.start({
-    classId: 'warrior', subclassId: 'war_berserk', mode: 'test', seed: 42,
+    classId: 'warrior', mode: 'test', seed: 42,
   }));
 
   const runBoot = await page.evaluate(() => {

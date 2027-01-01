@@ -90,6 +90,77 @@
         .menu-actions { display: grid; grid-template-columns: 1fr 1fr; }
         .menu-button { width: 100%; padding: 9px 8px; }
       }
+
+      /* Keep the pre-game shell on one screen. Reference text may scroll inside
+         its own panel; the menu card itself never becomes a scrolling page. */
+      .menu-screen { overflow: hidden; padding: 12px; }
+      .menu-card {
+        width: min(980px, 100%); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); overflow: hidden;
+        padding: clamp(12px, 2vw, 24px); border-radius: 16px;
+      }
+      .menu-heading { margin-bottom: 10px; }
+      .menu-heading h1 { margin-bottom: 4px; font-size: clamp(24px, 4vw, 38px); }
+      .menu-heading p { font-size: 13px; line-height: 1.35; }
+      .menu-section-title { margin: 10px 0 6px; font-size: 12px; }
+      .class-grid, .subclass-list { gap: 7px; }
+      .class-card { min-height: 76px; padding: 9px; }
+      .class-card strong { margin-bottom: 4px; font-size: 15px; }
+      .class-card span { font-size: 11px; line-height: 1.25; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+      .subclass-card { min-height: 54px; padding: 7px; }
+      .subclass-card small { margin-top: 3px; font-size: 10px; line-height: 1.2; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+      .menu-actions { margin-top: 12px; gap: 7px; }
+      .menu-button { min-height: 38px; padding: 7px 12px; }
+      .menu-message { min-height: 18px; margin-top: 8px; font-size: 12px; }
+      .menu-disclaimer { margin-top: 6px; font-size: 11px; line-height: 1.3; }
+      .menu-back { margin-top: 10px; }
+      .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; max-width: 760px; }
+      .setting-row { gap: 4px; font-size: 12px; min-width: 0; }
+      .setting-row select, .setting-row input { padding: 6px; min-width: 0; max-width: 100%; }
+      .setting-row input[type="checkbox"] { width: auto; min-width: 20px; min-height: 20px; accent-color: #fbbf24; }
+      .setting-toggle { grid-template-columns: 1fr auto; align-items: center; }
+      .settings-actions { margin-top: 10px; }
+      .reference-content { max-height: calc(100dvh - 220px); overflow: auto; font-size: 12px; line-height: 1.4; }
+      .reference-content h2 { margin: 10px 0 4px; font-size: 14px; }
+      .reference-content p, .reference-content ul { margin: 4px 0; }
+
+      @media (max-width: 760px) {
+        .menu-screen { padding: 8px; }
+        .menu-card { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); padding: 12px; }
+        .class-grid, .subclass-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .class-card { min-height: 68px; padding: 7px; }
+        .subclass-card { min-height: 50px; }
+        .settings-grid { grid-template-columns: 1fr; gap: 7px; }
+        .reference-content { max-height: calc(100dvh - 190px); }
+      }
+      @media (max-width: 600px) {
+        .menu-heading p { display: none; }
+        .menu-section-title { margin: 7px 0 4px; }
+        .class-card { min-height: 58px; }
+        .class-card span { -webkit-line-clamp: 1; }
+        .subclass-card { min-height: 46px; }
+        .subclass-card small { -webkit-line-clamp: 1; }
+        .menu-actions { margin-top: 8px; gap: 5px; }
+        .menu-button { min-height: 34px; padding: 6px; }
+        .menu-disclaimer { display: none; }
+        .menu-message { margin-top: 5px; }
+        .settings-grid { grid-template-columns: 1fr 1fr; }
+        .setting-row { font-size: 11px; }
+      }
+      @media (max-height: 620px) {
+        .menu-heading p, .menu-disclaimer { display: none; }
+        .menu-heading { margin-bottom: 5px; }
+        .menu-heading h1 { font-size: 25px; }
+        .class-card { min-height: 50px; }
+        .class-card span { display: none; }
+        .subclass-card { min-height: 42px; }
+        .subclass-card small { -webkit-line-clamp: 1; }
+        .menu-section-title { margin: 5px 0 3px; }
+        .menu-actions { margin-top: 6px; }
+        .menu-button { min-height: 31px; }
+        .settings-grid { gap: 5px; }
+        .setting-row { font-size: 10px; }
+        .setting-row select, .setting-row input { padding: 4px; }
+      }
     </style>
   </head>
   <body>
@@ -129,6 +200,24 @@
             </label>
             <label class="setting-row">Дистанция камеры
               <input id="menu-camera" type="range" min="0.9" max="3" step="0.1" />
+            </label>
+            <label class="setting-row setting-toggle">Звук
+              <input id="menu-audio" type="checkbox" />
+            </label>
+            <label class="setting-row setting-toggle">Вибрация
+              <input id="menu-haptics" type="checkbox" />
+            </label>
+            <label class="setting-row">Управление
+              <select id="menu-invert-controls">
+                <option value="default">Стандартное</option>
+                <option value="inverted">Инверсия осей</option>
+              </select>
+            </label>
+            <label class="setting-row">Эпилепсия / мигание
+              <select id="menu-flashing" data-setting="epilepsy-mode" aria-label="Режим эпилепсии и мигания">
+                <option value="normal">Обычное</option>
+                <option value="no-flashing">Без мигания (no-flashing)</option>
+              </select>
             </label>
           </div>
           <div class="settings-actions">

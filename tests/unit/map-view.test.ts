@@ -29,6 +29,30 @@ test('map view: water pit exposes recessed liquid metadata without a floating wa
   assert.equal((view.labels ?? []).some((label) => /water/i.test(label.text)), false);
 });
 
+test('map view no-flashing removes character pulses but retains zones and hints', () => {
+  const session = createMapSession();
+  session.world.timeMs = 500;
+  session.player.components.abilities = {
+    cooldowns: {},
+    cast: {
+      abilityId: 'presentation_cast',
+      startedAtMs: 0,
+      completesAtMs: 1000,
+      targetPos: { ...session.player.pos },
+    },
+  };
+  const normal = mapSessionView(session);
+  const still = mapSessionView(session, { noFlashing: true });
+  const normalPlayer = normal.actors.find((actor) => actor.id === session.player.id);
+  const stillPlayer = still.actors.find((actor) => actor.id === session.player.id);
+  assert.ok((normalPlayer?.pulse ?? 0) > 0);
+  assert.equal(stillPlayer?.pulse, 0);
+  assert.equal(still.flashing, 'no-flashing');
+  assert.equal(still.noFlashing, true);
+  assert.equal(still.zones.length, normal.zones.length);
+  assert.equal(still.hud.msg, normal.hud.msg);
+});
+
 test('pit presentation cuts the floor and clips grid lines at the opening', () => {
   const zone: ViewZone = {
     shape: { shape: 'aabb', w: 2, h: 2 },

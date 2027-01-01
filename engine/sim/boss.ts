@@ -13,7 +13,7 @@
 import type { World } from './world.js';
 import { getActor } from './world.js';
 import type { Actor } from './actor.js';
-import { isAlive } from './actor.js';
+import { createEnemyAiComponent, isAlive } from './actor.js';
 import { faceActor } from './facing.js';
 import type { AbilityDef, DefinitionSet, BossPatternDef, BossPatternStage, ZoneShape, SafeSpawnRule, SummonSpec, PullSpec, TempWallSpec, SafeZoneMode } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
@@ -30,6 +30,7 @@ import { applyPull, clearPulls, clearKnockbacks } from './pulls.js';
 import { clearPerception } from './perception.js';
 import { clearFlowField } from './flowfield.js';
 import { invalidateActorGrid, pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
+import { clearEncounterAdds, countEncounterAdds } from './encounter.js';
 
 export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
 
@@ -79,6 +80,8 @@ export interface PatternBeat {
   safeSpawn?: SafeSpawnRule;
   /** Summons spawned when the beat's telegraph starts. */
   summon?: SummonSpec[];
+  /** Optional per-owner active-summon cap for this beat; absent means unlimited. */
+  summonCap?: number;
   /** Caster is invulnerable for the whole beat (telegraph + active). */
   invulnerableWhileCasting?: boolean;
   /** Random active-window duration rolled per beat entry (median = (min+max)/2). */
@@ -107,6 +110,7 @@ interface BeatSource {
   spinDuring?: 'telegraph' | 'active';
   safeSpawn?: SafeSpawnRule;
   summon?: SummonSpec[];
+  summonCap?: number;
   invulnerableWhileCasting?: boolean;
   randomActiveMs?: { min: number; max: number };
   pull?: PullSpec;
@@ -139,6 +143,7 @@ function normalizeBeat(source: BeatSource): PatternBeat | null {
     spinDuring: source.spinDuring,
     safeSpawn: source.safeSpawn,
     summon: source.summon,
+    summonCap: source.summonCap,
     invulnerableWhileCasting: source.invulnerableWhileCasting,
     randomActiveMs: source.randomActiveMs,
     pull: source.pull,
@@ -205,6 +210,9 @@ export interface BossController {
   patternCursor: number;
   /** Optional content-owned allow-list; null means the controller's complete phase pool. */
   patternIds: string[] | null;
+  /** Content-owned random-pool metadata; saved patternIds remain the authoritative subset. */
+  patternPool?: 'boss';
+  patternCount?: number;
   /** Test/debug hook: when set, the next pattern started is THIS id (bypassing the roll). */
   forceNextPattern: string | null;
   /** Test/debug hook for the background slot (same semantics as forceNextPattern). */
@@ -249,6 +257,10 @@ export interface CreateBossControllerOptions {
   fixedPhase?: PhaseId;
   /** Optional content-owned pattern allow-list for ordinary enemies/debug actors. */
   patternIds?: readonly string[];
+  /** Roll and retain a random subset from the registered boss-pattern catalog. */
+  patternPool?: 'boss';
+  /** Number of patterns in the rolled subset; defaults to four. */
+  patternCount?: number;
   phaseTriggers?: PhaseTrigger[];
   /** Per-phase recovery multiplier (e.g. { phase_3: 0.6 } = faster pattern switching). */
   recoveryScaleByPhase?: Partial<Record<PhaseId, number>>;
@@ -260,6 +272,17 @@ export interface CreateBossControllerOptions {
   parallelThreats?: boolean;
   /** Duplicate every 2nd main cast into the background slot (default false). */
   echoEverySecondCast?: boolean;
+}
+
+function rollBossPatternPool(world: World, defs: DefinitionSet, phase: PhaseId, count: number): string[] {
+  const pool = defs.bossPatterns.all().filter((pattern) => pattern.phases.includes(phase));
+  // Fisher–Yates uses the world RNG once at controller creation. The resulting
+  // allow-list is then persistent controller state, not a per-tick shuffle.
+  for (let index = pool.length - 1; index > 0; index -= 1) {
+    const next = world.rng.int(index + 1);
+    [pool[index], pool[next]] = [pool[next], pool[index]];
+  }
+  return pool.slice(0, Math.max(1, count)).map((pattern) => pattern.id);
 }
 
 export function createBossController(world: World, opts: CreateBossControllerOptions): BossController {
@@ -280,7 +303,11 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     boss.phase = opts.fixedPhase ?? 'phase_1';
   }
   const initialPhase = boss.phase ?? opts.fixedPhase ?? 'phase_1';
-  const patternIds = opts.patternIds ? [...opts.patternIds] : null;
+  const patternIds = opts.patternIds
+    ? [...opts.patternIds]
+    : opts.patternPool === 'boss'
+      ? rollBossPatternPool(world, opts.defs, initialPhase, opts.patternCount ?? 4)
+      : null;
   if (patternIds) {
     for (const id of patternIds) {
       if (!opts.defs.bossPatterns.has(id)) {
@@ -305,6 +332,8 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     transition: null,
     patternCursor: 0,
     patternIds,
+    ...(opts.patternPool !== undefined ? { patternPool: opts.patternPool } : {}),
+    ...(opts.patternCount !== undefined ? { patternCount: opts.patternCount } : {}),
     forceNextPattern: null,
     forceNextParallelPattern: null,
     lastPatternId: null,
@@ -634,10 +663,21 @@ export function resetBossFight(world: World, controller: BossController, pipelin
     boss.vel.y = 0;
     boss.phase = controller.phaseLess ? undefined : controller.initialPhase;
     boss.invulnerable = false;
+    if (boss.components.abilities) {
+      boss.components.abilities.cooldowns = {};
+      delete boss.components.abilities.cast;
+    }
+    if (boss.components.enemyAI) {
+      const fresh = createEnemyAiComponent();
+      boss.components.enemyAI.summonWavesTriggered = 0;
+      boss.components.enemyAI.pendingSummonDefIds = [];
+      boss.components.enemyAI.abilityMemory = fresh.abilityMemory;
+    }
   }
   // Summons and temporary geometry belong to the fight. Owner metadata makes
   // reset scoped: unrelated static/manual obstacles must survive a leash.
   clearSummons(world, pipeline, controller.bossId);
+  clearEncounterAdds(world, controller.bossId);
   if (world.obstacles) {
     const kept = world.obstacles.filter((obstacle) => obstacle.ownerId !== controller.bossId);
     if (kept.length !== world.obstacles.length) world.obstacles = kept;
@@ -864,13 +904,21 @@ function pickPattern(
   const boss = world.actors.get(controller.bossId);
   const at = origin ?? (boss ? boss.pos : { x: 0, y: 0 });
   // Adds owned by the boss (living summons) — the AI avoids stacking summons.
-  let adds = 0;
+  let adds = countEncounterAdds(world, controller.bossId);
   if (world.summons) {
     for (const inst of world.summons.byId.values()) {
       if (inst.ownerId === controller.bossId) adds += 1;
     }
   }
-  const sit = buildAiSituation(world, at, controller.aiMemory, adds, world.rng.next(), controller.current);
+  const sit = buildAiSituation(
+    world,
+    at,
+    controller.aiMemory,
+    adds,
+    world.rng.next(),
+    controller.current,
+    world.actors.get(controller.bossId),
+  );
   // The background slot has no "must act" obligation: patterns still on their AI
   // cooldown are skipped entirely (the slot idles until one is ready), instead of
   // the main rotation's ignore-all-gates fallback.
@@ -1051,7 +1099,18 @@ function advanceAttack(
       // Summons (minions / deployables / hazards) appear when the telegraph starts.
       // 'forward' placements follow the beat aim (e.g. spikes along a charge lane).
       if (beat.summon && beat.summon.length > 0) {
-        spawnSummons(world, controller.defs, pipeline, state.origin, controller.bossId, beat.summon, state.aimDeg);
+        const summonAbilityId = beat.abilityId
+          ?? (pattern.stages && pattern.stages.length > 0 ? `${pattern.id}:${state.stageIndex}` : pattern.id);
+        spawnSummons(
+          world,
+          controller.defs,
+          pipeline,
+          state.origin,
+          controller.bossId,
+          beat.summon,
+          state.aimDeg,
+          { abilityId: summonAbilityId, summonCap: beat.summonCap },
+        );
       }
       // Temporary walls (e.g. charge funnel walls): raised for the cast in the
       // aim frame, removed after their TTL or by the owner's leash reset.

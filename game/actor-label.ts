@@ -64,7 +64,7 @@ export function actorStatusMetadata(
 ): ActorStatusMetadata | undefined {
   if (actor.kind !== 'enemy' && actor.kind !== 'dummy' && actor.kind !== 'elite' && actor.kind !== 'boss') return undefined;
   return {
-    name: actorDisplayName(actor),
+    name: def?.name ?? actorDisplayName(actor),
     hp: actor.hp,
     maxHp: actor.maxHp,
     ai: controllerAiProfile ?? def?.ai?.profile ?? (def ? 'none' : 'unknown'),

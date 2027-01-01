@@ -12,7 +12,7 @@ import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape } from '../../engine/core/assembly.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
-import { isActorHpBarViewActor, isTargetViewActor } from '../view-state.js';
+import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from '../view-state.js';
 import { buildTerrainGeometries } from './terrain-geometry.js';
 import { CAMERA_DISTANCE_DEFAULT, cameraOffset, sanitizeCameraDistance } from './camera-settings.js';
@@ -361,9 +361,9 @@ function makeLabelSprite(label: LabelDescriptor): THREE.Sprite {
   return sprite;
 }
 
-function actorHpBarTop(actor: ViewActor): number {
+function actorHpBarTop(actor: ViewActor, noFlashing = false): number {
   // Keep the bar above the same pulsing model used by the actor renderer.
-  const pulse = actor.alive ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
+  const pulse = actor.alive && !noFlashing ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
   const verticalScale = actor.alive ? 1 + pulse * 0.18 : 0.12;
   if (actor.parts && actor.parts.length > 0) {
     return Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2)) * verticalScale;
@@ -658,7 +658,7 @@ export function createRenderer3D(
       if (!isActorHpBarViewActor(actor)) continue;
       const ratio = actorHpBarRatio(actor);
       if (ratio === undefined) continue;
-      actorHpBarModelTop.set(actor.x, (actor.z ?? 0) + actorHpBarTop(actor), actor.y);
+      actorHpBarModelTop.set(actor.x, (actor.z ?? 0) + actorHpBarTop(actor, view.noFlashing === true || view.flashing === 'no-flashing'), actor.y);
       const ppu = Math.max(1, pixelsPerWorld(actorHpBarModelTop));
       const width = barWidthPx / ppu;
       const height = barHeightPx / ppu;
@@ -723,7 +723,7 @@ export function createRenderer3D(
   // Recessed terrain pits are presentation-only meshes driven by ViewZone data.
   // They never create collision, liquid damage or respawn state.
   const pitVisuals: PitVisual[] = [];
-  function syncPitVisuals(presentations: PitPresentation[], timeMs: number): void {
+  function syncPitVisuals(presentations: PitPresentation[], timeMs: number, noFlashing = false): void {
     for (let i = 0; i < presentations.length; i++) {
       const presentation = presentations[i];
       const key = pitPresentationKey(presentation);
@@ -737,7 +737,7 @@ export function createRenderer3D(
         pitVisuals[i] = visual;
         scene.add(visual.group);
       }
-      updatePitVisual(visual, presentation, timeMs);
+      updatePitVisual(visual, presentation, timeMs, noFlashing);
     }
     for (let i = presentations.length; i < pitVisuals.length; i++) {
       const visual = pitVisuals[i];
@@ -941,6 +941,7 @@ export function createRenderer3D(
   }
 
   function render(view: ViewState): void {
+    const noFlashing = isViewNoFlashing(view);
     const chunkTerrain = view.terrain !== undefined;
     const terrainPits = chunkTerrain ? [] : pitPresentations(view.zones);
     apron.visible = !chunkTerrain;
@@ -989,7 +990,7 @@ export function createRenderer3D(
       // Dead enemies are simulation history, not permanent map clutter. Keep a dead
       // player visible behind the death overlay, but do not draw gray enemy corpses.
       if (!a.alive && a.kind !== 'player') continue;
-      const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
+      const pulse = a.alive && !noFlashing ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
       const verticalScale = a.alive ? 1 + pulse * 0.18 : 0.12;
       if (a.parts && a.parts.length > 0) {
@@ -1011,7 +1012,8 @@ export function createRenderer3D(
         continue;
       }
       const isBoss = a.kind === 'boss';
-      const baseHeight = isBoss ? 1.6 : a.kind === 'elite' ? 1.2 : a.kind === 'player' ? 0.8 + Math.sin(view.timeMs / 180) * 0.06 : 0.7;
+      const baseHeight = isBoss ? 1.6 : a.kind === 'elite' ? 1.2
+        : a.kind === 'player' ? 0.8 + (noFlashing ? 0 : Math.sin(view.timeMs / 180) * 0.06) : 0.7;
       const height = a.alive ? baseHeight * (1 + pulse * 0.18) : 0.08;
       tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
       tmpMatrix.setPosition(a.x, (a.z ?? 0) + height / 2, a.y);
@@ -1038,13 +1040,15 @@ export function createRenderer3D(
       if (qualityProfile !== 'normal' || (!isTargetViewActor(actor) && !feedback)) continue;
       const ring = targetRings[ringIndex++];
       const baseRadius = Math.max(0.65, actor.half * 1.8 + 0.25);
-      const radius = feedback ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
+      const radius = feedback && !noFlashing ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
       ring.visible = true;
       ring.position.set(actor.x, (actor.z ?? 0) + 0.07, actor.y);
       ring.scale.set(radius, radius, 1);
       const material = ring.material as THREE.MeshBasicMaterial;
       material.color.setHex(feedback?.color ?? (actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0));
-      material.opacity = feedback ? (1 - feedback.progress) * 0.8 : actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
+      material.opacity = feedback
+        ? noFlashing ? 0.55 : (1 - feedback.progress) * 0.8
+        : actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
     }
     for (; ringIndex < targetRings.length; ringIndex++) targetRings[ringIndex].visible = false;
 
@@ -1150,7 +1154,7 @@ export function createRenderer3D(
         }
       }
     }
-    syncPitVisuals(terrainPits, view.timeMs);
+    syncPitVisuals(terrainPits, view.timeMs, noFlashing);
     for (; ci < circles.length; ci++) circles[ci].group.visible = false;
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
 

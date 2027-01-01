@@ -108,10 +108,13 @@ export interface HeroKitDefinition {
   ultimateId: string;
 }
 
-/** Optional ActorDef metadata used to opt an actor into the hero kit state machine. */
+/**
+ * Optional ActorDef metadata used to opt an actor into the hero state machine.
+ * An absent subclass means the base class, not a free subclass kit.
+ */
 export interface HeroActorDef {
   heroClass: HeroClassId;
-  subclassId: string;
+  subclassId?: string;
 }
 
 /** Serializable, presentation-only record of the most recent hero activation. */
@@ -177,13 +180,17 @@ function nonEmpty(value: unknown): value is string {
 }
 
 export function createHeroAbilityComponent(hero: HeroActorDef): HeroAbilityComponent {
-  return {
+  const component: HeroAbilityComponent = {
     heroClass: hero.heroClass,
-    subclassId: hero.subclassId,
-    ownedSubclassIds: [hero.subclassId],
+    ownedSubclassIds: [],
     activeAbilityIds: [],
     triggerCooldowns: {},
   };
+  if (hero.subclassId !== undefined) {
+    component.subclassId = hero.subclassId;
+    component.ownedSubclassIds = [hero.subclassId];
+  }
+  return component;
 }
 
 export function heroKitById(
@@ -250,7 +257,17 @@ export function heroAbilityAccess(
   const component = actor.components.heroAbilities;
   if (!component?.heroClass) return undefined;
   const binding = heroAbilityBindingForActor(defs, actor, abilityId);
-  if (!binding) return undefined;
+  if (!binding) {
+    // An actor may carry a broad allow-list of basic attacks. Do not let that list
+    // become a way to use another hero class's class-bound ability.
+    const otherClassBinding = defs.heroAbilities?.find((candidate) =>
+      candidate.abilityId === abilityId && candidate.heroClass !== undefined
+      && candidate.heroClass !== component.heroClass);
+    if (otherClassBinding) {
+      return { binding: otherClassBinding, allowed: false, reason: `ability '${abilityId}' belongs to another hero class` };
+    }
+    return undefined;
+  }
   if (binding.slot === 'passive') {
     return { binding, allowed: false, reason: 'passive abilities are always-on and cannot be activated' };
   }

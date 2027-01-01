@@ -44,7 +44,14 @@ import {
 } from './hero-session.js';
 import type { HeroClassId } from '../engine/core/hero_abilities.js';
 import type { HeroStatId } from '../engine/core/hero_progression.js';
-import { heroClassInfo } from './content/hero-classes.js';
+import { saveHeroMetaProfile } from './content/hero-classes.js';
+import {
+  loadGameSettings,
+  noFlashing,
+  saveGameSettings,
+  type GameSettings,
+} from './settings.js';
+import { createBrowserFeedback } from './feedback.js';
 
 const SAVE_KEY = 'polydungeon.session.v2';
 const LEGACY_SAVE_KEY = 'polydungeon.session.v1';
@@ -125,6 +132,14 @@ function main(): void {
   let simSpeed = 1;
   let last = performance.now();
   let acc = 0;
+  let settings: GameSettings = loadGameSettings();
+  const feedback = createBrowserFeedback(() => settings);
+
+  function updateSettings(patch: Partial<GameSettings>): void {
+    settings = { ...settings, ...patch };
+    saveGameSettings(settings);
+    feedback.play('ui');
+  }
 
   interface RendererLike {
     resize(): void;
@@ -192,10 +207,18 @@ function main(): void {
 
   function currentCommand(): InputCommand {
     const k = kb.currentCommand();
-    if (!touch.enabled) return k;
+    if (!touch.enabled) {
+      return settings.invertControls
+        ? { ...k, moveX: -k.moveX, moveY: -k.moveY }
+        : k;
+    }
     const t = touch.currentCommand();
     let x = k.moveX + t.moveX;
     let y = k.moveY + t.moveY;
+    if (settings.invertControls) {
+      x = -x;
+      y = -y;
+    }
     const l = Math.hypot(x, y);
     if (l > 1) {
       x /= l;
@@ -239,6 +262,7 @@ function main(): void {
       return;
     }
     try {
+      saveHeroMetaProfile(session.heroUnlocks.profile);
       const json = mapSessionToJSON(session);
       localStorage.setItem(SAVE_KEY, json);
       localStorage.removeItem(LEGACY_SAVE_KEY);
@@ -282,7 +306,7 @@ function main(): void {
     gameplayActive = true;
     menu?.close();
     resetFrameState();
-    showNotice(`Забег начат: ${selection.classId} / ${selection.subclassId}.`, 'info');
+    showNotice(`Забег начат: ${selection.classId}${selection.subclassId ? ` / ${selection.subclassId}` : ' / базовый класс'}.`, 'info');
   }
 
   function loadGame(): boolean {
@@ -309,14 +333,17 @@ function main(): void {
         return true;
       }
       const hero = session.player.components.heroAbilities;
-      if (!hero?.heroClass || !hero.subclassId) {
+      if (!hero?.heroClass) {
         gameplayActive = false;
         menuResumeActive = false;
         menu?.open();
         menu?.showMessage('В сохранении нет выбранного класса. Выберите класс для продолжения.');
         return true;
       }
-      selectedHero = { classId: hero.heroClass, subclassId: hero.subclassId };
+      selectedHero = {
+        classId: hero.heroClass,
+        ...(hero.subclassId !== undefined ? { subclassId: hero.subclassId } : {}),
+      };
       runMode = session.run?.mode ?? runMode;
       ensureSessionHeroProgression(session);
       gameplayActive = true;
@@ -334,7 +361,7 @@ function main(): void {
     try {
       localStorage.removeItem(SAVE_KEY);
       localStorage.removeItem(LEGACY_SAVE_KEY);
-      showNotice('Сохранённый забег удалён. Достижения и открытые сабклассы сохранены.', 'info');
+      showNotice('Сохранённый забег удалён. Достижения, счётчики и открытые сабклассы сохранены.', 'info');
       menu?.refresh();
     } catch (err) {
       showNotice(`Не удалось удалить сохранение: ${err instanceof Error ? err.message : String(err)}`);
@@ -395,7 +422,7 @@ function main(): void {
   }
 
   function currentView(): ViewState {
-    return mapSessionView(session);
+    return mapSessionView(session, { noFlashing: noFlashing(settings) });
   }
 
   function updateChunkCoverage(): void {
@@ -421,7 +448,10 @@ function main(): void {
   function stepOnce(cmd: InputCommand): void {
     if (!gameplayActive || menu?.isOpen() || paused || session.flags.playerDead || session.flags.won) return;
     if (hasPendingStatChoice()) return;
+    const previousPlayerHp = session.player.hp;
     stepRunSession(session, [cmd]);
+    if (cmd.dodge) feedback.play('dodge');
+    if (session.player.hp < previousPlayerHp) feedback.play('hit');
     kb.consumeDodge();
     touchDodgeRequested = false;
   }
@@ -652,6 +682,7 @@ function main(): void {
   }
 
   window.addEventListener('keydown', (event) => {
+    feedback.unlock();
     if (event.key === '`' || event.key === 'F3') {
       event.preventDefault();
       toggleDebug();
@@ -688,6 +719,7 @@ function main(): void {
     if (event.key === 'r' || event.key === 'R') restart();
   });
   window.addEventListener('keyup', (event) => kb.onKeyUp(event.key));
+  window.addEventListener('pointerdown', () => feedback.unlock());
   window.addEventListener('resize', () => renderer.resize());
 
   const overlayEl = document.getElementById('overlay');
@@ -720,6 +752,8 @@ function main(): void {
     setQuality: (profile) => renderer.setQualityProfile(profile),
     getCameraDistance: () => renderer.getCameraDistance(),
     setCameraDistance: (distance) => renderer.setCameraDistance(distance),
+    getSettings: () => settings,
+    setSettings: updateSettings,
   });
   const statChoices = createStatChoiceController(
     () => session,
@@ -750,6 +784,8 @@ function main(): void {
       getCameraPosition(): { x: number; y: number; z: number };
       setQualityProfile(profile: RendererQualityProfile): void;
       getQualityProfile(): RendererQualityProfile;
+      getSettings(): GameSettings;
+      setSettings(patch: Partial<GameSettings>): void;
       save(): void;
       load(): void;
       terrain(action: TerrainAction): boolean;
@@ -761,7 +797,10 @@ function main(): void {
     restart,
     start: (options) => {
       const selection = options
-        ? { classId: options.classId, subclassId: options.subclassId ?? heroClassInfo(options.classId).baseKitId }
+        ? {
+            classId: options.classId,
+            ...(options.subclassId !== undefined ? { subclassId: options.subclassId } : {}),
+          }
         : menu?.getSelection() ?? selectedHero;
       if (!selection) {
         openMenu();
@@ -791,6 +830,8 @@ function main(): void {
     getCameraPosition: () => renderer.getCameraPosition(),
     setQualityProfile: (profile) => renderer.setQualityProfile(profile),
     getQualityProfile: () => renderer.getQualityProfile(),
+    getSettings: () => ({ ...settings }),
+    setSettings: updateSettings,
     save: saveGame,
     load: loadGame,
     terrain: (action) => applyTerrainAction(session, action).ok,

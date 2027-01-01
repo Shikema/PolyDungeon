@@ -28,21 +28,39 @@ export interface ApplyHeroClassOptions {
   reset?: boolean;
 }
 
-/** Select a base class and its currently available kit before simulation starts. */
+/**
+ * Select a base class, optionally with an explicitly selected subclass. Omitting
+ * the subclass is the normal starting state; it never falls back to a free kit.
+ */
 export function applyHeroClassToSession(
   session: MapSession,
   heroClass: HeroClassId,
   subclassId?: string,
   options: ApplyHeroClassOptions = {},
 ) {
-  const classInfo = heroClassInfo(heroClass);
-  const kit = heroKitById(session.defs, subclassId ?? classInfo.baseKitId);
-  if (!kit || kit.hero !== heroClass) throw new Error(`kit '${subclassId ?? classInfo.baseKitId}' does not belong to '${heroClass}'`);
+  heroClassInfo(heroClass);
+  const kit = subclassId === undefined ? undefined : heroKitById(session.defs, subclassId);
+  if (subclassId !== undefined && (!kit || kit.hero !== heroClass)) {
+    throw new Error(`kit '${subclassId}' does not belong to '${heroClass}'`);
+  }
+  const previousHero = session.player.components.heroAbilities;
   if (options.reset !== false) delete session.player.components.heroProgression;
-  session.player.components.heroAbilities = createHeroAbilityComponent({ heroClass, subclassId: kit.id });
-  const component = ensureHeroProgression(session.player, session.defs, heroClass, kit.id);
+  const nextHero = createHeroAbilityComponent({
+    heroClass,
+    ...(kit ? { subclassId: kit.id } : {}),
+  });
+  if (options.reset === false && previousHero?.heroClass === heroClass) {
+    nextHero.ownedSubclassIds = [...new Set([
+      ...(previousHero.ownedSubclassIds ?? []),
+      ...(previousHero.subclassId ? [previousHero.subclassId] : []),
+      ...(kit ? [kit.id] : []),
+    ])].sort((a, b) => a.localeCompare(b));
+  }
+  session.player.components.heroAbilities = nextHero;
+  const component = ensureHeroProgression(session.player, session.defs, heroClass, kit?.id);
   component.heroClass = heroClass;
-  component.subclassId = kit.id;
+  if (kit) component.subclassId = kit.id;
+  else delete component.subclassId;
   recomputeHeroStats(session.player, component);
   return component;
 }
@@ -50,7 +68,7 @@ export function applyHeroClassToSession(
 /** Attach progression to an old hero save without changing its existing actor stats. */
 export function ensureSessionHeroProgression(session: MapSession) {
   const hero = session.player.components.heroAbilities;
-  if (!hero?.heroClass || !hero.subclassId) return undefined;
+  if (!hero?.heroClass) return undefined;
   return ensureHeroProgression(session.player, session.defs, hero.heroClass, hero.subclassId);
 }
 
@@ -66,20 +84,23 @@ export function chooseSessionStat(session: MapSession, stat: HeroStatId): boolea
 export interface HeroProgressionView {
   classId: HeroClassId;
   className: string;
-  subclassId: string;
-  subclassName: string;
+  /** Absent for a base-class-only hero. */
+  subclassId?: string;
+  subclassName?: string;
   level: number;
   maxLevel: number;
   xp: number;
   xpThreshold: number;
   xpToNext: number;
-  kitLevel: number;
+  /** Present only while a subclass kit is current. */
+  kitLevel?: number;
   pendingStatChoices: number[];
   statChoices: Array<{ level: number; stat: HeroStatId }>;
   stats: { attack: number; defense: number; speed: number };
   statIncrements: Record<HeroStatId, number>;
   ascended: boolean;
   ascensionName?: string;
+  /** Subclass abilities only; a base-class hero has an empty list. */
   abilities: Array<{ id: string; slot: 'passive' | 'short' | 'ultimate'; level: number; effectiveLevel: number }>;
 }
 
@@ -87,10 +108,10 @@ export interface HeroProgressionView {
 export function heroProgressionView(session: MapSession, ascensionName?: string): HeroProgressionView | undefined {
   const component = session.player.components.heroProgression;
   const hero = session.player.components.heroAbilities;
-  if (!component || !hero?.heroClass || !hero.subclassId) return undefined;
-  const kit = heroKitById(session.defs, hero.subclassId);
-  if (!kit) return undefined;
-  const abilities = [
+  if (!component || !hero?.heroClass) return undefined;
+  const kit = hero.subclassId === undefined ? undefined : heroKitById(session.defs, hero.subclassId);
+  if (hero.subclassId !== undefined && !kit) return undefined;
+  const abilities = kit ? [
     { id: kit.passiveId, slot: 'passive' as const },
     { id: kit.shortIds[0], slot: 'short' as const },
     { id: kit.shortIds[1], slot: 'short' as const },
@@ -99,18 +120,16 @@ export function heroProgressionView(session: MapSession, ascensionName?: string)
     ...ability,
     level: component.abilityLevels[ability.id] ?? 0,
     effectiveLevel: heroEffectiveAbilityLevel(session.player, ability.id, session.defs) ?? 0,
-  }));
+  })) : [];
   return {
     classId: component.heroClass,
     className: heroClassInfo(component.heroClass).name,
-    subclassId: kit.id,
-    subclassName: kit.name,
+    ...(kit ? { subclassId: kit.id, subclassName: kit.name, kitLevel: heroKitLevel(component) } : {}),
     level: component.level,
     maxLevel: HERO_MAX_LEVEL,
     xp: component.xp,
     xpThreshold: heroXpThreshold(component.level),
     xpToNext: component.level < HERO_MAX_LEVEL ? heroXpCost(component.level) : 0,
-    kitLevel: heroKitLevel(component),
     pendingStatChoices: [...component.pendingStatChoices],
     statChoices: component.statChoices.map((choice) => ({ ...choice })),
     stats: {
@@ -136,8 +155,10 @@ export function heroHudLines(session: MapSession): Array<[string, string]> {
   return [
     ['Уровень', `${view.level} / ${view.maxLevel}${pending}`],
     ['XP', xp],
-    ['Класс', `${view.className} · ${view.subclassName}`],
-    ['Набор', `kit ${view.kitLevel}${view.ascended ? ' · Трансцендент' : ''}`],
+    ['Класс', view.subclassName ? `${view.className} · ${view.subclassName}` : view.className],
+    ...(view.kitLevel !== undefined
+      ? [['Набор', `kit ${view.kitLevel}${view.ascended ? ' · Трансцендент' : ''}`] as [string, string]]
+      : []),
     ['Атака / защита / скорость', `${view.stats.attack} / ${view.stats.defense} / ${view.stats.speed.toFixed(2)}`],
   ];
 }

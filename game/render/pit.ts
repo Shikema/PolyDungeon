@@ -310,7 +310,12 @@ function setOutlineScale(line: THREE.LineLoop, footprint: PitFootprint, factor =
   }
 }
 
-export function updatePitVisual(visual: PitVisual, presentation: PitPresentation, timeMs: number): void {
+export function updatePitVisual(
+  visual: PitVisual,
+  presentation: PitPresentation,
+  timeMs: number,
+  noFlashing = false,
+): void {
   const { zone, footprint } = presentation;
   const centerX = footprint.kind === 'rect' ? (footprint.minX + footprint.maxX) / 2 : footprint.x;
   const centerY = footprint.kind === 'rect' ? (footprint.minY + footprint.maxY) / 2 : footprint.y;
@@ -331,11 +336,11 @@ export function updatePitVisual(visual: PitVisual, presentation: PitPresentation
       rim - 0.025,
       rim - depth + (Math.max(0, zone.liquid.depth) / canonicalDepth) * depth,
     );
-    const wave = Math.sin(timeMs / 180 + centerX * 0.7 + centerY * 0.4) * 0.012;
+    const wave = noFlashing ? 0 : Math.sin(timeMs / 180 + centerX * 0.7 + centerY * 0.4) * 0.012;
     visual.liquid.visible = true;
     visual.liquid.position.y = surface + wave;
     setSurfaceScale(visual.liquid, footprint, 0.94);
-    visual.liquidMaterial.opacity = 0.78 + Math.sin(timeMs / 240) * 0.05;
+    visual.liquidMaterial.opacity = noFlashing ? 0.78 : 0.78 + Math.sin(timeMs / 240) * 0.05;
     visual.liquidEdge.visible = true;
     visual.liquidEdge.position.y = surface + wave + 0.012;
     setOutlineScale(visual.liquidEdge, footprint, 0.94);
