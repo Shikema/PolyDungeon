@@ -59,6 +59,23 @@
       .reference-content ul { margin: 6px 0; padding-left: 20px; }
       .reference-content code { color: #93c5fd; }
 
+      /* Post-death choices are a modal, not a tap-to-restart overlay. */
+      .death-screen { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(2, 6, 23, .78); }
+      .death-card { width: min(560px, 100%); max-height: calc(100dvh - 32px); overflow: auto; padding: 22px; color: #e5e7eb; background: rgba(15, 23, 42, .98); border: 1px solid #f87171; border-radius: 16px; box-shadow: 0 18px 60px #000a; }
+      .death-card h1 { margin: 0 0 6px; color: #fca5a5; font-size: clamp(28px, 6vw, 42px); letter-spacing: .08em; }
+      .death-card h2 { margin: 0 0 12px; color: #fbbf24; font-size: 20px; }
+      .death-card p { color: #cbd5e1; font-size: 13px; line-height: 1.45; }
+      .death-actions, .death-restart-actions { display: grid; gap: 9px; margin-top: 18px; }
+      .death-actions button, .death-restart-actions button { min-height: 46px; padding: 10px 14px; color: #e5e7eb; background: #1e293b; border: 1px solid #64748b; border-radius: 9px; font-weight: 700; }
+      .death-actions button:hover, .death-restart-actions button:hover { border-color: #fbbf24; background: #334155; }
+      .death-actions #death-restart { color: #111827; background: #fbbf24; border-color: #fbbf24; }
+      .death-restart-actions { padding-top: 14px; border-top: 1px solid #334155; }
+      .death-log-list { display: grid; gap: 8px; margin: 0; }
+      .death-log-row { display: grid; grid-template-columns: minmax(105px, .8fr) minmax(0, 1.4fr); gap: 10px; padding-bottom: 7px; border-bottom: 1px solid #263449; }
+      .death-log-row dt { color: #94a3b8; font-size: 12px; }
+      .death-log-row dd { margin: 0; color: #f8fafc; font-size: 13px; overflow-wrap: anywhere; }
+      .death-log-empty { color: #fcd34d; }
+
       /* Manual base-stat choices live in the play HUD, never in ability controls. */
       .stat-choice { position: fixed; top: 10px; right: 10px; z-index: 30; width: min(310px, calc(100vw - 20px)); padding: 13px; color: #e5e7eb; background: rgba(15, 23, 42, .96); border: 1px solid #fbbf24; border-radius: 12px; box-shadow: 0 8px 30px #0007; }
       .stat-choice h2 { margin: 0 0 5px; color: #fbbf24; font-size: 16px; }
@@ -67,6 +84,19 @@
       .stat-choice-buttons button { min-height: 54px; padding: 6px 4px; color: #e5e7eb; background: #1e293b; border: 1px solid #64748b; border-radius: 7px; font-size: 12px; font-weight: 700; }
       .stat-choice-buttons button:hover { border-color: #fbbf24; background: #334155; }
       .stat-choice-buttons small { display: block; margin-top: 4px; color: #93c5fd; font-weight: 400; }
+
+      /* Room-clear acquisition is a choice of reward, never an ability hotkey. */
+      .room-reward { position: fixed; inset: 0; z-index: 35; display: grid; place-items: center; padding: 16px; background: rgba(2, 6, 23, .62); }
+      .room-reward-card { width: min(760px, 100%); max-height: calc(100dvh - 32px); overflow: auto; padding: 18px; color: #e5e7eb; background: rgba(15, 23, 42, .98); border: 1px solid #fbbf24; border-radius: 14px; box-shadow: 0 18px 60px #0009; }
+      .room-reward-card h2 { margin: 0 0 6px; color: #fbbf24; font-size: 20px; }
+      .room-reward-card p { margin: 0 0 14px; color: #cbd5e1; font-size: 13px; line-height: 1.45; }
+      .room-reward-offers { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+      .room-reward-offer { min-height: 126px; padding: 12px; text-align: left; color: #e5e7eb; background: #1e293b; border: 1px solid #64748b; border-radius: 10px; }
+      .room-reward-offer:hover, .room-reward-offer:focus-visible { border-color: #fbbf24; background: #334155; outline: none; }
+      .room-reward-offer strong, .room-reward-offer small, .room-reward-offer span { display: block; }
+      .room-reward-offer strong { margin-bottom: 7px; color: #f8fafc; font-size: 15px; overflow-wrap: anywhere; }
+      .room-reward-offer small { margin-bottom: 8px; color: #93c5fd; font-size: 11px; line-height: 1.35; }
+      .room-reward-offer span { color: #cbd5e1; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 
       @media (max-width: 760px) {
         .class-grid, .subclass-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -84,6 +114,14 @@
         .hud-line[data-hud-key="Run"] { display: none; }
         .hint { bottom: 6px; font-size: 10px; }
         .stat-choice { top: auto; bottom: 64px; right: 8px; width: min(290px, calc(100vw - 16px)); }
+        .room-reward { padding: 8px; }
+        .room-reward-card { max-height: calc(100dvh - 16px); padding: 12px; }
+        .room-reward-card h2 { font-size: 17px; }
+        .room-reward-offers { grid-template-columns: 1fr; gap: 7px; }
+        .room-reward-offer { min-height: 0; padding: 9px; }
+        .death-screen { padding: 8px; }
+        .death-card { max-height: calc(100dvh - 16px); padding: 15px; }
+        .death-log-row { grid-template-columns: 1fr; gap: 2px; }
         .class-card { min-height: 112px; padding: 10px; }
         .class-card strong { font-size: 16px; }
         .subclass-card { min-height: 82px; }
@@ -233,7 +271,38 @@
         </div>
       </section>
     </div>
+    <div id="death-menu" class="death-screen" role="dialog" aria-modal="true" aria-labelledby="death-title" hidden>
+      <section class="death-card">
+        <header>
+          <h1 id="death-title">YOU DIED</h1>
+          <p>Choose what to do next. The current run is paused.</p>
+        </header>
+        <div id="death-main-view">
+          <div class="death-actions">
+            <button id="death-restart" class="menu-button" type="button">Restart</button>
+            <button id="death-view-log" class="menu-button" type="button">View death log</button>
+            <button id="death-exit" class="menu-button" type="button">Exit to menu</button>
+          </div>
+          <div id="death-restart-choices" hidden>
+            <div class="death-restart-actions">
+              <p>Restart with the same hero or choose a different hero.</p>
+              <button id="death-same-hero" class="menu-button" type="button">Same hero</button>
+              <button id="death-different-hero" class="menu-button" type="button">Different hero</button>
+              <button id="death-restart-back" class="menu-button" type="button">Back</button>
+            </div>
+          </div>
+        </div>
+        <div id="death-log-view" hidden>
+          <h2>Death log</h2>
+          <div id="death-log-content"></div>
+          <div class="death-actions">
+            <button id="death-log-back" class="menu-button" type="button">Back</button>
+          </div>
+        </div>
+      </section>
+    </div>
     <div id="stat-choice" class="stat-choice" role="group" aria-label="Выбор характеристики" hidden></div>
+    <div id="room-reward" class="room-reward" role="group" aria-labelledby="room-reward-title" hidden></div>
     <script src="./bundle.js"></script>
   </body>
 </html>

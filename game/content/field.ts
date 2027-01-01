@@ -11,7 +11,7 @@
 import type { AbilityDef, ActorDef, BossPatternAi, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
 import type { ProjectileDef } from '../../engine/core/projectile.js';
 import type { Obstacle } from '../../engine/sim/world.js';
-import { CURSE_BLESS_STATUSES } from './statuses.js';
+import { CURSE_BLESS_STATUSES, Q8_STATUSES } from './statuses.js';
 import { SKILL_ABILITIES, SKILL_PROJECTILES } from './skills.js';
 import { HERO_BASIC_ABILITY_IDS } from './hero-basic-abilities.js';
 
@@ -307,6 +307,7 @@ export const FIELD_STATUSES: StatusDef[] = [
   // Perfect dodge (Q8): +30% speed and an instant attack-cooldown refund.
   { id: 'adrenaline', kind: 'buff', durationMs: 2000, modifiers: { speedMult: 1.3 } },
   ...CURSE_BLESS_STATUSES,
+  ...Q8_STATUSES,
 ];
 
 const FIELD_BASE_ABILITIES: AbilityDef[] = [

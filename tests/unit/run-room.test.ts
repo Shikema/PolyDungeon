@@ -8,8 +8,10 @@ import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import {
   createRunSession,
   createReleaseRunSession,
+  chooseRoomReward,
   chooseRunDoor,
   isRunDoorLocked,
+  syncRoomReward,
   stepRunSession,
   tickRunSession,
 } from '../../game/run-session.js';
@@ -45,6 +47,14 @@ function defeatRunEnemies(session: MapSession): void {
       }));
     }
   }
+}
+
+function claimReleaseReward(session: MapSession): void {
+  const reward = syncRoomReward(session);
+  if (reward?.status !== 'pending') return;
+  const offer = reward.offers[0];
+  assert.ok(offer);
+  assert.equal(chooseRoomReward(session, offer.catalogId).ok, true);
 }
 
 function assertOppositeArrival(
@@ -116,6 +126,7 @@ test('release start reuses authored tutorial dummies and preserves later release
     }
 
     defeatRunEnemies(session);
+    claimReleaseReward(session);
     assert.equal(chooseRunDoor(session, 'right').ok, true);
     assert.equal(session.run?.roomCounter, 1);
     assert.notEqual(session.run?.currentPresetId, 'tutorial');
@@ -181,6 +192,7 @@ test('run layout: same seed and door route reproduce rooms, actors and layout RN
 test('release transition scales live room actors by the new room difficulty', () => {
   const session = createReleaseRunSession(42);
   defeatRunEnemies(session);
+  claimReleaseReward(session);
   assert.equal(chooseRunDoor(session, 'right').ok, true);
   assert.equal(session.run?.roomCounter, 1);
   const difficulty = releaseRoomDifficulty(2);

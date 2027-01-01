@@ -192,12 +192,16 @@ export interface BossController {
   /** Arena echo modifier: every 2nd successful main cast is duplicated into the background slot. */
   echoEverySecondCast: boolean;
   /**
-   * Stagger (Q8): multiplies the CURRENT pattern's recovery when it opens the
-   * punish window (1 = normal). The field session drops it to 0.75 on a
-   * stagger (a second stagger in the same window to 0.5625); consumed by the
-   * first recovery that starts.
+   * Stagger (Q8): multiplies the current recovery while a punish stun is active
+   * (1 = normal). The Q8 observer sets it to 0.75 on the third punish hit.
    */
   recoveryCut: number;
+  /** Direct player hits counted in the current recovery/punish window. */
+  punishHitCount: number;
+  /** Serializable identity of that window; changed when a new recovery opens. */
+  punishWindowKey: string | null;
+  /** One stagger per recovery window; reset when a new window opens. */
+  punishStaggered: boolean;
   /** Successful main casts started so far (drives the echo parity). */
   mainCastCount: number;
   /** Deferred transition (requested while an attack or phase shift was in progress). */
@@ -326,6 +330,9 @@ export function createBossController(world: World, opts: CreateBossControllerOpt
     parallelThreats: opts.parallelThreats ?? false,
     echoEverySecondCast: opts.echoEverySecondCast ?? false,
     recoveryCut: 1,
+    punishHitCount: 0,
+    punishWindowKey: null,
+    punishStaggered: false,
     mainCastCount: 0,
     pendingPhase: null,
     phaseTransitionMs: opts.phaseTransitionMs ?? 0,
@@ -663,6 +670,12 @@ export function resetBossFight(world: World, controller: BossController, pipelin
     boss.vel.y = 0;
     boss.phase = controller.phaseLess ? undefined : controller.initialPhase;
     boss.invulnerable = false;
+    if (boss.components.statuses?.some((status) => status.statusId === 'staggered')) {
+      pipeline.resolveEvent(
+        world,
+        statusRemoveEvent({ sourceId: controller.bossId, targetId: boss.id, statusId: 'staggered' }),
+      );
+    }
     if (boss.components.abilities) {
       boss.components.abilities.cooldowns = {};
       delete boss.components.abilities.cast;
@@ -684,6 +697,9 @@ export function resetBossFight(world: World, controller: BossController, pipelin
   }
   controller.mainCastCount = 0;
   controller.recoveryCut = 1;
+  controller.punishHitCount = 0;
+  controller.punishWindowKey = null;
+  controller.punishStaggered = false;
   // Shared perception/flow knowledge belongs to the fight: forget it on reset.
   clearPerception(world);
   clearFlowField(world);
@@ -1034,12 +1050,15 @@ function tryStartAttack(
 }
 
 /**
- * True while the boss carries a punish stun: an active status with speedMult 0
- * and damageTakenMult > 1 (content-defined, e.g. a `staggered` status). While
- * staggered, tickBoss keeps both slots empty — the boss neither casts nor recovers.
+ * True while the controlled actor carries a punish stun: an active status with
+ * speedMult 0 and damageTakenMult > 1 (content-defined, e.g. a `staggered`
+ * status). While staggered, tickBoss freezes both slots — the actor neither
+ * casts nor recovers. Q8 scope: this applies to mobs and elites only; bosses
+ * are immune to the punish stagger and never freeze through it.
  */
 export function isBossStaggered(world: World, controller: BossController): boolean {
   const boss = world.actors.get(controller.bossId);
+  if (!boss || boss.kind === 'boss') return false; // Q8: bosses are stagger-immune
   const statuses = boss?.components.statuses;
   if (!statuses) return false;
   return statuses.some(
@@ -1214,11 +1233,11 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
   }
   faceFirstPlayer(world, boss);
 
-  // 0a. Punish stun (Q8 stagger): both slots are emptied and the boss stays down
-  //     until the status expires (its timer ticks in the simulation step).
+  // 0a. Punish stun (Q8 stagger, mobs/elites only — bosses are immune): freeze the
+  //     current recovery slots while the status ticks. They are NOT discarded; the
+  //     shortened recovery resumes after the stun, preserving the punish-window
+  //     state and save/load continuity.
   if (isBossStaggered(world, controller)) {
-    controller.attack = null;
-    controller.backgroundAttack = null;
     boss.invulnerable = false;
     return;
   }
@@ -1311,6 +1330,12 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     }
   }
   syncCasterInvulnerability(boss, controller);
+  if (!isPunishWindow(controller)) {
+    controller.recoveryCut = 1;
+    controller.punishHitCount = 0;
+    controller.punishWindowKey = null;
+    controller.punishStaggered = false;
+  }
 }
 
 /**
@@ -1383,6 +1408,10 @@ function detonate(
     for (const actor of world.actors.values()) {
       if (!actor.alive || actor.team !== 'player') continue;
       const inDanger = isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat);
+      // Q9 execution is cover-aware as well as ordinary opt-in boss damage. A
+      // blocking obstacle between the cast origin and the target prevents the hit;
+      // execution remains a separate event and is never converted to damage.
+      if (segmentBlocked(world.obstacles, state.origin, actor.pos, 0)) continue;
       // The execute event carries the full context; the pipeline re-validates it
       // (boss/elite source, phase match for phased actors, inDangerZone flag).
       pipeline.resolveEvent(

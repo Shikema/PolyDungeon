@@ -1,8 +1,9 @@
 // tests/unit/q5-q8.test.ts
 // Q5 shrinking arena (phase-3 lava ring), Q6 charge-lane spikes + temporary
 // funnel walls (with knockback), Q7 arena modifiers (elemental surge /
-// slippery floor / echo), Q8 perfect dodge (boss stagger postponed to the
-// abilities engine), plus minion multi-obstacle navigation regressions and
+// slippery floor / echo), Q8 perfect dodge and boss stagger immunity (mobs/elites
+// are covered by tests/unit/stagger.test.ts),
+// plus minion multi-obstacle navigation regressions and
 // long-range hook coverage (corner campers).
 
 import { test } from 'node:test';
@@ -233,23 +234,28 @@ test('q7: echo duplicates every 2nd main cast into the background slot', () => {
 // Q8 — stagger + perfect dodge
 // ---------------------------------------------------------------------------
 
-test('q8: stagger is postponed — punish hits no longer stun the boss', () => {
+test('q8: field boss is immune to punish stagger', () => {
   const s = createField();
-  // The staggered status is not part of the field content any more (it returns
-  // with the abilities engine — see PolyDungeon_PLAN.md).
-  assert.equal(s.defs.statuses.tryGet('staggered'), undefined, 'no staggered status in field content');
+  assert.ok(s.defs.statuses.tryGet('staggered'), 'Q8 status is registered in field content');
   s.ctl.forceNextPattern = 'cleave';
-  s.player.pos = { x: s.boss.pos.x - 3.5, y: s.boss.pos.y };
-  stepField(s, idle);
-  // Sit in melee through the punish window: hits land, but no stagger follows.
-  let guard = 0;
-  while (guard++ < 400) {
-    s.player.pos = { x: s.boss.pos.x - 2, y: s.boss.pos.y };
-    stepField(s, idle);
-    if (s.ctl.attack !== null && s.ctl.attack.stage === 'recovery' && guard > 200) break;
+  armCourt(s);
+  const attack = s.ctl.attack;
+  assert.ok(attack, 'forced cleave started');
+  attack.stage = 'recovery';
+  attack.stageElapsedMs = 0;
+  s.ctl.backgroundAttack = null;
+  s.attackCooldownMs = 999; // isolate the explicit pipeline hits from auto-attack
+
+  for (let hit = 0; hit < 3; hit += 1) {
+    s.pipe.resolveEvent(s.world, damageEvent({
+      sourceId: 'player', targetId: 'boss', damageType: 'physical', amount: 1, abilityId: 'slash',
+    }));
   }
-  assert.equal(isBossStaggered(s.world, s.ctl), false, 'boss is not staggered by punish hits');
-  assert.equal(s.ctl.recoveryCut, 1, 'recovery timing untouched');
+  assert.equal(s.ctl.punishHitCount, 0, 'bosses do not accumulate punish hits');
+  assert.equal(s.ctl.recoveryCut, 1, 'boss recovery is never cut');
+  assert.equal(isBossStaggered(s.world, s.ctl), false, 'boss is stagger-immune');
+  assert.equal(s.boss.components.statuses?.some((st) => st.statusId === 'staggered') ?? false, false);
+  assert.strictEqual(s.ctl.attack, attack, 'boss recovery is untouched');
 });
 
 test('minions: adjutant navigates around the south pillar to a player behind it', () => {

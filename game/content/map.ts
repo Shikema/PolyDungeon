@@ -18,7 +18,7 @@ import {
   FIELD_SUMMONS,
 } from './field.js';
 import { WORLD_BIPED, WORLD_CRAWLER, WORLD_FLYER, WORLD_QUADRUPED } from './skeletons.js';
-import { CURSE_BLESS_STATUSES } from './statuses.js';
+import { CURSE_BLESS_STATUSES, Q8_STATUSES } from './statuses.js';
 import { basicAi } from './ai.js';
 import { HERO_BASIC_ABILITY_IDS } from './hero-basic-abilities.js';
 
@@ -149,6 +149,7 @@ export const MAP_COMBAT_STATUSES: StatusDef[] = [
     ],
   },
   ...MAP_CURSE_BLESS_STATUSES,
+  ...Q8_STATUSES,
 ];
 
 /** Legacy map/field balance surface remains byte-for-byte compatible. Enemy
@@ -164,6 +165,7 @@ export const MAP_STATUSES: StatusDef[] = [
     tick: { everyMs: 1000, amount: 2, damageType: 'magical' },
   },
   ...CURSE_BLESS_STATUSES,
+  ...Q8_STATUSES,
 ];
 
 export const MAP_PLAYER_ATTACK_RANGE = 1.7;

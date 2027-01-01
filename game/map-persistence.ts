@@ -27,6 +27,7 @@ import { createBossController } from '../engine/sim/boss.js';
 import { addActor, removeActor } from '../engine/sim/world.js';
 import {
   createMapSession,
+  ensureMapSessionObservation,
   instrumentMapPipeline,
   mapAiControllerSettings,
   restoreCanonicalMapActor,
@@ -441,6 +442,7 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
   }
   session.main.flags = { playerDead: !player.alive || player.hp <= 0, won: session.main.flags.won };
   normalizeSkillset(player, session.main.defs);
+  ensureMapSessionObservation(session);
   return session;
 }
 

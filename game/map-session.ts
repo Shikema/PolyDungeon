@@ -34,6 +34,7 @@ import {
   type CreateBossControllerOptions,
 } from '../engine/sim/boss.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
+import { instrumentBossStagger } from '../engine/sim/stagger.js';
 import { tickEnemyAbilityAI } from '../engine/sim/enemy-abilities.js';
 import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engine/sim/pulls.js';
@@ -76,6 +77,11 @@ import { tickStressRoom } from './stress-runtime.js';
 import { MAP_LOAD_RADIUS } from './chunk-loading.js';
 import type { StressRoomState } from './content/stress.js';
 import type { RunState } from './run-state.js';
+import {
+  ensureMapSessionDeathLog,
+  recordMapSessionDeath,
+  type DeathCombatObservation,
+} from './death-log.js';
 import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
 import {
   BOSS_ARENA_SPAWN,
@@ -272,8 +278,11 @@ function initialZoneRuntime(content: MapContent): MapZoneRuntime[] {
   return content.zones.map(() => ({ active: false, timerMs: 0 }));
 }
 
+export type MapPipelineObserver = (observation: DeathCombatObservation) => void;
+
 interface PipelineInstrumentation {
   heroUnlocks?: HeroUnlockTracker;
+  observers: Set<MapPipelineObserver>;
 }
 
 const instrumentedPipelines = new WeakMap<CombatPipeline, PipelineInstrumentation>();
@@ -292,13 +301,15 @@ function resultSourceId(result: CombatResult): string | undefined {
 export function instrumentMapPipeline(
   pipe: CombatPipeline,
   heroUnlocks?: HeroUnlockTracker,
+  observer?: MapPipelineObserver,
 ): CombatPipeline {
   const existing = instrumentedPipelines.get(pipe);
   if (existing) {
     if (heroUnlocks) existing.heroUnlocks = heroUnlocks;
+    if (observer) existing.observers.add(observer);
     return pipe;
   }
-  const state: PipelineInstrumentation = { heroUnlocks };
+  const state: PipelineInstrumentation = { heroUnlocks, observers: new Set(observer ? [observer] : []) };
   instrumentedPipelines.set(pipe, state);
   const resolve = pipe.resolveEvent;
   pipe.resolveEvent = (world, event) => {
@@ -315,9 +326,38 @@ export function instrumentMapPipeline(
       rewardHeroEnemyKill(player, pipe.definitions, target);
       state.heroUnlocks?.recordKill(target.defId);
     }
+    for (const observe of state.observers) {
+      observe({ world, event, result, target, source: eventSource, wasAlive });
+    }
     return result;
   };
   return pipe;
+}
+
+const sessionObservers = new WeakMap<MapSession, MapPipelineObserver>();
+
+/**
+ * Attach death attribution to every pipeline owned by a run session. The observer is
+ * stable per session, so repeated room/arena ticks do not wrap a pipeline twice.
+ */
+export function ensureMapSessionObservation(session: MapSession): void {
+  let observer = sessionObservers.get(session);
+  if (!observer) {
+    observer = (observation) => recordMapSessionDeath(session, observation);
+    sessionObservers.set(session, observer);
+  }
+  instrumentBossStagger(session.pipe, (world) => {
+    const arena = activeMapArena(session);
+    if (arena && session.pipe === arena.pipe) return [arena.ctl];
+    return [...session.aiControllers.values()].filter((controller) => world.actors.has(controller.bossId));
+  });
+  instrumentMapPipeline(session.pipe, session.heroUnlocks, observer);
+  const arena = activeMapArena(session);
+  if (arena) {
+    instrumentBossStagger(arena.pipe, () => [arena.ctl]);
+    instrumentMapPipeline(arena.pipe, session.heroUnlocks, observer);
+  }
+  ensureMapSessionDeathLog(session);
 }
 
 export interface CreateMapSessionOptions {
@@ -609,6 +649,7 @@ function resolveMapEvents(session: MapSession, events: readonly MapEvent[]): voi
 
 /** Advance one fixed step in either the canonical map or a retained arena. */
 export function stepMapSession(session: MapSession, commands: readonly InputCommand[]): void {
+  ensureMapSessionObservation(session);
   const arena = activeMapArena(session);
   if (arena) {
     instrumentMapPipeline(arena.pipe, session.heroUnlocks);
@@ -706,6 +747,7 @@ function activateArena(session: MapSession, id: MapArenaId, field: FieldSession)
     won: field.flags.won,
     bossDead: field.flags.bossDead,
   };
+  ensureMapSessionObservation(session);
 }
 
 /** Enter a retained boss/elite arena directly; no old scene transition is involved. */
@@ -744,6 +786,7 @@ export function leaveMapArena(session: MapSession): void {
   session.attackCooldownMs = session.main.attackCooldownMs;
   session.flags = { ...session.main.flags, playerDead: !isAlive(session.player) };
   session.main.flags = { ...session.flags };
+  ensureMapSessionObservation(session);
 }
 
 /** The controller exposed by debug UI in either the map or a retained arena. */
