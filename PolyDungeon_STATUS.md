@@ -89,14 +89,17 @@ reward economy в этом increment не реализованы.
 | Session JSON persistence | **LIVE** | explicit map terrain/chunk ownership/loading, canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
 | Non-melee projectile combat | **PARTIAL / LIVE (replacement map)** | automatic `arc_bolt` fallback and authored frost/surge/tempest projectiles use swept hits, obstacles, lifetime/range and combat events; broader projectile design remains open |
 | Passive owned skills | **PARTIAL / LIVE (map debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
+| Summon limits | **PARTIAL / LIVE (authored enemy encounters)** | Optional per-owner/per-ability/per-spec active-summon caps are enforced by the shared summon/encounter paths; absence means unlimited, zero disables a summoning source, and death releases active slots. `enemySpawnLimit`/`enemySpawned` remains a separate global encounter budget. Cap identity and budget state survive save/restore; final content coverage and balance are still open. |
+| Settings / feedback / accessibility | **PARTIAL / LIVE (menu, input and map/field views)** | `polydungeon.settings.v1` persists audio, haptics, `invertControls` and `normal`/`no-flashing`. Browser feedback uses the audio/haptics preferences; inverted movement applies to keyboard/touch including dodge. `no-flashing` suppresses rapid actor/telegraph pulses while retaining static zones and text hints. Browser smoke verifies the bounded behavior; final visual/accessibility acceptance and the narrow-viewport recheck remain open. |
 | Ability catalog / deterministic offers | **ENGINE_ONLY** | immutable catalog metadata and seeded weighted offer generation are covered by unit tests and registered in map/field definitions; no live reward UI or production acquisition is wired |
 | Ability generator / own roster | **ENGINE_ONLY** | six authored blueprints expand into deterministic definitions; legacy hook/vortex pull and anchor immobilize are runtime-tested, duplicate active attackType values are rejected, and no production reward path is wired |
-| Class/subclass ability structure | **ENGINE_ONLY** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique subclass bindings, each with 1 persistent passive + 2 short + 1 ultimate; four base attacks are separate. Kits, hero actors, class-change state and deterministic scheduling are registered/tested, but every subclass binding is `combat: false` metadata: mechanics, acquisition, rewards and controls remain unimplemented. `PolyDungeon_CLASS_ABILITY_DESIGN.md` remains the design source. |
-| Hero ability core / basic feedback | **PARTIAL / LIVE (legacy basic feedback); ENGINE_ONLY (kit scheduler)** | `hero_abilities` binds existing hero abilities by actor definition, reuses deterministic targeting/cooldowns and the combat pipeline, and adds only a bounded serializable ring/pulse in Canvas2D and Three.js. The new 64-kit scheduler plans metadata without combat casts; the 64 kit mechanics, acquisition and enemy abilities remain unimplemented |
-| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. Exact balance and final ascension design remain provisional. The 64 subclass bindings are still metadata only. |
+| Player subclass ability structure | **ENGINE_ONLY / DESIGN_ONLY** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique player-facing subclass bindings, each with 1 persistent passive + 2 short + 1 ultimate. Kits, hero actors, class-change state and deterministic scheduling are registered/tested, but every player-facing binding remains `combat: false` metadata: player subclass combat mechanics, general production skill acquisition/rewards and controls are not implemented or approved. The separate authored unlock prototype only gates subclass selection. `PolyDungeon_CLASS_ABILITY_DESIGN.md` remains the design source. |
+| Enemy-only subclass adaptations / unlock encounters | **PARTIAL / LIVE (replacement map release encounters)** | `game/content/subclass-enemy-content.ts` defines 48 enemy-only active abilities (3 per 16 kits), with projectiles, statuses, summons and support effects. `game/content/subclass-unlocks.ts` adds 64 authored unlock actors (3 mobs + 1 named boss per kit). The map loop uses the shared ability AI/encounter pipeline. Release ordinary mobs use only this ability AI; legacy basic pattern mobs remain debug-only, while boss/elite pattern controllers are retained. Numeric values and full content/balance acceptance remain provisional and open. These enemy adaptations do not enable player subclass combat. |
+| Hero ability core / basic feedback | **PARTIAL / LIVE (replacement-map basic-attack integration); ENGINE_ONLY (64-kit player scheduler)** | Four broad classes have automatic class-specific basic attacks through the existing ability/combat pipeline in the replacement map; the retained field has the same adapter wired, but map/field manual acceptance and independent coverage of every class remain open. No ability buttons are added. The 64-kit player scheduler still plans metadata without combat casts; its player mechanics, general acquisition and controls remain unimplemented. |
+| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs and subclass unlock prototype)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. The first release room reuses the authored 1–3 stationary tutorial dummies; subsequent rooms retain release encounter generation and rotate through authored unlock encounters. Qualifying player-side kills advance one persistent counter per subclass and unlock it at the provisional two-kill threshold. This is not general production acquisition economy or final ascension design; player-facing subclass combat remains metadata-only. |
 | Legacy abilities/upgrades review | **DESIGN_ONLY** | `PolyDungeon_LEGACY_ABILITY_REVIEW.md` maps the attached old inventory to the current 16 kits and audits the 12 persistent upgrades; proposals are not approved runtime changes |
 | Iterative class skillset drafts | **DESIGN_ONLY** | `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` contains Warrior, Mage, Rogue and Demonologist base-kit drafts, user corrections and **16 proposed ascension ideas**. Those complete mechanics, unlock rules and the proposed 50-level cap remain unapproved. The separate level-30 +1-tier/current-kit mesh is an explicitly provisional runtime prototype in the menu and reference, not approval of the draft. |
-| Pregame menu / resume / save deletion | **LIVE** | `game/menu.ts` provides four class cards, achievement-gated future kits without invented criteria, settings/reference views, «В бой!» and a same-session Escape/resume path. Direct/debug starts do not save. Save deletion requires two confirmations and preserves the independent `polydungeon.hero-profile.v1` achievements/subclass unlocks. |
+| Pregame menu / resume / save deletion | **PARTIAL / LIVE (menu/resume; unlock prototype)** | `game/menu.ts` provides four class cards, an explicit base-only start, authored unlock-gated subclass cards with kill progress, settings/reference views, «В бой!» and a same-session Escape/resume path. Direct/debug starts do not save. Save deletion requires two confirmations and preserves the independent `polydungeon.hero-profile.v1` achievements/subclass unlocks. Unlock criteria and balance are still labelled provisional; unlocked-selection and full menu acceptance remain open. |
 | Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain with authored level costs; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
 ## 4. Уже реализовано
@@ -174,9 +177,10 @@ reward economy в этом increment не реализованы.
 
 ### Hero progression and class-selected runs — PARTIAL / LIVE
 
-- The pregame menu explicitly selects one of four broad classes and its base kit; future subclass
-  cards stay disabled until an achievement unlock exists. No subclass unlock criterion or live
-  subclass combat mechanic has been invented.
+- The pregame menu explicitly selects one of four broad classes and starts base-only. Subclass
+  cards stay disabled until an authored unlock exists; the current prototype uses qualifying
+  player-side kills against any of the three named mobs or the named boss for each subclass.
+  Enemy-only adaptations do not enable player-facing subclass combat mechanics.
 - `engine/sim/hero-progression.ts` and `engine/core/hero_progression.ts` implement serializable
   XP/level/stat-choice state, fixed XP rewards, the triangular cost curve, automatic ability tiers,
   same-kit synchronization, real-switch base reset and save/restore. Pending stat choices gate
@@ -185,14 +189,15 @@ reward economy в этом increment не реализованы.
   A level-30 prototype adds one effective tier only to current-kit abilities and selects a themed
   primitive mesh. It does not wire the 16 ascension ideas or settle transfer rules between kits.
 - Release encounters are generated without a room cap, target at most 100 combat enemies, permit at
-  most one boss/elite and scale HP by `1 + (roomNumber - 1) * 0.10`. Hazards and other non-combat
-  spawns do not consume the combat budget. Initial placement and later summons share counters that
-  survive save/restore; merchants remain neutral-only.
+  most one boss/elite and scale HP by `1 + (roomNumber - 1) * 0.10`. The opening room reuses the
+  authored 1–3 stationary tutorial dummies so the player can adapt; later rooms keep the release
+  encounter ramp. Hazards and other non-combat spawns do not consume the combat budget. Initial
+  placement and later summons share counters that survive save/restore; merchants remain neutral-only.
 - Direct/test/debug entry does not create a save. «В бой!» starts a release run; Escape opens the
   menu and «Вернуться в забег» resumes the exact unsaved session. Save deletion is double-confirmed
   and leaves hero achievements/profile unlocks intact.
 
-### Hero kit structural core — ENGINE_ONLY
+### Hero kit structural core — ENGINE_ONLY (player-facing)
 
 - `game/content/hero-kits.ts` contains **16 kits / 64 unique subclass abilities** across Warrior,
   Rogue, Mage and Demonologist. Every kit preserves the authored **1 passive + 2 short-cooldown
@@ -202,12 +207,59 @@ reward economy в этом increment не реализованы.
   cooldown planning and automatic-cast dispatch through the existing ability pipeline. Class
   changes replace only the current kit's short/ultimate membership, preserve owned kit passives
   and global skillset state, reset class-bound cooldowns and serialize through world JSON.
-- All 64 subclass bindings are explicitly **`combat: false`**. They are inspectable scheduler
-  metadata, not live damage/status/projectile/summon mechanics and not approved numeric balance.
-  No new buttons, hotkeys, acquisition, reward or enemy-AI path was added.
+- All 64 player-facing subclass bindings are explicitly **`combat: false`**. They are inspectable
+  scheduler metadata, not live player damage/status/projectile/summon mechanics and not approved
+  numeric balance. Player-facing buttons, hotkeys, general production acquisition/rewards and
+  combat controls remain unimplemented; the separate authored unlock prototype, enemy-only
+  adaptations and unlock progression are documented below.
 - Focused roster/scheduler tests cover the complete roster, authored corrections, metadata-only
   execution boundaries, deterministic targeting/cooldowns, corpse-targeted point abilities,
   class changes/persistence and planning for every kit.
+
+### Enemy-only subclass adaptations and unlock progression — PARTIAL / LIVE
+
+- `game/content/subclass-enemy-content.ts` provides **48 enemy-only active abilities**: two short
+  abilities and one ultimate for each of the 16 authored kits. They use the existing ability,
+  projectile, status, summon and support-effect pipelines and are available to enemy actors that
+  explicitly opt into `ai.profile: 'abilities'`.
+- `game/content/subclass-unlocks.ts` defines **64 unlock actors**: three uniquely named mobs and
+  one named boss for every subclass. Release rooms route through these encounters; bosses combine
+  the authored ability set with the existing hybrid pattern controller. Ordinary release mobs use
+  only the authored hero-ability AI; legacy basic pattern mobs are debug-only. Boss/elite pattern
+  controllers remain intact. Ordinary mobs, elites and bosses have provisional playtest HP values
+  (70 / 105 / 900 respectively).
+- The map session registers this content and ticks the shared enemy ability AI and encounter AI.
+  Qualifying player-side lethal hits advance one persistent counter per subclass; any of its three
+  mobs or its named boss counts once, and the provisional two-kill threshold unlocks the subclass
+  in the independent `polydungeon.hero-profile.v1` profile. Room transitions retain the tracker.
+- This is **not** player subclass combat: the 64 player-facing bindings remain `combat: false`.
+  Enemy numeric values, unlock balance, final ascension rules, general production acquisition
+  economy and human acceptance remain open.
+
+### Broad-class automatic basic attacks — PARTIAL / LIVE
+
+- Warrior, Rogue, Mage and Demonologist each have a live automatic class-specific basic attack in
+  the replacement map, using the existing ability/combat pipeline. The retained field has the same
+  adapter wired, but field-specific manual acceptance is still required.
+- These are automatic basic attacks, separate from the 64 metadata-only subclass bindings. No
+  ability buttons or directional inputs were added; their numeric values are provisional.
+
+### Summon limits and `no-flashing` accessibility — PARTIAL / LIVE
+
+- Optional summon caps are per owner and per ability/spec, with stable identity for authored waves.
+  Absence means unlimited; an explicit zero disables that summoning source; death releases active
+  slots. Cap and pending-wave state survive world/session save round trips.
+- The separate global `enemySpawnLimit`/`enemySpawned` encounter budget remains independent of
+  ability caps. Hazards and other non-combat spawns do not consume that combat budget.
+- `polydungeon.settings.v1` persists `audio`, `haptics`, `invertControls` and `normal` / `no-flashing`.
+  Browser feedback uses the audio/haptics preferences; inverted movement applies to keyboard and
+  touch input, including dodge direction. The bounded `no-flashing` presentation mode removes rapid
+  actor and telegraph pulses while retaining static zones and text hints; unit and browser checks
+  cover this behavior. Final visual/accessibility acceptance and the narrow-viewport overflow
+  recheck remain open.
+- Touch input keeps the existing movement and DODGE behavior. No unrequested touch-side
+  `swapControls` / `setSwapped` preference or live swapped-input wiring was added; `invertControls`
+  is a separate persisted preference.
 
 ### Инфраструктура и визуал
 
@@ -270,8 +322,9 @@ reward economy в этом increment не реализованы.
 после него более широкие системы.
 
 **Текущий следующий шаг после этого increment:** P1 production acquisition economy на основе
-готового ability catalog/offers и generated roster. Balance/abuse review продолжится числовым tuning
-и ручным playthrough; Deep AI remains a separate P3 milestone and is not started.
+готового ability catalog/offers и generated roster. Авторный subclass-unlock prototype — отдельный
+meta-progression route, а не готовая general loot/reward economy. Balance/abuse review продолжится
+числовым tuning и ручным playthrough; Deep AI remains a separate P3 milestone and is not started.
 
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
@@ -290,10 +343,12 @@ reward economy в этом increment не реализованы.
 ### P1 — закрыть balance/economy, не расширять engine вслепую
 
 1. **Production acquisition economy:** определить, как player получает skills вне manual
-   debug pads; текущий vertical slice не означает готовую loot/reward систему.
+   debug pads; текущий vertical slice и subclass-unlock counters не означают готовую loot/reward
+   систему.
 2. **Balance/abuse review:** recipe costs, burning cap and boss/elite engagement profiles
-   зафиксированы и проверены. Осталось согласовать authored damage/status/modifier values
-   и cooldowns по ручному playthrough; engine limits уже enforced.
+   зафиксированы и проверены. Осталось согласовать authored damage/status/modifier values,
+   enemy unlock stats и cooldowns по ручному playthrough; engine limits уже enforced. Live
+   summon-cap и `no-flashing` behavior также требуют manual acceptance.
 3. **Q8 stagger:** принять решение и либо реализовать автоматическое правило, либо
    зафиксировать `DEFERRED`; perfect dodge уже готов.
 4. **Q9 LOS scope:** решить, оставить opt-in для `bolt_hit`/`hook_hit` или расширять
@@ -362,38 +417,84 @@ reward economy в этом increment не реализованы.
 - Save/restart/load during active projectiles and owned-skill progression: levels, origin/depth,
   cooldowns, craft count and remaining projectile flight must continue correctly. Explicitly
   verify that a v1 scene save is reset with a notice rather than adapted.
+- Release unlock encounters: verify the three named mobs and named boss, one qualifying kill per
+  target, the shared per-subclass counter, the two-kill unlock threshold and persistence across
+  room transitions and save deletion. This does not accept player-facing subclass mechanics.
+- Summon limits and `no-flashing`: verify an authored cap in a live encounter, an unlimited default,
+  the independent global spawn budget, and static zones/hints without rapid pulses. Recheck the
+  previously observed 2 px narrow-viewport overflow after the CSS adjustment.
 
-> **Status:** automated unit coverage for the skill slice and browser map/projectile/persistence
-> checks have passed, but a human manual playthrough is still required before marking this
-> gameplay slice fully accepted.
+> **Status:** automated unit coverage for the skill slice, enemy-only adaptations, summon limits
+> and browser map/projectile/persistence checks have passed, but a human manual playthrough is
+> still required before marking the gameplay slice fully accepted. Player-facing subclass mechanics,
+> final balance/visual acceptance and production acquisition economy remain open.
 
 ## 8. Текущая проверка
 
 На момент обновления документа:
 
-- `npm test` — **463/463** unit tests passed, including hero progression/XP/stat-choice/switch-back/
-  ascension-tier/save-restore regressions, release encounter and summon-budget limits, the 16-kit/
-  64-binding structural roster, deterministic scheduler/class-change/corpse-targeting regressions,
-  canonical/compact chunk geometry, timed elevation and pit/restore, deterministic combat and AI replay,
-  projectile and owned-skill persistence, P1 recipe/status/controller balance regressions, deterministic
-  ability-pool offers, living-enemy door gating, opposite-side arrivals, physical entry and save/load.
+- `npm test` — **516/516** unit tests passed, including the release opening tutorial and ordinary-mob
+  hero-ability AI regressions, hero progression/XP/stat-choice/switch-back/ascension-tier/save-restore regressions, release
+  encounter and summon-budget limits, the 16-kit/64-binding player-facing structural roster,
+  enemy-only subclass abilities and AI, authored unlock
+  encounters/counters, summon caps and unlimited defaults, `no-flashing` settings/view behavior,
+  deterministic scheduler/class-change/corpse-targeting regressions, canonical/compact chunk geometry,
+  timed elevation and pit/restore, deterministic combat and AI replay, projectile and owned-skill
+  persistence, P1 recipe/status/controller balance regressions, deterministic ability-pool offers,
+  living-enemy door gating, opposite-side arrivals, physical entry and save/load.
 - `npm run typecheck` — passed.
-- `npm run build` — passed (`release/polydungeon.html`, approximately **931 KB**; ignored artifact).
+- `npm run build` — passed (`release/polydungeon.html`, **1,021,486 bytes**, approximately **997 KB**;
+  ignored artifact).
 - `LD_LIBRARY_PATH=/tmp/al2023/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} npm run test:browser` —
-  **42/42** browser checks passed with the sandbox NSS/NSPR library workaround. Coverage includes
+  **46/46** browser checks passed with the sandbox NSS/NSPR library workaround. Coverage includes
   explicit class selection, locked future kits, settings/reference, release start, same-session Escape/
-  resume, double-confirmed deletion with profile preservation, existing map/projectile/persistence flows
-  and Space dodge. Repeated earlier runs had an intermittent dodge failure; the final sequences passed,
-  but that input issue is not claimed as root-caused or permanently fixed.
-- `git diff --check` — passed. No manual human playthrough or final balance/visual acceptance is claimed.
+  resume, double-confirmed deletion with profile preservation, `no-flashing` persistence and static
+  presentation, existing map/projectile/persistence flows and Space dodge. Repeated earlier runs had
+  an intermittent dodge failure; the current sequences passed, but that input issue is not claimed as
+  root-caused or permanently fixed.
+- `git diff --check` — passed. A manual mage check found the legacy basic-pattern release mob issue;
+  the roster fix is covered by automated regressions, but a fresh manual mage/balance acceptance and
+  final visual acceptance remain open.
+- Open verification: the previously observed **2 px narrow-viewport overflow recheck**, player-facing
+  subclass mechanics, final ascension rules and production acquisition economy remain unfinished.
 - The prior deterministic 65-step stress comparison retained SHA-256
   `6938e7f32c228957b28fe8f7d4d1b4fe5934958ad05b02277c1518b1d16da2b9`; it was not rerun for this
-  metadata-only increment.
+  documentation-only sync.
 
 Числа в старых документах являются историческими снимками, а не текущим контрактом.
 
 ## 9. Changelog
 
+Записи ниже — исторические снимки increments; актуальные статусы, границы и открытые пункты
+находятся в разделах 3–8.
+
+- **2026-12-30 — release enemy AI roster:** исправлено смешение AI-контрактов в release rooms.
+  Обычные release-мобы теперь используют только authored hero abilities; legacy basic pattern mobs
+  убраны из release pool и остаются debug-only. Boss/elite pattern controllers сохранены. Manual mage
+  check выявил problem, добавлена integration regression для ordinary-mob AI и special patterns.
+  Проверки: **516/516 unit**, **46/46 browser**, typecheck, production build и `git diff --check`.
+  Fresh manual mage/balance acceptance остаётся открытым.
+- **2026-12-30 — release onboarding:** первая release-комната теперь использует authored tutorial:
+  1–3 стационарных манекена без AI-контроллера вместо генерации обычного release-отряда. Следующие
+  комнаты сохраняют текущую release-формулу и difficulty ramp. Добавлена deterministic regression
+  для начального roster, transitions и последующего counts. Проверки: **515/515 unit**, **46/46 browser**,
+  typecheck, production build и `git diff --check`. Ручной balance acceptance остаётся открытым.
+- **2026-12-30 — enemy-only subclass encounters / progression prototype:** добавлены 48 enemy-only
+  active abilities, 64 authored unlock actors (три моба и именной босс на сабкласс), shared enemy
+  ability/encounter AI в replacement map и release rooms, а также persistent per-subclass kill counters
+  с предварительным порогом `requiredKills = 2`. Четыре базовых класса получают автоматические
+  basic attacks через существующий combat pipeline. Player-facing 64 subclass bindings остаются
+  `combat: false`; числовые значения enemy, player mechanics, production acquisition economy,
+  финальный ascension design и баланс не закрыты.
+- **2026-12-30 — summon limits and `no-flashing`:** добавлены optional per-owner/per-ability/per-spec
+  summon caps с unlimited default, explicit zero и release slots на death; глобальный
+  `enemySpawnLimit`/`enemySpawned` остаётся отдельным бюджетом. Добавлен persisted `no-flashing`
+  режим, убирающий rapid pulses, но сохраняющий static zones и hints; также синхронизированы
+  persisted audio/haptics/invertControls и browser feedback. Touch-side `swapControls` /
+  `setSwapped` не добавлен. Reproducible Chromium setup записан в `BROWSER_TESTING.md`.
+  Проверки: **514/514 unit**, **46/46 browser**, typecheck, production build (**997 KB**) и
+  `git diff --check`. Manual playthrough, final balance/visual acceptance и narrow-viewport
+  overflow recheck остаются открытыми.
 - **2026-12-30 — hero progression/release:** добавлены явный выбор четырёх классов перед запуском,
   achievement-gated future subclass cards без выдуманных критериев, XP/уровни/автоматические tier и
   ручные стат-выборы, same-kit synchronization и real-switch reset, save/restore, release HP scaling,

@@ -117,10 +117,11 @@ export function runDoorEntrySpawn(
 }
 
 /**
- * The initial tutorial retains its authored presentation and encounter data on
- * the compact run grid. Later rooms deliberately do not inherit its labels,
- * gameplay zones, cover or water pit: a door transition replaces the world rather
- * than leaving the previous map underneath this one.
+ * In test mode, the initial tutorial retains its authored presentation on the
+ * compact run grid. Later rooms deliberately do not inherit its labels, gameplay
+ * zones, cover or water pit: a door transition replaces the world rather than
+ * leaving the previous map underneath this one. Release mode keeps the seeded
+ * presentation even when its opening encounter reuses the tutorial actors.
  */
 export function roomContent(preset: RoomPreset, roomId: string, mode: 'test' | 'release' = 'test'): MapContent {
   const tutorial = preset.kind === 'tutorial' && mode === 'test';
@@ -167,12 +168,11 @@ const FORMATION: readonly Vec2[] = [
 
 const MOB_DEFS = ['trial_guard', 'trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler', 'training_dummy'] as const;
 
-/** Release rooms rotate through the authored unlock encounters instead of relying
- * on a rare random drop. Test-mode authored rooms keep their original roster. */
-const RELEASE_MOB_DEFS: readonly string[] = [
-  ...MOB_DEFS,
-  ...SUBCLASS_UNLOCK_REQUIREMENTS.flatMap((requirement) => requirement.mobs.map((mob) => mob.defId)),
-];
+/** Release ordinary mobs use only authored unlock encounters and their hero-ability AI.
+ * Legacy basic pattern mobs remain available to test-mode authored rooms and debug spawning. */
+const RELEASE_MOB_DEFS: readonly string[] = SUBCLASS_UNLOCK_REQUIREMENTS.flatMap(
+  (requirement) => requirement.mobs.map((mob) => mob.defId),
+);
 
 export function unlockRequirementForRoom(roomNumber: number): SubclassUnlockRequirement {
   if (!Number.isSafeInteger(roomNumber) || roomNumber < 1) {
@@ -233,12 +233,15 @@ function releaseFormationSpec(defId: string, index: number, hpMultiplier: number
 }
 
 /**
- * Release encounters are intentionally independent of the authored test preset
- * counts. A room has 1–100 enemies, at most one boss/elite, and later rooms have
- * both more enemies (up to the cap) and higher HP difficulty. Thus even a
- * 99-ordinary + boss room yields only 119 XP under the release reward rules.
+ * The first release room reuses the authored tutorial encounter so players can
+ * adapt to stationary dummies. Later release encounters are intentionally
+ * independent of the authored test preset counts. A room has 1–100 enemies, at
+ * most one boss/elite, and later rooms have both more enemies (up to the cap)
+ * and higher HP difficulty. Thus even a 99-ordinary + boss room yields only
+ * 119 XP under the release reward rules.
  */
 export function releaseRoomActorSpecs(preset: RoomPreset, rng: RNG, roomNumber: number): RoomActorSpec[] {
+  if (preset.kind === 'tutorial' && roomNumber === 1) return roomActorSpecs(preset, rng);
   const difficulty = releaseRoomDifficulty(roomNumber);
   if (preset.kind === 'merchant') return [releaseFormationSpec('room_merchant', 0, difficulty, false)];
   const unlock = unlockRequirementForRoom(roomNumber);
