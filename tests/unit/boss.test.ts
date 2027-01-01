@@ -277,6 +277,20 @@ test('Q9: persistent boss damage ticks also respect cover', () => {
   assert.ok(run(false) < 100, 'the open-line persistent zone still damages');
 });
 
+test('Q9: boss execution is cover-aware even without an ordinary damage LOS flag', () => {
+  const run = (withCover: boolean): boolean => {
+    const s = makeSetup({ playerPos: { x: 30, y: 0 } });
+    if (withCover) {
+      s.world.obstacles = [{ id: 'cover', minX: 15, maxX: 25, minY: -5, maxY: 5 }];
+    }
+    tickBossFor(s, T.novaTelegraph + 10);
+    return s.player.alive;
+  };
+
+  assert.equal(run(true), true, 'cover prevents the execution hit');
+  assert.equal(run(false), false, 'the same execution lands with a clear line');
+});
+
 // ---------------------------------------------------------------------------
 // §6.3 — recovery creates a usable counterattack window
 // ---------------------------------------------------------------------------

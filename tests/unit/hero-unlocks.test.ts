@@ -27,7 +27,7 @@ import {
   recordSubclassKill,
   subclassUnlockAchievementId,
 } from '../../game/hero-unlocks.js';
-import { chooseRunDoor, createReleaseRunSession } from '../../game/run-session.js';
+import { chooseRoomReward, chooseRunDoor, createReleaseRunSession, syncRoomReward } from '../../game/run-session.js';
 import { createRNG } from '../../engine/core/rng.js';
 import { releaseRoomActorSpecs, roomPresetById } from '../../game/content/rooms.js';
 
@@ -192,6 +192,11 @@ test('room transitions retain the same persistent unlock tracker', () => {
       }));
     }
   }
+  const reward = syncRoomReward(session);
+  assert.equal(reward?.status, 'pending');
+  const offer = reward?.offers[0];
+  assert.ok(offer);
+  assert.equal(chooseRoomReward(session, offer.catalogId).ok, true);
   assert.equal(chooseRunDoor(session, 'right').ok, true);
   assert.equal(session.heroUnlocks, tracker);
 });

@@ -1,6 +1,7 @@
 // Deterministic generation of PolyDungeon's own ability roster.
-// Generated definitions are content data; explicit acquisition is tested separately
-// from production reward economy, which remains unwired.
+// Generated definitions are content data; explicit acquisition is tested separately.
+// Ordinary release room offers consume this roster through the room-reward integration;
+// the generator itself still creates no drops, currencies, or reward entity.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

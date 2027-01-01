@@ -2,8 +2,17 @@
 // dependencies so layout and save regressions can run in pure Node.
 
 import type { MapRect } from '../engine/core/map.js';
+import type { AbilityOffer } from '../engine/core/ability-pool.js';
+import type { DeathLogEntry } from './death-log.js';
 
 export type RunDoorDirection = 'north' | 'right' | 'south' | 'left';
+
+/** Serializable, room-scoped acquisition reward. Offers are snapshots, not live skill state. */
+export interface RunRoomReward {
+  roomId: string;
+  offers: AbilityOffer[];
+  status: 'pending' | 'claimed';
+}
 
 export interface RunDoor {
   id: string;
@@ -34,6 +43,21 @@ export interface RunState {
   roomDoors: Record<string, RunDoor[]>;
   /** Entry-edge latch, restored with the run so loading cannot retrigger a door. */
   doorOccupancy: Record<string, boolean>;
+  /** Current ordinary release room's offer choice; absent in test mode and special rooms. */
+  roomReward?: RunRoomReward;
+  /** Latest lethal attribution for the death menu; optional in older v2 snapshots. */
+  deathLog?: DeathLogEntry;
+}
+
+/** Return the reward belonging to the current room, never a reward from an unloaded room. */
+export function currentRunRoomReward(state: RunState | undefined): RunRoomReward | undefined {
+  const reward = state?.roomReward;
+  return reward && state && reward.roomId === state.currentRoomId ? reward : undefined;
+}
+
+export function pendingRunRoomReward(state: RunState | undefined): RunRoomReward | undefined {
+  const reward = currentRunRoomReward(state);
+  return reward?.status === 'pending' && reward.offers.length > 0 ? reward : undefined;
 }
 
 export function cloneRunState(state: RunState): RunState {
@@ -48,7 +72,7 @@ export function cloneRunState(state: RunState): RunState {
 export function normalizeRunState(state: RunState): RunState {
   const doors = Array.isArray(state.doors) ? state.doors : [];
   const currentRoomId = state.currentRoomId;
-  return {
+  const normalized: RunState = {
     ...state,
     mode: state.mode === 'release' ? 'release' : 'test',
     path: Array.isArray(state.path) ? state.path : [currentRoomId],
@@ -61,4 +85,19 @@ export function normalizeRunState(state: RunState): RunState {
       : { [currentRoomId]: JSON.parse(JSON.stringify(doors)) as RunDoor[] },
     doorOccupancy: state.doorOccupancy && typeof state.doorOccupancy === 'object' ? state.doorOccupancy : {},
   };
+  const reward = state.roomReward;
+  const status = reward?.status === 'pending' || reward?.status === 'claimed' ? reward.status : undefined;
+  if (reward && status && reward.roomId === currentRoomId && Array.isArray(reward.offers)) {
+    const offers = JSON.parse(JSON.stringify(reward.offers)) as AbilityOffer[];
+    // An empty pending reward is a resolved room, not a soft-lock. Normal generation
+    // also uses this status when no catalog entry is eligible.
+    normalized.roomReward = {
+      roomId: reward.roomId,
+      offers,
+      status: status === 'pending' && offers.length === 0 ? 'claimed' : status,
+    };
+  } else {
+    delete normalized.roomReward;
+  }
+  return normalized;
 }

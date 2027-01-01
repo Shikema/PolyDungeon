@@ -1,6 +1,7 @@
 // Global ability catalog and deterministic offer-pool foundation.
-// These tests use plain definitions and actor-owned runtime state only; no reward
-// entity, currency, room reward, or new input control is introduced.
+// These tests use plain definitions and actor-owned runtime state only. The separate
+// ordinary release room reward integration is covered by room-reward.test.ts; this
+// suite does not introduce currencies, drops, or ability activation controls.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -13,6 +13,7 @@ import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { activeAttacks, createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
 import { tickEnemyAbilityAI } from '../engine/sim/enemy-abilities.js';
+import { instrumentBossStagger } from '../engine/sim/stagger.js';
 import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
@@ -181,6 +182,7 @@ export function createField(options: FieldOptions = {}): FieldSession {
     fixedPhase: elite ? 'phase_1' : undefined,
     echoEverySecondCast: elite ? false : modifier?.echo === true,
   });
+  instrumentBossStagger(pipe, () => [ctl]);
 
   if (modifier?.slippery) world.slippery = true;
   return {

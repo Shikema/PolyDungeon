@@ -33,9 +33,12 @@ import { applyTerrainAction, type TerrainAction } from './terrain-controls.js';
 import { createStressRoom } from './map-stress.js';
 import { createPerformanceMonitor, type PerformanceTelemetry } from './performance.js';
 import type { StressRoomOptions } from './content/stress.js';
-import { chooseRunDoor, createReleaseRunSession, createRunSession, stepRunSession } from './run-session.js';
-import type { RunDoorDirection } from './run-state.js';
+import { chooseRoomReward, chooseRunDoor, createReleaseRunSession, createRunSession, stepRunSession } from './run-session.js';
+import { pendingRunRoomReward, type RunDoorDirection } from './run-state.js';
 import { createMainMenu, createStatChoiceController, type HeroSelection, type MainMenuController } from './menu.js';
+import { createRoomRewardController } from './room-reward-ui.js';
+import { createDeathMenu } from './death-menu.js';
+import { ensureMapSessionDeathLog } from './death-log.js';
 import {
   applyHeroClassToSession,
   chooseSessionStat,
@@ -126,6 +129,8 @@ function main(): void {
   let runMode: 'test' | 'release' = 'release';
   let selectedHero: HeroSelection | undefined;
   let menu: MainMenuController | undefined;
+  let deathMenu: ReturnType<typeof createDeathMenu> | undefined;
+  let deathHeroSelection = false;
   const frameMonitor = createPerformanceMonitor();
   let lastFrameAt: number | undefined;
   let paused = false;
@@ -301,6 +306,8 @@ function main(): void {
     selectedHero = { ...selection };
     runMode = mode;
     menuResumeActive = false;
+    deathHeroSelection = false;
+    deathMenu?.close();
     normalSession = null;
     applyHeroClassToSession(session, selection.classId, selection.subclassId, { reset: true });
     gameplayActive = true;
@@ -348,6 +355,8 @@ function main(): void {
       ensureSessionHeroProgression(session);
       gameplayActive = true;
       menuResumeActive = false;
+      deathHeroSelection = false;
+      deathMenu?.close();
       menu?.close();
       showNotice('Сессия v2 загружена: карта, арены, класс и прогрессия восстановлены.', 'info');
       return true;
@@ -405,10 +414,11 @@ function main(): void {
     if (hudMsg) hudMsg.textContent = view.hud.msg;
 
     if (overlay) {
-      if (gameplayActive && session.flags.playerDead) overlay.textContent = 'YOU DIED — tap here / R to restart.';
+      if (gameplayActive && session.flags.playerDead) overlay.textContent = 'YOU DIED';
       else if (gameplayActive && session.flags.won) overlay.textContent = 'AREA CLEAR — tap here / R to restart.';
       else overlay.textContent = '';
       overlay.style.display = overlay.textContent ? 'block' : 'none';
+      overlay.style.pointerEvents = gameplayActive && session.flags.playerDead && deathMenu?.isOpen() ? 'none' : 'auto';
     }
   }
 
@@ -419,6 +429,45 @@ function main(): void {
       return;
     }
     startRun(selection, runMode, seed);
+  }
+
+  function restartSameHero(): void {
+    deathHeroSelection = false;
+    restart();
+  }
+
+  function chooseDifferentHero(): void {
+    if (!session.flags.playerDead) return;
+    deathHeroSelection = true;
+    gameplayActive = false;
+    menuResumeActive = false;
+    acc = 0;
+    // Keep the death dialog behind the hero picker. Starting a run closes both;
+    // exiting the picker leaves the death dialog available underneath.
+    menu?.open();
+    menu?.showMessage('Выберите другого героя для нового забега.');
+  }
+
+  function exitToMenu(): void {
+    deathHeroSelection = false;
+    gameplayActive = false;
+    menuResumeActive = false;
+    acc = 0;
+    deathMenu?.close();
+    menu?.open();
+    menu?.showMessage('Забег завершён. Выберите класс для нового забега.');
+  }
+
+  function syncDeathMenu(): void {
+    if (!deathMenu) return;
+    const show = gameplayActive && session.flags.playerDead && !menu?.isOpen() && !deathHeroSelection;
+    if (show) {
+      ensureMapSessionDeathLog(session);
+      if (!deathMenu.isOpen()) deathMenu.open();
+    } else if (!session.flags.playerDead || (!gameplayActive && !deathHeroSelection)) {
+      deathMenu.close();
+    }
+    deathMenu.refresh();
   }
 
   function currentView(): ViewState {
@@ -445,9 +494,17 @@ function main(): void {
     return (session.player.components.heroProgression?.pendingStatChoices.length ?? 0) > 0;
   }
 
+  function hasPendingRoomReward(): boolean {
+    return pendingRunRoomReward(session.run) !== undefined;
+  }
+
+  function hasPendingChoice(): boolean {
+    return hasPendingStatChoice() || hasPendingRoomReward();
+  }
+
   function stepOnce(cmd: InputCommand): void {
-    if (!gameplayActive || menu?.isOpen() || paused || session.flags.playerDead || session.flags.won) return;
-    if (hasPendingStatChoice()) return;
+    if (!gameplayActive || menu?.isOpen() || deathMenu?.isOpen() || paused || session.flags.playerDead || session.flags.won) return;
+    if (hasPendingChoice()) return;
     const previousPlayerHp = session.player.hp;
     stepRunSession(session, [cmd]);
     if (cmd.dodge) feedback.play('dodge');
@@ -644,25 +701,26 @@ function main(): void {
   function frame(now: number): void {
     const frameMs = lastFrameAt === undefined ? 0 : now - lastFrameAt;
     lastFrameAt = now;
-    if (gameplayActive && !menu?.isOpen() && !hasPendingStatChoice()) acc += scaleElapsedTime(now - last, simSpeed);
+    if (gameplayActive && !menu?.isOpen() && !deathMenu?.isOpen() && !hasPendingChoice()) acc += scaleElapsedTime(now - last, simSpeed);
     else acc = 0;
     last = now;
 
     let steps = 0;
     const simulationStarted = performance.now();
     const maxSteps = 30 * Math.max(1, simSpeed);
-    while (acc >= FIXED_STEP_MS && steps < maxSteps && !hasPendingStatChoice()) {
+    while (acc >= FIXED_STEP_MS && steps < maxSteps && !hasPendingChoice() && !deathMenu?.isOpen()) {
       acc -= FIXED_STEP_MS;
       steps += 1;
       stepOnce(currentCommand());
     }
-    if (hasPendingStatChoice()) acc = 0;
+    if (hasPendingChoice() || deathMenu?.isOpen()) acc = 0;
     if (steps > 0 && acc > FIXED_STEP_MS) acc %= FIXED_STEP_MS;
     const simulationMs = performance.now() - simulationStarted;
 
     let viewMs = 0;
     let renderMs = 0;
     try {
+      syncDeathMenu();
       updateChunkCoverage();
       const viewStarted = performance.now();
       const view = currentView();
@@ -672,6 +730,7 @@ function main(): void {
       renderer.render(view);
       debug.refresh(view);
       statChoices.refresh();
+      roomRewardChoices.refresh();
       renderMs = performance.now() - renderStarted;
     } catch (err) {
       showNotice(`Ошибка рендера: ${err instanceof Error ? err.message : String(err)}`);
@@ -688,6 +747,10 @@ function main(): void {
       toggleDebug();
       return;
     }
+    if (event.key === 'Escape' && deathMenu?.isOpen()) {
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape') {
       if (menu?.isOpen() && menuResumeActive) {
         event.preventDefault();
@@ -700,7 +763,7 @@ function main(): void {
         return;
       }
     }
-    if (menu?.isOpen()) return;
+    if (menu?.isOpen() || deathMenu?.isOpen()) return;
     const terrainAction = TERRAIN_KEYS[event.key];
     const editing = event.target instanceof HTMLInputElement
       || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement;
@@ -727,18 +790,22 @@ function main(): void {
     overlayEl.style.pointerEvents = 'auto';
     overlayEl.addEventListener('pointerdown', (event) => {
       event.stopPropagation();
-      if (gameplayActive) restart();
+      if (!gameplayActive) return;
+      if (session.flags.playerDead) deathMenu?.open();
+      else if (session.flags.won) restart();
     });
   }
   touch.onTap(() => {
-    if (gameplayActive && (session.flags.playerDead || session.flags.won)) restart();
+    if (!gameplayActive) return;
+    if (session.flags.playerDead) deathMenu?.open();
+    else if (session.flags.won) restart();
   });
   touch.onDodge(() => {
     touchDodgeRequested = true;
   });
 
   menu = createMainMenu({
-    onStart: (selection) => startRun(selection, 'release'),
+    onStart: (selection) => startRun(selection, deathHeroSelection ? runMode : 'release'),
     onContinue: () => {
       if (!loadGame()) menu?.showMessage('Не удалось продолжить: сохранение отсутствует или повреждено.');
     },
@@ -755,10 +822,31 @@ function main(): void {
     getSettings: () => settings,
     setSettings: updateSettings,
   });
+  deathMenu = createDeathMenu({
+    getLog: () => ensureMapSessionDeathLog(session),
+    onSameHero: restartSameHero,
+    onDifferentHero: chooseDifferentHero,
+    onExit: exitToMenu,
+  });
   const statChoices = createStatChoiceController(
     () => session,
     (stat) => {
       if (chooseSessionStat(session, stat)) saveGame();
+    },
+  );
+  const roomRewardChoices = createRoomRewardController(
+    () => session,
+    (catalogId) => {
+      const result = chooseRoomReward(session, catalogId);
+      if (!result.ok) {
+        showNotice(result.reason ?? 'Не удалось выбрать награду.', 'info');
+        return;
+      }
+      kb.clear();
+      touchDodgeRequested = false;
+      acc = 0;
+      // Saving remains explicit through the existing save controls. The claimed
+      // room state is serialized with the run whenever the player saves.
     },
   );
   menu.open();
@@ -771,6 +859,7 @@ function main(): void {
       start(options?: { classId: HeroClassId; subclassId?: string; mode?: 'test' | 'release'; seed?: number }): boolean;
       openMenu(): void;
       chooseStat(stat: HeroStatId): boolean;
+      chooseReward(catalogId: string): boolean;
       getProgression(): ReturnType<typeof heroProgressionView>;
       startStressRoom(options?: StressRoomOptions): boolean;
       exitStressRoom(): void;
@@ -811,6 +900,7 @@ function main(): void {
     },
     openMenu,
     chooseStat: (stat) => chooseSessionStat(session, stat),
+    chooseReward: (catalogId) => chooseRoomReward(session, catalogId).ok,
     getProgression: () => heroProgressionView(session),
     startStressRoom,
     exitStressRoom,

@@ -35,7 +35,13 @@ async function debugClick(page, text) {
 }
 
 try {
-  const browser = await chromium.launch();
+  // PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH allows a locally provided Chromium build
+  // when the Playwright browser cache/CDN is unavailable in the sandbox.
+  const browser = await chromium.launch({
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+      : {}),
+  });
   const page = await browser.newPage({ viewport: { width: 420, height: 860 }, hasTouch: true, isMobile: true });
   const errors = [];
   page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`));
@@ -591,6 +597,201 @@ try {
     && runSaveLoad.pathLength === 2 && runSaveLoad.routeLength === 1
     && runSaveLoad.blocked === false && runSaveLoad.blockedRoom === runSaveLoad.loadedRoom,
   'v2 save/load restores seeded room path, doors, locks and RNG state');
+
+  await page.evaluate(() => window.__pd.start({ classId: 'warrior', mode: 'release', seed: 42 }));
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    for (const actor of [...session.world.actors.values()]) {
+      if (actor.team === 'enemy' && actor.alive && actor.hp > 0) {
+        session.pipe.resolveEvent(session.world, {
+          kind: 'damage', sourceId: 'browser-reward-test', targetId: actor.id,
+          damageType: 'pure', amount: actor.hp + 1,
+        });
+      }
+    }
+  });
+  await page.waitForFunction(() => document.getElementById('room-reward')?.hidden === false);
+  const rewardUi = await page.evaluate(() => {
+    const pd = window.__pd;
+    const reward = pd.session.run?.roomReward;
+    return {
+      status: reward?.status,
+      count: document.querySelectorAll('#room-reward .room-reward-offer').length,
+      ids: [...document.querySelectorAll('#room-reward .room-reward-offer')].map((button) => button.dataset.offerId),
+      savedIds: reward?.offers.map((offer) => offer.catalogId) ?? [],
+      blocked: pd.chooseDoor('right'),
+      room: pd.session.run?.currentRoomId,
+    };
+  });
+  ok(rewardUi.status === 'pending' && rewardUi.count === 3
+    && rewardUi.ids.length === 3 && rewardUi.ids.every((id, index) => id === rewardUi.savedIds[index])
+    && rewardUi.blocked === false && rewardUi.room,
+  'room-clear HUD shows three seeded reward choices and blocks the door until acquisition');
+
+  const pendingRewardRestore = await page.evaluate(() => {
+    const pd = window.__pd;
+    const expected = JSON.stringify(pd.session.run?.roomReward);
+    pd.save();
+    pd.restart();
+    pd.load();
+    return {
+      same: JSON.stringify(pd.session.run?.roomReward) === expected,
+      status: pd.session.run?.roomReward?.status,
+      count: pd.session.run?.roomReward?.offers.length ?? 0,
+    };
+  });
+  await page.waitForFunction(() => document.getElementById('room-reward')?.hidden === false);
+  ok(pendingRewardRestore.same && pendingRewardRestore.status === 'pending' && pendingRewardRestore.count === 3,
+    'v2 save/load restores the pending room offers without rerolling them');
+
+  const rewardClaim = await page.evaluate(() => {
+    const pd = window.__pd;
+    const reward = pd.session.run?.roomReward;
+    const offer = reward?.offers[0];
+    const button = offer
+      ? document.querySelector(`#room-reward [data-offer-id="${offer.catalogId}"]`)
+      : null;
+    button?.click();
+    return {
+      id: offer?.catalogId,
+      skillId: offer?.skillId,
+      level: offer?.level,
+      status: pd.session.run?.roomReward?.status,
+      ownedLevel: offer ? pd.session.player.components.skillset?.skills[offer.skillId]?.level : undefined,
+      hidden: document.getElementById('room-reward')?.hidden,
+    };
+  });
+  await page.waitForFunction(() => document.getElementById('room-reward')?.hidden === true);
+  const rewardDoor = await page.evaluate(() => window.__pd.chooseDoor('right'));
+  ok(rewardClaim.id && rewardClaim.status === 'claimed' && rewardClaim.ownedLevel === rewardClaim.level
+    && rewardClaim.hidden === true && rewardDoor === true,
+  'clicking one reward acquires exactly its offered level, hides the choice and opens the door');
+
+  const deathSetup = await page.evaluate(() => {
+    const pd = window.__pd;
+    pd.start({ classId: 'warrior', mode: 'release', seed: 42 });
+    const session = pd.session;
+    const source = [...session.world.actors.values()].find((actor) => actor.team === 'enemy' && actor.alive);
+    session.player.hp = 1;
+    session.pipe.resolveEvent(session.world, {
+      kind: 'damage', sourceId: source?.id ?? 'browser-death', targetId: 'player',
+      damageType: 'physical', amount: 9999, abilityId: 'slash',
+    });
+    return {
+      dead: session.flags.playerDead === true,
+      sourceId: source?.id ?? null,
+      log: session.run?.deathLog ?? null,
+      time: session.world.timeMs,
+    };
+  });
+  await page.waitForFunction(() => document.getElementById('death-menu')?.hidden === false);
+  const deathDialog = await page.evaluate(() => ({
+    mainVisible: document.getElementById('death-main-view')?.hidden === false,
+    logHidden: document.getElementById('death-log-view')?.hidden === true,
+    choicesHidden: document.getElementById('death-restart-choices')?.hidden === true,
+    time: window.__pd.session.world.timeMs,
+  }));
+  await page.waitForTimeout(250);
+  const deathTimeAfter = await page.evaluate(() => window.__pd.session.world.timeMs);
+  ok(deathSetup.dead && deathSetup.log?.cause === 'damage' && deathSetup.log?.sourceId === deathSetup.sourceId
+    && deathSetup.log?.level === 1 && typeof deathSetup.log?.xp === 'number'
+    && deathDialog.mainVisible && deathDialog.logHidden && deathDialog.choicesHidden
+    && deathTimeAfter === deathDialog.time,
+  'lethal damage opens the death menu with attribution and freezes the simulation');
+
+  const deathReload = await page.evaluate(() => {
+    const pd = window.__pd;
+    pd.save();
+    const saved = localStorage.getItem('polydungeon.session.v2') !== null;
+    pd.restart();
+    pd.load();
+    return { saved, dead: pd.session.flags.playerDead === true, cause: pd.session.run?.deathLog?.cause ?? null };
+  });
+  await page.waitForFunction(() => document.getElementById('death-menu')?.hidden === false);
+  ok(deathReload.saved && deathReload.dead && deathReload.cause === 'damage',
+    'v2 save/load restores the death log and reopens the death menu');
+
+  await page.evaluate(() => document.getElementById('death-view-log')?.click());
+  const deathLogView = await page.evaluate(() => {
+    const fields = {};
+    for (const el of document.querySelectorAll('#death-log-content [data-death-field]')) {
+      fields[el.dataset.deathField] = el.dataset.deathValue;
+    }
+    return {
+      visible: document.getElementById('death-log-view')?.hidden === false,
+      mainHidden: document.getElementById('death-main-view')?.hidden === true,
+      fields,
+    };
+  });
+  ok(deathLogView.visible && deathLogView.mainHidden
+    && ['level', 'xp', 'location', 'time', 'cause', 'source'].every((key) => deathLogView.fields[key] !== undefined)
+    && deathLogView.fields.cause === 'damage',
+  'death log lists level/XP, location, time, cause and the damage source');
+
+  const sameHero = await page.evaluate(() => {
+    document.getElementById('death-log-back')?.click();
+    document.getElementById('death-restart')?.click();
+    const choicesVisible = document.getElementById('death-restart-choices')?.hidden === false;
+    const before = window.__pd.session;
+    document.getElementById('death-same-hero')?.click();
+    const session = window.__pd.session;
+    return {
+      choicesVisible,
+      newSession: session !== before,
+      alive: session.player.alive === true && session.flags.playerDead !== true,
+      heroClass: session.player.components.heroAbilities?.heroClass ?? null,
+      hidden: document.getElementById('death-menu')?.hidden === true,
+    };
+  });
+  ok(sameHero.choicesVisible && sameHero.newSession && sameHero.alive && sameHero.heroClass === 'warrior' && sameHero.hidden,
+    'Restart → Same hero starts a fresh run with the same class and closes the dialog');
+
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    session.player.hp = 0;
+    session.player.alive = false;
+  });
+  await page.waitForFunction(() => document.getElementById('death-menu')?.hidden === false);
+  const differentHero = await page.evaluate(() => {
+    document.getElementById('death-restart')?.click();
+    document.getElementById('death-different-hero')?.click();
+    return {
+      menuOpen: document.getElementById('main-menu')?.hidden === false,
+      deathOpen: document.getElementById('death-menu')?.hidden === false,
+    };
+  });
+  const differentStarted = await page.evaluate(() => {
+    const started = window.__pd.start({ classId: 'mage', mode: 'release', seed: 7 });
+    return {
+      started,
+      heroClass: window.__pd.session.player.components.heroAbilities?.heroClass ?? null,
+      deathHidden: document.getElementById('death-menu')?.hidden === true,
+      menuHidden: document.getElementById('main-menu')?.hidden === true,
+    };
+  });
+  ok(differentHero.menuOpen && differentHero.deathOpen && differentStarted.started === true
+    && differentStarted.heroClass === 'mage' && differentStarted.deathHidden && differentStarted.menuHidden,
+  'Restart → Different hero opens the hero picker and a new class run closes both overlays');
+
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    session.player.hp = 0;
+    session.player.alive = false;
+  });
+  await page.waitForFunction(() => document.getElementById('death-menu')?.hidden === false);
+  const exitState = await page.evaluate(() => {
+    document.getElementById('death-exit')?.click();
+    return {
+      menuOpen: document.getElementById('main-menu')?.hidden === false,
+      deathHidden: document.getElementById('death-menu')?.hidden === true,
+      time: window.__pd.session.world.timeMs,
+    };
+  });
+  await page.waitForTimeout(250);
+  const exitTimeAfter = await page.evaluate(() => window.__pd.session.world.timeMs);
+  ok(exitState.menuOpen && exitState.deathHidden && exitTimeAfter === exitState.time,
+    'Exit to menu closes the death dialog and leaves the run paused in the main menu');
+
   const deleteSetup = await page.evaluate(() => {
     localStorage.setItem('polydungeon.hero-profile.v1', JSON.stringify({
       version: 1, achievements: ['browser-achievement'], unlockedSubclassIds: ['war_guard'],

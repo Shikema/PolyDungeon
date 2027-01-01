@@ -33,7 +33,7 @@ import {
   releaseRoomDifficulty,
   roomPresetById,
 } from '../../game/content/rooms.js';
-import { createReleaseRunSession, chooseRunDoor } from '../../game/run-session.js';
+import { chooseRoomReward, createReleaseRunSession, chooseRunDoor, syncRoomReward } from '../../game/run-session.js';
 import type { HeroClassId } from '../../engine/core/hero_abilities.js';
 
 function heroSession(classId: HeroClassId = 'warrior', subclassId?: string) {
@@ -55,6 +55,14 @@ function kill(session: ReturnType<typeof createMapSession>, target: Actor, sourc
   session.pipe.resolveEvent(session.world, damageEvent({
     sourceId, targetId: target.id, damageType: 'pure', amount: target.hp + 1,
   }));
+}
+
+function claimReleaseReward(session: ReturnType<typeof createReleaseRunSession>): void {
+  const reward = syncRoomReward(session);
+  if (reward?.status !== 'pending') return;
+  const offer = reward.offers[0];
+  assert.ok(offer);
+  assert.equal(chooseRoomReward(session, offer.catalogId).ok, true);
 }
 
 test('release XP curve uses triangular costs and exact cumulative thresholds', () => {
@@ -365,6 +373,7 @@ test('release runs have no room cap and retain release content across transition
     for (const actor of [...session.world.actors.values()]) {
       if (actor.team === 'enemy' && actor.alive) kill(session, actor, 'test');
     }
+    claimReleaseReward(session);
     assert.equal(chooseRunDoor(session, 'right').ok, true);
   }
   assert.equal(session.run?.roomCounter, 5);

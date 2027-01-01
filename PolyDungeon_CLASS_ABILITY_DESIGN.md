@@ -1,8 +1,11 @@
 # PolyDungeon — 64 automatic class abilities
 
-**Status:** **DESIGN_ONLY**, 2026-12-30.  
-This document is a design brief for a later runtime milestone. It does not add classes,
-acquisition, rewards, currencies, controls, or live content to the current runtime.
+**Status:** **DESIGN_ONLY** for the 64 subclass abilities, 2026-12-30.
+
+This document is a design brief for the later subclass runtime milestone. It does not add
+classes, class-bound acquisition, rewards, currencies, controls, or live subclass content.
+The separate general owned-skill room-clear offer slice is documented in `PolyDungeon_STATUS.md`;
+it does not enable player subclass combat.
 
 > **Revision note (2026-12-30):** user feedback supersedes parts of this proposal: no teleport on
 > Assassin, no unbounded lifesteal/projectile synergy, and boss-only stun immunity/untargetable
@@ -47,8 +50,8 @@ are not ability controls. New trigger types, healing, shields, summons, multisho
 projectiles, blink/charge, and dynamic procs are runtime extensions, not claims that they already
 work. All numeric damage and cooldown values remain for the later balance milestone.
 
-No production class-selection UI, reward hook, drop, currency, or acquisition economy is part of
-this design.
+No production class-selection UI, class-bound reward hook, drop, currency, or acquisition economy
+is part of this design.
 
 ## 3. Воин
 
@@ -233,7 +236,7 @@ milestone needs, in bounded increments:
 3. A deterministic automatic scheduler with triggers, priorities, cooldowns, and no player ability actions.
 4. Explicit runtime support for the chosen mechanics: healing/shields, bleeding/poison, summons,
    multishot/returning projectiles, blink/charge, and automatic procs.
-5. Balance and abuse review before any production acquisition or reward hook.
+5. Balance and abuse review before any class-bound production acquisition or reward hook.
 
 A reasonable first vertical slice after this design is **Маг → Четыре стихии**: it can demonstrate
 passive persistence, deterministic elemental rotation, two automatic short abilities, one automatic
