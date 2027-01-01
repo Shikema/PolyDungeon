@@ -310,6 +310,25 @@ test('release rooms stay within 1–100 enemies and cannot rush level 30 in 2–
   assert.ok(3 * (99 + 20) < heroXpThreshold(30));
 });
 
+test('release ordinary mobs use hero abilities while boss and elite patterns remain special', () => {
+  const session = createReleaseRunSession(42);
+  for (const seed of [4, 5, 6, 10, 42]) {
+    const specs = releaseRoomActorSpecs(roomPresetById('mob'), createRNG(seed), 2);
+    for (const spec of specs) {
+      const def = session.defs.actors.get(spec.defId);
+      assert.equal(def?.ai?.profile, 'abilities', spec.defId);
+      assert.ok(def?.abilityIds?.length, spec.defId);
+      assert.equal(def?.ai?.patternIds, undefined, spec.defId);
+      assert.equal(def?.ai?.patternPool, undefined, spec.defId);
+    }
+  }
+
+  const boss = releaseRoomActorSpecs(roomPresetById('boss'), createRNG(2), 2)[0];
+  assert.equal(session.defs.actors.get(boss.defId)?.ai?.patternPool, 'boss');
+  const elite = releaseRoomActorSpecs(roomPresetById('elite'), createRNG(2), 2)[0];
+  assert.ok(session.defs.actors.get(elite.defId)?.ai?.patternIds?.length);
+});
+
 test('release summon budget includes later spawns and survives session restore', () => {
   const session = createReleaseRunSession(42);
   const initialEnemies = [...session.world.actors.values()].filter((actor) => actor.team === 'enemy').length;

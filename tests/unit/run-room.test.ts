@@ -13,7 +13,13 @@ import {
   stepRunSession,
   tickRunSession,
 } from '../../game/run-session.js';
-import { ROOM_PRESETS, releaseRoomDifficulty, roomActorSpecs, roomPresetById } from '../../game/content/rooms.js';
+import {
+  ROOM_PRESETS,
+  releaseRoomActorSpecs,
+  releaseRoomDifficulty,
+  roomActorSpecs,
+  roomPresetById,
+} from '../../game/content/rooms.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { mapSessionView } from '../../game/map-view.js';
 import { setMapSessionChunkLoadRadius, teleportMapSession, type MapSession } from '../../game/map-session.js';
@@ -87,6 +93,36 @@ test('run tutorial: seeded 1–3 stationary dummy actors, four doors, canonical 
     }
     assert.equal(session.map.actors.get(session.player.id), session.player);
   }
+});
+
+test('release start reuses authored tutorial dummies and preserves later release counts', () => {
+  for (const seed of [1, 42, 20261230, 99]) {
+    const session = createReleaseRunSession(seed);
+    const authored = roomActorSpecs(roomPresetById('tutorial'), createRNG(seed));
+    assert.equal(session.run?.mode, 'release');
+    assert.equal(session.run?.currentPresetId, 'tutorial');
+    assert.ok(session.targets.length >= 1 && session.targets.length <= 3);
+    assert.equal(session.world.actors.size, session.targets.length + 1);
+    assert.equal(session.world.enemySpawned, session.targets.length);
+    assert.deepEqual(
+      session.targets.map((actor) => ({ defId: actor.defId, pos: { x: actor.pos.x, y: actor.pos.y } })),
+      authored.map((spec) => ({ defId: spec.defId, pos: spec.pos })),
+    );
+    for (const actor of session.targets) {
+      assert.ok(actor.defId === 'tutorial_dummy' || actor.defId === 'tutorial_dummy_alt');
+      assert.equal(actor.speed, 0);
+      assert.equal(actor.components.ai, undefined);
+      assert.equal(session.aiControllers.has(actor.id), false);
+    }
+
+    defeatRunEnemies(session);
+    assert.equal(chooseRunDoor(session, 'right').ok, true);
+    assert.equal(session.run?.roomCounter, 1);
+    assert.notEqual(session.run?.currentPresetId, 'tutorial');
+  }
+
+  // The first transition still uses the existing release formula: room 2 has 10 mobs.
+  assert.equal(releaseRoomActorSpecs(roomPresetById('mob'), createRNG(42), 2).length, 10);
 });
 
 test('run rooms: compact 9×9 chunk grid keeps doors close and actors in bounds', () => {

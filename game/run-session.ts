@@ -146,7 +146,7 @@ export function createRunSession(options: CreateRunOptions | number = {}): MapSe
   return session;
 }
 
-/** Production entry point: release encounters, never the test-only preset counts. */
+/** Production entry point: release encounters with an authored tutorial opening. */
 export function createReleaseRunSession(options: CreateRunOptions | number = {}): MapSession {
   return createRunSession(typeof options === 'number' ? { seed: options, mode: 'release' } : { ...options, mode: 'release' });
 }
