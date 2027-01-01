@@ -17,3 +17,5 @@ export * from './combat.js';
 export * from './status.js';
 export * from './locomotion.js';
 export * from './map.js';
+export * from './hero_abilities.js';
+export * from './hero_progression.js';

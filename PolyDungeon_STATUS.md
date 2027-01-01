@@ -91,7 +91,12 @@ reward economy в этом increment не реализованы.
 | Passive owned skills | **PARTIAL / LIVE (map debug pads)** | capped `ember_ward` and automatic `frost_bolt`; acquisition is test content, not a production reward system |
 | Ability catalog / deterministic offers | **ENGINE_ONLY** | immutable catalog metadata and seeded weighted offer generation are covered by unit tests and registered in map/field definitions; no live reward UI or production acquisition is wired |
 | Ability generator / own roster | **ENGINE_ONLY** | six authored blueprints expand into deterministic definitions; legacy hook/vortex pull and anchor immobilize are runtime-tested, duplicate active attackType values are rejected, and no production reward path is wired |
-| Class/subclass ability design | **DESIGN_ONLY** | `PolyDungeon_CLASS_ABILITY_DESIGN.md` proposes 4 heroes × 4 subclasses × 4 automatic abilities (64 total), persistent passives/upgrades, and separate runtime work; no classes, acquisition, rewards, or controls are implemented |
+| Class/subclass ability structure | **ENGINE_ONLY** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique subclass bindings, each with 1 persistent passive + 2 short + 1 ultimate; four base attacks are separate. Kits, hero actors, class-change state and deterministic scheduling are registered/tested, but every subclass binding is `combat: false` metadata: mechanics, acquisition, rewards and controls remain unimplemented. `PolyDungeon_CLASS_ABILITY_DESIGN.md` remains the design source. |
+| Hero ability core / basic feedback | **PARTIAL / LIVE (legacy basic feedback); ENGINE_ONLY (kit scheduler)** | `hero_abilities` binds existing hero abilities by actor definition, reuses deterministic targeting/cooldowns and the combat pipeline, and adds only a bounded serializable ring/pulse in Canvas2D and Three.js. The new 64-kit scheduler plans metadata without combat casts; the 64 kit mechanics, acquisition and enemy abilities remain unimplemented |
+| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. Exact balance and final ascension design remain provisional. The 64 subclass bindings are still metadata only. |
+| Legacy abilities/upgrades review | **DESIGN_ONLY** | `PolyDungeon_LEGACY_ABILITY_REVIEW.md` maps the attached old inventory to the current 16 kits and audits the 12 persistent upgrades; proposals are not approved runtime changes |
+| Iterative class skillset drafts | **DESIGN_ONLY** | `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` contains Warrior, Mage, Rogue and Demonologist base-kit drafts, user corrections and **16 proposed ascension ideas**. Those complete mechanics, unlock rules and the proposed 50-level cap remain unapproved. The separate level-30 +1-tier/current-kit mesh is an explicitly provisional runtime prototype in the menu and reference, not approval of the draft. |
+| Pregame menu / resume / save deletion | **LIVE** | `game/menu.ts` provides four class cards, achievement-gated future kits without invented criteria, settings/reference views, «В бой!» and a same-session Escape/resume path. Direct/debug starts do not save. Save deletion requires two confirmations and preserves the independent `polydungeon.hero-profile.v1` achievements/subclass unlocks. |
 | Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain with authored level costs; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
 ## 4. Уже реализовано
@@ -166,6 +171,43 @@ reward economy в этом increment не реализованы.
 - Fixed content seed `20261230` keeps definition ids and generated values stable. Generated
   definitions are registered for explicit acquisition/tests, but no production reward UI,
   drops, currencies or room/boss acquisition is connected.
+
+### Hero progression and class-selected runs — PARTIAL / LIVE
+
+- The pregame menu explicitly selects one of four broad classes and its base kit; future subclass
+  cards stay disabled until an achievement unlock exists. No subclass unlock criterion or live
+  subclass combat mechanic has been invented.
+- `engine/sim/hero-progression.ts` and `engine/core/hero_progression.ts` implement serializable
+  XP/level/stat-choice state, fixed XP rewards, the triangular cost curve, automatic ability tiers,
+  same-kit synchronization, real-switch base reset and save/restore. Pending stat choices gate
+  simulation. The cap, thresholds and level-30 enhancement remain labeled provisional design inputs.
+- Same-kit subclass selection preserves `kitStartLevel`; a real switch starts the new kit at base.
+  A level-30 prototype adds one effective tier only to current-kit abilities and selects a themed
+  primitive mesh. It does not wire the 16 ascension ideas or settle transfer rules between kits.
+- Release encounters are generated without a room cap, target at most 100 combat enemies, permit at
+  most one boss/elite and scale HP by `1 + (roomNumber - 1) * 0.10`. Hazards and other non-combat
+  spawns do not consume the combat budget. Initial placement and later summons share counters that
+  survive save/restore; merchants remain neutral-only.
+- Direct/test/debug entry does not create a save. «В бой!» starts a release run; Escape opens the
+  menu and «Вернуться в забег» resumes the exact unsaved session. Save deletion is double-confirmed
+  and leaves hero achievements/profile unlocks intact.
+
+### Hero kit structural core — ENGINE_ONLY
+
+- `game/content/hero-kits.ts` contains **16 kits / 64 unique subclass abilities** across Warrior,
+  Rogue, Mage and Demonologist. Every kit preserves the authored **1 passive + 2 short-cooldown
+  automatic + 1 long-cooldown automatic ultimate** structure; the four base attacks are separate
+  and are not counted in the 64.
+- `engine/sim/hero-scheduler.ts` provides deterministic target selection, trigger evaluation,
+  cooldown planning and automatic-cast dispatch through the existing ability pipeline. Class
+  changes replace only the current kit's short/ultimate membership, preserve owned kit passives
+  and global skillset state, reset class-bound cooldowns and serialize through world JSON.
+- All 64 subclass bindings are explicitly **`combat: false`**. They are inspectable scheduler
+  metadata, not live damage/status/projectile/summon mechanics and not approved numeric balance.
+  No new buttons, hotkeys, acquisition, reward or enemy-AI path was added.
+- Focused roster/scheduler tests cover the complete roster, authored corrections, metadata-only
+  execution boundaries, deterministic targeting/cooldowns, corpse-targeted point abilities,
+  class changes/persistence and planning for every kit.
 
 ### Инфраструктура и визуал
 
@@ -329,24 +371,45 @@ reward economy в этом increment не реализованы.
 
 На момент обновления документа:
 
-- `npm test` — **440/440** unit tests passed, including canonical/compact chunk geometry,
-  timed elevation and pit/restore, deterministic combat and AI replay, projectile and owned-skill
-  persistence, P1 recipe/status/controller balance regressions, deterministic ability-pool offers,
-  living-enemy door gating, opposite-side arrivals, physical entry and save/load.
+- `npm test` — **463/463** unit tests passed, including hero progression/XP/stat-choice/switch-back/
+  ascension-tier/save-restore regressions, release encounter and summon-budget limits, the 16-kit/
+  64-binding structural roster, deterministic scheduler/class-change/corpse-targeting regressions,
+  canonical/compact chunk geometry, timed elevation and pit/restore, deterministic combat and AI replay,
+  projectile and owned-skill persistence, P1 recipe/status/controller balance regressions, deterministic
+  ability-pool offers, living-enemy door gating, opposite-side arrivals, physical entry and save/load.
 - `npm run typecheck` — passed.
-- `npm run build` — passed (`release/polydungeon.html`, approximately 859 KB; ignored artifact).
-- `npm run test:browser` — **36/36** browser smoke checks passed with Chromium NSS/NSPR
-  libraries supplied through the sandbox `LD_LIBRARY_PATH` workaround; the standard runner
-  still requires those system libraries. Coverage includes canonical 400 chunks/6,400 cells,
-  compact 81-chunk run rooms, real-time terrain/actor-Z synchronization, bar-only HP presentation,
-  door transitions and persistence.
-- The deterministic 65-step stress comparison retained SHA-256
-  `6938e7f32c228957b28fe8f7d4d1b4fe5934958ad05b02277c1518b1d16da2b9`.
+- `npm run build` — passed (`release/polydungeon.html`, approximately **931 KB**; ignored artifact).
+- `LD_LIBRARY_PATH=/tmp/al2023/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} npm run test:browser` —
+  **42/42** browser checks passed with the sandbox NSS/NSPR library workaround. Coverage includes
+  explicit class selection, locked future kits, settings/reference, release start, same-session Escape/
+  resume, double-confirmed deletion with profile preservation, existing map/projectile/persistence flows
+  and Space dodge. Repeated earlier runs had an intermittent dodge failure; the final sequences passed,
+  but that input issue is not claimed as root-caused or permanently fixed.
+- `git diff --check` — passed. No manual human playthrough or final balance/visual acceptance is claimed.
+- The prior deterministic 65-step stress comparison retained SHA-256
+  `6938e7f32c228957b28fe8f7d4d1b4fe5934958ad05b02277c1518b1d16da2b9`; it was not rerun for this
+  metadata-only increment.
 
 Числа в старых документах являются историческими снимками, а не текущим контрактом.
 
 ## 9. Changelog
 
+- **2026-12-30 — hero progression/release:** добавлены явный выбор четырёх классов перед запуском,
+  achievement-gated future subclass cards без выдуманных критериев, XP/уровни/автоматические tier и
+  ручные стат-выборы, same-kit synchronization и real-switch reset, save/restore, release HP scaling,
+  combat-enemy spawn budget и transition retention. Escape/resume сохраняет exact unsaved session;
+  direct/debug starts не создают save, удаление save двойное подтверждение и не удаляет профиль достижений.
+  Level-30 +1 tier/current-kit mesh помечен как предварительный прототип; реальные mechanics 64 subclass
+  bindings и полный ascension design остаются незавершёнными. Проверки: **463/463 unit**, **42/42 browser**,
+  typecheck, production build (**931 KB**) и `git diff --check`.
+- **2026-12-30 — `core_all_64`:** добавлены структурные **16 kits / 64 unique subclass abilities**
+  (1 persistent passive + 2 short automatic + 1 ultimate в каждом kit), отдельные 4 base attacks,
+  hero actor/component state, validation, deterministic scheduler и class changes с сохранением
+  passives/global skillset и JSON restore. Все subclass binding остаются `combat: false` metadata:
+  реальные mechanics, баланс, acquisition/rewards, enemy AI и новые controls не реализованы.
+  Добавлены focused roster/scheduler tests, включая deterministic targeting, cooldowns и corpse
+  targeting. Typecheck, **451/451** unit tests и production build (**891 KB**) passed; browser smoke
+  для этого engine-only increment не запускался.
 - **2026-12-30:** добавлен seeded **ability generator** и разнообразный собственный roster из
   6 abilities с legacy-механиками из документов: `hook` (projectile + pull), `gravity_well`
   (caster-centred vortex + pull + chilled), `anchor_chains` (melee + immobilizing status),

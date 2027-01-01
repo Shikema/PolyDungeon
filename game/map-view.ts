@@ -11,6 +11,9 @@ import { assemblyViewParts } from './assembly-view.js';
 import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
+import { applyHeroAbilityFeedback } from './hero-ability-view.js';
+import { heroAscensionVisualParts } from './content/hero-classes.js';
+import { heroHudLines } from './hero-session.js';
 import { fieldView, toViewZone } from './field-view.js';
 import { activeMapArena, hasLivingMapEnemies, type MapSession } from './map-session.js';
 import { chunkCellAt, loadedChunkCells } from '../engine/sim/chunks.js';
@@ -263,12 +266,14 @@ function actorViews(session: MapSession): { actors: ViewActor[]; groundZones: Vi
       ) ?? {}),
     };
     const parts = assemblyViewParts(actor, session.defs, session.world.timeMs);
-    if (parts) view.parts = parts;
+    const ascensionParts = heroAscensionVisualParts(actor);
+    if (parts || ascensionParts) view.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
     const cast = abilityCastView(actor, session.world.timeMs);
     if (cast) {
       view.cast = cast;
       view.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
     }
+    applyHeroAbilityFeedback(view, actor, session.world.timeMs);
     actors.push(view);
   }
   return { actors: actors.filter((actor) => actor.alive || actor.kind === 'player'), groundZones };
@@ -294,7 +299,7 @@ function arenaView(session: MapSession): ViewState {
       { text: elite ? 'ELITE ARENA · NO BOSS PHASES' : 'BOSS ARENA', x: 14, y: -5, color: '#fbbf24', size: 1.1 },
       { text: 'BOSS COURT · STEP INSIDE TO ARM', x: BOSS_COURT.center.x, y: -15, color: '#fbbf24', size: 0.9 },
     ],
-    hud: { ...view.hud, title: 'POLYDUNGEON' },
+    hud: { ...view.hud, title: 'POLYDUNGEON', lines: [...view.hud.lines, ...heroHudLines(session)] },
   };
 }
 
@@ -351,6 +356,7 @@ export function mapSessionView(session: MapSession): ViewState {
     ...(session.run ? [['Run', `seed ${session.run.seed} · ${session.run.currentPresetId} · ${session.run.currentRoomId} · path ${session.run.path.length}`] as [string, string]] : []),
     ['Enemies', `${enemiesAlive} / ${session.targets.length}`],
     ['Player HP', formatHp(session.player.hp, session.player.maxHp)],
+    ...heroHudLines(session),
     ['Statuses', statuses.length ? statuses.join(' ') : '—'],
     ['Skills', skills.length ? skills.join(' ') : '—'],
     ['Zone', zoneNote],

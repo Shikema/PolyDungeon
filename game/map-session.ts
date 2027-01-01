@@ -46,7 +46,11 @@ import {
   type ChunkTerrain,
 } from '../engine/sim/chunks.js';
 import { acquireSkill } from '../engine/sim/skillset.js';
+import { rewardHeroEnemyKill } from '../engine/sim/hero-progression.js';
+import type { CombatResult } from '../engine/core/results.js';
 import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
+import { MAP_HERO_ABILITIES } from './content/hero-abilities.js';
+import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
 import { MAP_LOAD_RADIUS } from './chunk-loading.js';
@@ -202,8 +206,11 @@ function createMapDefinitions(): DefinitionSet {
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
+  defs.heroKits = HERO_KITS;
+  defs.heroAbilities = [...MAP_HERO_ABILITIES, ...HERO_ALL_ABILITY_DEFINITIONS];
   for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of MAP_ACTOR_DEFS) defs.actors.register(actor);
+  for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
   for (const pattern of FIELD_PATTERNS) defs.bossPatterns.register(pattern);
   const errors = defs.validateReferences();
   if (errors.length > 0) throw new Error(`map definitions invalid: ${errors.join('; ')}`);
@@ -234,6 +241,41 @@ function initialZoneRuntime(content: MapContent): MapZoneRuntime[] {
   return content.zones.map(() => ({ active: false, timerMs: 0 }));
 }
 
+const instrumentedPipelines = new WeakSet<CombatPipeline>();
+
+function resultSourceId(result: CombatResult): string | undefined {
+  if (result.kind === 'damage') return result.attribution.sourceId;
+  if (result.kind === 'execute') return result.sourceId;
+  return undefined;
+}
+
+/**
+ * Observe the existing resolveEvent path without changing preview/apply purity.
+ * Only a lethal player-side damage/execute result grants XP; expired summons,
+ * environmental deaths and enemy-on-enemy deaths do not become player rewards.
+ */
+export function instrumentMapPipeline(pipe: CombatPipeline): CombatPipeline {
+  if (instrumentedPipelines.has(pipe)) return pipe;
+  instrumentedPipelines.add(pipe);
+  const resolve = pipe.resolveEvent;
+  pipe.resolveEvent = (world, event) => {
+    const targetId = 'targetId' in event ? event.targetId : undefined;
+    const target = targetId ? world.actors.get(targetId) : undefined;
+    const wasAlive = target !== undefined && isAlive(target);
+    const player = world.actors.get('player');
+    const eventSourceId = 'sourceId' in event ? event.sourceId : undefined;
+    const eventSource = eventSourceId ? world.actors.get(eventSourceId) : undefined;
+    const result = resolve(world, event);
+    const sourceId = resultSourceId(result) ?? eventSourceId;
+    const playerSide = sourceId === player?.id || eventSource?.team === 'player';
+    if (target && wasAlive && !isAlive(target) && player && playerSide && pipe.definitions) {
+      rewardHeroEnemyKill(player, pipe.definitions, target);
+    }
+    return result;
+  };
+  return pipe;
+}
+
 export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261230): MapSession {
   const defs = createMapDefinitions();
   for (const def of content.actorDefs ?? []) defs.actors.register(def);
@@ -251,7 +293,7 @@ export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261
     obstacles: content.obstacles,
   });
   ensureSummonRegistry(world);
-  const pipe = createCombatPipeline({ definitions: defs });
+  const pipe = instrumentMapPipeline(createCombatPipeline({ definitions: defs }));
   const playerDef = defs.actors.tryGet(MAP_PLAYER.id);
   if (!playerDef) throw new Error(`map player definition '${MAP_PLAYER.id}' is missing`);
   const player = addCanonicalMapActor(world, map, createActor({ id: 'player', def: playerDef, pos: content.spawn }));
@@ -471,6 +513,7 @@ function resolveMapEvents(session: MapSession, events: readonly MapEvent[]): voi
 export function stepMapSession(session: MapSession, commands: readonly InputCommand[]): void {
   const arena = activeMapArena(session);
   if (arena) {
+    instrumentMapPipeline(arena.pipe);
     arena.player = session.player;
     arena.attackCooldownMs = session.attackCooldownMs;
     stepField(arena, commands);
@@ -523,6 +566,7 @@ function clearPlayerIntents(sim: Simulation, playerId: string): void {
 
 function activateArena(session: MapSession, id: MapArenaId, field: FieldSession): void {
   const player = session.player;
+  instrumentMapPipeline(field.pipe);
   session.main.playerPos = clonePosition(player.pos);
   session.main.attackCooldownMs = session.attackCooldownMs;
   removeActor(session.main.world, player.id);

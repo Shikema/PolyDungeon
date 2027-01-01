@@ -86,6 +86,8 @@ export interface ViewActor {
   parts?: EnemyPartDef[];
   /** Attack animation nudge 0..1 (optional scale bump). */
   pulse?: number;
+  /** Short-lived hero activation ring; presentation only, never gameplay state. */
+  heroFeedback?: { color: number; progress: number };
   /** Data-only ability cast cue for future skeleton/animation adapters. */
   cast?: {
     abilityId: string;

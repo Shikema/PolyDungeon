@@ -1,27 +1,94 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <title>PolyDungeon</title>
     <style>
-      html, body { margin: 0; padding: 0; height: 100%; background: #0b0f1a; overflow: hidden; font-family: system-ui, sans-serif; color: #e5e7eb; }
+      :root { color-scheme: dark; font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      html, body { margin: 0; padding: 0; height: 100%; background: #080d18; overflow: hidden; color: #e5e7eb; }
+      button, input, select { font: inherit; }
+      button { cursor: pointer; }
+      button:disabled { cursor: not-allowed; opacity: .45; }
       #game { display: block; width: 100vw; height: 100vh; touch-action: none; }
-      .hud { position: fixed; top: 10px; left: 10px; z-index: 10; max-width: min(52vw, 360px); font-size: 14px; line-height: 1.5; text-shadow: 0 1px 2px #000; pointer-events: none; }
-      .hud-title { font-weight: 800; color: #fbbf24; }
+      .hud { position: fixed; top: 10px; left: 10px; z-index: 10; max-width: min(58vw, 430px); font-size: 13px; line-height: 1.4; text-shadow: 0 1px 2px #000; pointer-events: none; }
+      .hud-title { font-weight: 800; color: #fbbf24; letter-spacing: .04em; }
       .hud-line { overflow-wrap: anywhere; }
       .hud b { color: #93c5fd; }
       #msg { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 10; font-weight: 700; font-size: 17px; color: #fde047; text-shadow: 0 2px 4px #000; pointer-events: none; text-align: center; max-width: 92vw; }
-      #overlay { position: fixed; top: 45%; left: 50%; transform: translate(-50%, -50%); z-index: 20; padding: 18px 28px; background: rgba(0,0,0,.75); border: 1px solid #334155; border-radius: 10px; font-size: 22px; font-weight: 800; display: none; text-align: center; }
+      #overlay { position: fixed; top: 45%; left: 50%; transform: translate(-50%, -50%); z-index: 20; padding: 18px 28px; background: rgba(0,0,0,.78); border: 1px solid #334155; border-radius: 10px; font-size: 22px; font-weight: 800; display: none; text-align: center; }
       .hint { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); max-width: 92vw; text-align: center; font-size: 12px; color: #94a3b8; text-shadow: 0 1px 2px #000; z-index: 10; pointer-events: none; }
+
+      /* Original pre-game shell: the simulation is not started until «В бой!». */
+      .menu-screen { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px; overflow: auto; background: radial-gradient(circle at 50% 0%, #1e3a5f 0, #0b1221 48%, #060a12 100%); }
+      .menu-card { width: min(940px, 100%); max-height: calc(100vh - 40px); overflow: auto; padding: clamp(18px, 4vw, 34px); border: 1px solid #334155; border-radius: 20px; background: rgba(10, 18, 32, .94); box-shadow: 0 24px 80px #0008; }
+      .menu-heading { margin-bottom: 20px; }
+      .menu-heading h1 { margin: 0 0 6px; color: #fbbf24; font-size: clamp(28px, 6vw, 46px); letter-spacing: .08em; }
+      .menu-heading p { margin: 0; color: #a7b4c8; line-height: 1.5; }
+      .menu-section-title { margin: 18px 0 10px; color: #cbd5e1; font-size: 14px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+      .class-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+      .class-card { min-height: 128px; padding: 14px; text-align: left; color: #e5e7eb; background: #111c2e; border: 1px solid #334155; border-radius: 12px; transition: border-color .15s, transform .15s, background .15s; }
+      .class-card:hover { transform: translateY(-2px); border-color: #60a5fa; }
+      .class-card[aria-pressed="true"] { border-color: #fbbf24; background: #1c2b42; box-shadow: inset 0 0 0 1px #fbbf2455; }
+      .class-card strong { display: block; margin-bottom: 7px; color: #f8fafc; font-size: 18px; }
+      .class-card span { display: block; color: #a7b4c8; font-size: 12px; line-height: 1.4; }
+      .subclass-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+      .subclass-card { min-height: 74px; padding: 10px; text-align: left; color: #dbeafe; background: #0f1929; border: 1px solid #2b3b53; border-radius: 10px; }
+      .subclass-card[aria-pressed="true"] { border-color: #93c5fd; background: #172a43; }
+      .subclass-card small { display: block; margin-top: 5px; color: #94a3b8; line-height: 1.35; }
+      .subclass-card.locked { color: #64748b; }
+      .menu-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+      .menu-button { min-height: 44px; padding: 10px 17px; color: #e2e8f0; background: #1e293b; border: 1px solid #475569; border-radius: 9px; font-weight: 700; }
+      .menu-button:hover:not(:disabled) { background: #334155; }
+      .menu-button.primary { color: #111827; background: #fbbf24; border-color: #fbbf24; }
+      .menu-button.primary:hover:not(:disabled) { background: #fcd34d; }
+      .menu-button.danger { color: #fecaca; border-color: #7f1d1d; background: #3b1520; }
+      .menu-button.danger.armed { color: #fff; background: #b91c1c; border-color: #fca5a5; }
+      .menu-message { min-height: 22px; margin: 14px 0 0; color: #fcd34d; font-size: 13px; line-height: 1.45; }
+      .menu-disclaimer { margin: 10px 0 0; color: #94a3b8; font-size: 12px; line-height: 1.45; }
+      .menu-back { margin-top: 18px; }
+      .settings-grid { display: grid; gap: 16px; max-width: 560px; }
+      .setting-row { display: grid; gap: 7px; color: #cbd5e1; font-size: 14px; }
+      .setting-row select, .setting-row input { width: 100%; padding: 9px; color: #e5e7eb; background: #0f172a; border: 1px solid #475569; border-radius: 7px; }
+      .settings-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
+      .reference-content { color: #cbd5e1; font-size: 13px; line-height: 1.55; }
+      .reference-content h2 { margin: 18px 0 6px; color: #fbbf24; font-size: 16px; }
+      .reference-content p { margin: 6px 0; }
+      .reference-content ul { margin: 6px 0; padding-left: 20px; }
+      .reference-content code { color: #93c5fd; }
+
+      /* Manual base-stat choices live in the play HUD, never in ability controls. */
+      .stat-choice { position: fixed; top: 10px; right: 10px; z-index: 30; width: min(310px, calc(100vw - 20px)); padding: 13px; color: #e5e7eb; background: rgba(15, 23, 42, .96); border: 1px solid #fbbf24; border-radius: 12px; box-shadow: 0 8px 30px #0007; }
+      .stat-choice h2 { margin: 0 0 5px; color: #fbbf24; font-size: 16px; }
+      .stat-choice p { margin: 0 0 10px; color: #cbd5e1; font-size: 12px; line-height: 1.4; }
+      .stat-choice-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+      .stat-choice-buttons button { min-height: 54px; padding: 6px 4px; color: #e5e7eb; background: #1e293b; border: 1px solid #64748b; border-radius: 7px; font-size: 12px; font-weight: 700; }
+      .stat-choice-buttons button:hover { border-color: #fbbf24; background: #334155; }
+      .stat-choice-buttons small { display: block; margin-top: 4px; color: #93c5fd; font-weight: 400; }
+
+      @media (max-width: 760px) {
+        .class-grid, .subclass-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .menu-card { padding: 17px; border-radius: 14px; }
+        .menu-screen { padding: 10px; }
+        .menu-card { max-height: calc(100vh - 20px); }
+      }
       @media (max-width: 600px) {
-        .hud { top: 8px; left: 8px; max-width: calc(100vw - 100px); font-size: 12px; line-height: 1.35; }
-        /* Keep HP, boss/AI and statuses; technical/map detail belongs in debug. */
+        .hud { top: 8px; left: 8px; max-width: calc(100vw - 100px); font-size: 11px; line-height: 1.3; }
         .hud-line[data-hud-key="Chunks"],
         .hud-line[data-hud-key="Zone"],
         .hud-line[data-hud-key="Dummies alive"],
-        .hud-line[data-hud-key="Enemies"] { display: none; }
+        .hud-line[data-hud-key="Enemies"],
+        .hud-line[data-hud-key="Map"],
+        .hud-line[data-hud-key="Run"] { display: none; }
         .hint { bottom: 6px; font-size: 10px; }
+        .stat-choice { top: auto; bottom: 64px; right: 8px; width: min(290px, calc(100vw - 16px)); }
+        .class-card { min-height: 112px; padding: 10px; }
+        .class-card strong { font-size: 16px; }
+        .subclass-card { min-height: 82px; }
+        .menu-actions { display: grid; grid-template-columns: 1fr 1fr; }
+        .menu-button { width: 100%; padding: 9px 8px; }
       }
     </style>
   </head>
@@ -31,6 +98,53 @@
     <div id="msg"></div>
     <div id="overlay"></div>
     <div class="hint" id="hint">WASD / arrows — move · R — restart · ` — debug / save / load</div>
+
+    <div id="main-menu" class="menu-screen" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+      <section class="menu-card">
+        <header class="menu-heading">
+          <h1 id="menu-title">POLYDUNGEON</h1>
+          <p>Выберите базовый класс до начала забега. Автоматические способности и manual-выбор характеристик будут доступны в игровом HUD.</p>
+        </header>
+        <div id="menu-main-view">
+          <h2 class="menu-section-title">Базовый класс</h2>
+          <div id="class-list" class="class-grid"></div>
+          <h2 class="menu-section-title">Набор способностей</h2>
+          <div id="subclass-list" class="subclass-list"></div>
+          <div class="menu-actions">
+            <button id="menu-start" class="menu-button primary" type="button" disabled>В бой!</button>
+            <button id="menu-settings" class="menu-button" type="button">Настройки</button>
+            <button id="menu-reference" class="menu-button" type="button">Справочник</button>
+            <button id="menu-delete" class="menu-button danger" type="button">Удалить сохранение</button>
+            <button id="menu-continue" class="menu-button" type="button" hidden>Продолжить сохранение</button>
+            <button id="menu-resume" class="menu-button" type="button" hidden>Вернуться в забег</button>
+          </div>
+          <p id="menu-message" class="menu-message" role="status" aria-live="polite"></p>
+          <p class="menu-disclaimer">«Удалить сохранение» удаляет только сохранённый забег после второго подтверждения. Достижения и открытые сабклассы останутся.</p>
+        </div>
+        <div id="menu-settings-view" hidden>
+          <h2 class="menu-section-title">Настройки</h2>
+          <div class="settings-grid">
+            <label class="setting-row">Качество рендера
+              <select id="menu-quality"><option value="normal">Обычное</option><option value="low">Низкое</option></select>
+            </label>
+            <label class="setting-row">Дистанция камеры
+              <input id="menu-camera" type="range" min="0.9" max="3" step="0.1" />
+            </label>
+          </div>
+          <div class="settings-actions">
+            <button id="menu-save" class="menu-button" type="button">Сохранить</button>
+            <button id="menu-load" class="menu-button" type="button">Загрузить</button>
+          </div>
+          <button class="menu-button menu-back" data-menu-back type="button">Назад</button>
+        </div>
+        <div id="menu-reference-view" hidden>
+          <h2 class="menu-section-title">Справочник</h2>
+          <div id="reference-content" class="reference-content"></div>
+          <button class="menu-button menu-back" data-menu-back type="button">Назад</button>
+        </div>
+      </section>
+    </div>
+    <div id="stat-choice" class="stat-choice" role="group" aria-label="Выбор характеристики" hidden></div>
     <script src="./bundle.js"></script>
   </body>
 </html>

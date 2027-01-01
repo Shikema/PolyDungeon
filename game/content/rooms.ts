@@ -118,8 +118,8 @@ export function runDoorEntrySpawn(
  * gameplay zones, cover or water pit: a door transition replaces the world rather
  * than leaving the previous map underneath this one.
  */
-export function roomContent(preset: RoomPreset, roomId: string): MapContent {
-  const tutorial = preset.kind === 'tutorial';
+export function roomContent(preset: RoomPreset, roomId: string, mode: 'test' | 'release' = 'test'): MapContent {
+  const tutorial = preset.kind === 'tutorial' && mode === 'test';
   return {
     definition: tutorial ? RUN_ROOM_MAP_DEFINITION : SEEDED_ROOM_MAP_DEFINITION,
     spawn: { ...RUN_ROOM_SPAWN },
@@ -146,6 +146,8 @@ export interface RoomActorSpec {
   pos: Vec2;
   /** Merchant is a visible neutral NPC, not an attack target. */
   target?: boolean;
+  /** Release-only difficulty multiplier; test presets leave this absent. */
+  hpMultiplier?: number;
 }
 
 const FORMATION: readonly Vec2[] = [
@@ -190,4 +192,49 @@ export function roomActorSpecs(preset: RoomPreset, rng: RNG): RoomActorSpec[] {
     formationSpec(MOB_DEFS[rng.int(MOB_DEFS.length)], 2),
     formationSpec(bossDef, 3),
   ];
+}
+
+export const RELEASE_MAX_ENEMIES = 100;
+/** HP grows without a room cap; enemy population itself is capped at 100. */
+export function releaseRoomDifficulty(roomNumber: number): number {
+  if (!Number.isSafeInteger(roomNumber) || roomNumber < 1) throw new Error('roomNumber must be a positive integer');
+  return 1 + (roomNumber - 1) * 0.10;
+}
+
+function releaseFormationSpec(defId: string, index: number, hpMultiplier: number, target = true): RoomActorSpec {
+  const columns = 10;
+  const column = index % columns;
+  const row = Math.floor(index / columns);
+  return {
+    defId,
+    pos: { x: 4 + column * 2.4, y: 4 + row * 2.4 },
+    hpMultiplier,
+    ...(target ? {} : { target: false }),
+  };
+}
+
+/**
+ * Release encounters are intentionally independent of the authored test preset
+ * counts. A room has 1–100 enemies, at most one boss/elite, and later rooms have
+ * both more enemies (up to the cap) and higher HP difficulty. Thus even a
+ * 99-ordinary + boss room yields only 119 XP under the release reward rules.
+ */
+export function releaseRoomActorSpecs(preset: RoomPreset, rng: RNG, roomNumber: number): RoomActorSpec[] {
+  const difficulty = releaseRoomDifficulty(roomNumber);
+  if (preset.kind === 'merchant') return [releaseFormationSpec('room_merchant', 0, difficulty, false)];
+  const special = preset.kind === 'boss' || preset.kind === 'elite' || preset.kind === 'combined';
+  const specialDef = preset.kind === 'elite' ? 'room_elite'
+    : preset.kind === 'boss' ? 'warden'
+      : rng.int(2) === 0 ? 'warden' : 'room_elite';
+  const ordinaryCount = special
+    ? Math.min(RELEASE_MAX_ENEMIES - 1, 2 + roomNumber)
+    : Math.min(RELEASE_MAX_ENEMIES, 6 + roomNumber * 2);
+  const specs: RoomActorSpec[] = [];
+  if (preset.kind === 'combined') specs.push(releaseFormationSpec('room_merchant', 0, difficulty, false));
+  if (special) specs.push(releaseFormationSpec(specialDef, specs.length, difficulty));
+  for (let index = 0; index < ordinaryCount; index += 1) {
+    const defId = MOB_DEFS[rng.int(MOB_DEFS.length)];
+    specs.push(releaseFormationSpec(defId, specs.length, difficulty));
+  }
+  return specs;
 }

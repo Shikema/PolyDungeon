@@ -1034,15 +1034,17 @@ export function createRenderer3D(
     ensureTargetRingCapacity(qualityProfile === 'normal' ? Math.max(1, view.actors.length) : 1);
     let ringIndex = 0;
     for (const actor of view.actors) {
-      if (qualityProfile !== 'normal' || !isTargetViewActor(actor)) continue;
+      const feedback = actor.alive ? actor.heroFeedback : undefined;
+      if (qualityProfile !== 'normal' || (!isTargetViewActor(actor) && !feedback)) continue;
       const ring = targetRings[ringIndex++];
-      const radius = Math.max(0.65, actor.half * 1.8 + 0.25);
+      const baseRadius = Math.max(0.65, actor.half * 1.8 + 0.25);
+      const radius = feedback ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
       ring.visible = true;
       ring.position.set(actor.x, (actor.z ?? 0) + 0.07, actor.y);
       ring.scale.set(radius, radius, 1);
       const material = ring.material as THREE.MeshBasicMaterial;
-      material.color.setHex(actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0);
-      material.opacity = actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
+      material.color.setHex(feedback?.color ?? (actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0));
+      material.opacity = feedback ? (1 - feedback.progress) * 0.8 : actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
     }
     for (; ringIndex < targetRings.length; ringIndex++) targetRings[ringIndex].visible = false;
 

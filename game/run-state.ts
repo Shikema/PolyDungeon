@@ -14,6 +14,8 @@ export interface RunDoor {
 
 export interface RunState {
   version: 1;
+  /** Authored presets are test-mode; release runs use the release encounter generator. */
+  mode: 'test' | 'release';
   seed: number;
   /** Separate layout RNG state; combat/world RNG remains canonical in World. */
   rngState: number;
@@ -48,6 +50,7 @@ export function normalizeRunState(state: RunState): RunState {
   const currentRoomId = state.currentRoomId;
   return {
     ...state,
+    mode: state.mode === 'release' ? 'release' : 'test',
     path: Array.isArray(state.path) ? state.path : [currentRoomId],
     visitedIds: Array.isArray(state.visitedIds) ? state.visitedIds : [currentRoomId],
     doorDirections: Array.isArray(state.doorDirections) ? state.doorDirections : [],

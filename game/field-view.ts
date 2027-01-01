@@ -9,6 +9,8 @@ import { assemblyViewParts } from './assembly-view.js';
 import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
+import { applyHeroAbilityFeedback } from './hero-ability-view.js';
+import { heroAscensionVisualParts } from './content/hero-classes.js';
 import { skillsetView } from '../engine/sim/skillset.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
@@ -190,11 +192,14 @@ export function fieldView(s: FieldSession): ViewState {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
     const parts = assemblyViewParts(actor, s.defs, t);
-    if (parts) viewActor.parts = parts;
+    const ascensionParts = heroAscensionVisualParts(actor);
+    if (parts || ascensionParts) viewActor.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
     const cast = abilityCastView(actor, t);
-    if (!cast) continue;
-    viewActor.cast = cast;
-    viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
+    if (cast) {
+      viewActor.cast = cast;
+      viewActor.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
+    }
+    applyHeroAbilityFeedback(viewActor, actor, t);
   }
 
   const zones: ViewZone[] = [...groundZones];

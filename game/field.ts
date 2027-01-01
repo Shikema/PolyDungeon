@@ -20,6 +20,8 @@ import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { autoCastArcBolt, autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
+import { FIELD_HERO_ABILITIES } from './content/hero-abilities.js';
+import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import {
   FIELD_ARENA,
   FIELD_PLAYER,
@@ -107,10 +109,13 @@ export function createField(options: FieldOptions = {}): FieldSession {
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
+  defs.heroKits = HERO_KITS;
+  defs.heroAbilities = [...FIELD_HERO_ABILITIES, ...HERO_ALL_ABILITY_DEFINITIONS];
   defs.actors.register(FIELD_PLAYER);
   defs.actors.register(FIELD_DUMMY);
   defs.actors.register(elite ? FIELD_ELITE : FIELD_BOSS);
   for (const sd of FIELD_SUMMONS) defs.actors.register(sd);
+  for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
   // The elite controller ignores phase eligibility and reuses this complete catalog.
   for (const p of FIELD_PATTERNS) defs.bossPatterns.register(p);
   const errs = defs.validateReferences();

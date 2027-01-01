@@ -33,6 +33,11 @@ export type ActorKind =
 
 export type Team = 'player' | 'enemy' | 'neutral';
 
+/** Enemy bodies that count toward combat population and kill rewards. */
+export function isEnemyCombatKind(kind: ActorKind): boolean {
+  return kind === 'enemy' || kind === 'boss' || kind === 'elite' || kind === 'minion';
+}
+
 // Explicit boss phase identity: phase ids are named and their order is defined here.
 export type PhaseId = 'phase_1' | 'phase_2' | 'phase_3' | 'phase_4';
 export const PHASE_ORDER: readonly PhaseId[] = ['phase_1', 'phase_2', 'phase_3', 'phase_4'];

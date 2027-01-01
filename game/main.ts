@@ -33,8 +33,18 @@ import { applyTerrainAction, type TerrainAction } from './terrain-controls.js';
 import { createStressRoom } from './map-stress.js';
 import { createPerformanceMonitor, type PerformanceTelemetry } from './performance.js';
 import type { StressRoomOptions } from './content/stress.js';
-import { chooseRunDoor, createRunSession, stepRunSession } from './run-session.js';
+import { chooseRunDoor, createReleaseRunSession, createRunSession, stepRunSession } from './run-session.js';
 import type { RunDoorDirection } from './run-state.js';
+import { createMainMenu, createStatChoiceController, type HeroSelection, type MainMenuController } from './menu.js';
+import {
+  applyHeroClassToSession,
+  chooseSessionStat,
+  ensureSessionHeroProgression,
+  heroProgressionView,
+} from './hero-session.js';
+import type { HeroClassId } from '../engine/core/hero_abilities.js';
+import type { HeroStatId } from '../engine/core/hero_progression.js';
+import { heroClassInfo } from './content/hero-classes.js';
 
 const SAVE_KEY = 'polydungeon.session.v2';
 const LEGACY_SAVE_KEY = 'polydungeon.session.v1';
@@ -104,6 +114,11 @@ function main(): void {
   let session: MapSession = createRunSession();
   /** The normal session is retained while the isolated debug stress session is active. */
   let normalSession: MapSession | null = null;
+  let gameplayActive = false;
+  let menuResumeActive = false;
+  let runMode: 'test' | 'release' = 'release';
+  let selectedHero: HeroSelection | undefined;
+  let menu: MainMenuController | undefined;
   const frameMonitor = createPerformanceMonitor();
   let lastFrameAt: number | undefined;
   let paused = false;
@@ -206,9 +221,21 @@ function main(): void {
   const overlay = document.getElementById('overlay');
   let lastHud = '';
 
+  function hasSave(): boolean {
+    try {
+      return localStorage.getItem(SAVE_KEY) !== null || localStorage.getItem(LEGACY_SAVE_KEY) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   function saveGame(): void {
     if (session.stress) {
       showNotice('Stress room is debug-only and is not saved. Exit it to preserve the normal v2 session.', 'info');
+      return;
+    }
+    if (!session.player.components.heroAbilities) {
+      showNotice('Сначала выберите класс в главном меню.', 'info');
       return;
     }
     try {
@@ -216,12 +243,49 @@ function main(): void {
       localStorage.setItem(SAVE_KEY, json);
       localStorage.removeItem(LEGACY_SAVE_KEY);
       showNotice(`Сессия сохранена (v2, ${Math.round(json.length / 1024)} KB).`, 'info');
+      menu?.refresh();
     } catch (err) {
       showNotice(`Не удалось сохранить сессию: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  function loadGame(): void {
+  function openMenu(): void {
+    menuResumeActive = gameplayActive;
+    gameplayActive = false;
+    acc = 0;
+    menu?.open();
+  }
+
+  function resumeGame(): void {
+    if (!menuResumeActive) return;
+    menuResumeActive = false;
+    gameplayActive = true;
+    menu?.close();
+    // Keep the paused flag and canonical session; only discard stale input/timing.
+    kb.clear();
+    touchDodgeRequested = false;
+    acc = 0;
+    last = performance.now();
+    lastFrameAt = undefined;
+  }
+
+  function startRun(selection: HeroSelection, mode: 'test' | 'release' = 'release', seed?: number): void {
+    const actualSeed = seed ?? (Date.now() >>> 0);
+    session = mode === 'release'
+      ? createReleaseRunSession({ seed: actualSeed })
+      : createRunSession({ seed: actualSeed, mode: 'test' });
+    selectedHero = { ...selection };
+    runMode = mode;
+    menuResumeActive = false;
+    normalSession = null;
+    applyHeroClassToSession(session, selection.classId, selection.subclassId, { reset: true });
+    gameplayActive = true;
+    menu?.close();
+    resetFrameState();
+    showNotice(`Забег начат: ${selection.classId} / ${selection.subclassId}.`, 'info');
+  }
+
+  function loadGame(): boolean {
     try {
       const json = localStorage.getItem(SAVE_KEY);
       const legacyJson = localStorage.getItem(LEGACY_SAVE_KEY);
@@ -229,7 +293,7 @@ function main(): void {
       if (!source) throw new Error('сохранённая сессия не найдена');
       if (session.stress) exitStressRoom();
       const result = loadMapSessionJSON(source);
-      session = result.action === 'reset' ? createRunSession() : result.session;
+      session = result.action === 'reset' ? createReleaseRunSession() : result.session;
       normalSession = null;
       if (!json && legacyJson) localStorage.removeItem(LEGACY_SAVE_KEY);
       lastHud = '';
@@ -237,12 +301,43 @@ function main(): void {
       acc = 0;
       last = performance.now();
       if (result.action === 'reset') {
-        showNotice('Сохранение версии 1 несовместимо с картой 2.5D. Оно сброшено; начата новая сессия.', 'info');
-      } else {
-        showNotice('Сессия v2 загружена: карта, арены и состояние актёров восстановлены.', 'info');
+        gameplayActive = false;
+        menuResumeActive = false;
+        menu?.open();
+        menu?.showMessage('Сохранение версии 1 несовместимо с картой 2.5D. Выберите класс для нового забега.');
+        showNotice('Сохранение версии 1 сброшено; начата новая сессия после выбора класса.', 'info');
+        return true;
       }
+      const hero = session.player.components.heroAbilities;
+      if (!hero?.heroClass || !hero.subclassId) {
+        gameplayActive = false;
+        menuResumeActive = false;
+        menu?.open();
+        menu?.showMessage('В сохранении нет выбранного класса. Выберите класс для продолжения.');
+        return true;
+      }
+      selectedHero = { classId: hero.heroClass, subclassId: hero.subclassId };
+      runMode = session.run?.mode ?? runMode;
+      ensureSessionHeroProgression(session);
+      gameplayActive = true;
+      menuResumeActive = false;
+      menu?.close();
+      showNotice('Сессия v2 загружена: карта, арены, класс и прогрессия восстановлены.', 'info');
+      return true;
     } catch (err) {
       showNotice(`Не удалось загрузить сессию: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
+  function deleteSave(): void {
+    try {
+      localStorage.removeItem(SAVE_KEY);
+      localStorage.removeItem(LEGACY_SAVE_KEY);
+      showNotice('Сохранённый забег удалён. Достижения и открытые сабклассы сохранены.', 'info');
+      menu?.refresh();
+    } catch (err) {
+      showNotice(`Не удалось удалить сохранение: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -283,17 +378,20 @@ function main(): void {
     if (hudMsg) hudMsg.textContent = view.hud.msg;
 
     if (overlay) {
-      if (session.flags.playerDead) overlay.textContent = 'YOU DIED — tap here / R to restart.';
-      else if (session.flags.won) overlay.textContent = 'AREA CLEAR — tap here / R to restart.';
+      if (gameplayActive && session.flags.playerDead) overlay.textContent = 'YOU DIED — tap here / R to restart.';
+      else if (gameplayActive && session.flags.won) overlay.textContent = 'AREA CLEAR — tap here / R to restart.';
       else overlay.textContent = '';
       overlay.style.display = overlay.textContent ? 'block' : 'none';
     }
   }
 
   function restart(seed?: number): void {
-    normalSession = null;
-    session = seed === undefined ? createRunSession() : createRunSession(seed);
-    resetFrameState();
+    const selection = selectedHero ?? menu?.getSelection();
+    if (!selection) {
+      openMenu();
+      return;
+    }
+    startRun(selection, runMode, seed);
   }
 
   function currentView(): ViewState {
@@ -316,8 +414,13 @@ function main(): void {
     return activeMapPatternController(session);
   }
 
+  function hasPendingStatChoice(): boolean {
+    return (session.player.components.heroProgression?.pendingStatChoices.length ?? 0) > 0;
+  }
+
   function stepOnce(cmd: InputCommand): void {
-    if (paused || session.flags.playerDead || session.flags.won) return;
+    if (!gameplayActive || menu?.isOpen() || paused || session.flags.playerDead || session.flags.won) return;
+    if (hasPendingStatChoice()) return;
     stepRunSession(session, [cmd]);
     kb.consumeDodge();
     touchDodgeRequested = false;
@@ -511,17 +614,19 @@ function main(): void {
   function frame(now: number): void {
     const frameMs = lastFrameAt === undefined ? 0 : now - lastFrameAt;
     lastFrameAt = now;
-    acc += scaleElapsedTime(now - last, simSpeed);
+    if (gameplayActive && !menu?.isOpen() && !hasPendingStatChoice()) acc += scaleElapsedTime(now - last, simSpeed);
+    else acc = 0;
     last = now;
 
     let steps = 0;
     const simulationStarted = performance.now();
     const maxSteps = 30 * Math.max(1, simSpeed);
-    while (acc >= FIXED_STEP_MS && steps < maxSteps) {
+    while (acc >= FIXED_STEP_MS && steps < maxSteps && !hasPendingStatChoice()) {
       acc -= FIXED_STEP_MS;
       steps += 1;
       stepOnce(currentCommand());
     }
+    if (hasPendingStatChoice()) acc = 0;
     if (steps > 0 && acc > FIXED_STEP_MS) acc %= FIXED_STEP_MS;
     const simulationMs = performance.now() - simulationStarted;
 
@@ -536,6 +641,7 @@ function main(): void {
       applyView(view);
       renderer.render(view);
       debug.refresh(view);
+      statChoices.refresh();
       renderMs = performance.now() - renderStarted;
     } catch (err) {
       showNotice(`Ошибка рендера: ${err instanceof Error ? err.message : String(err)}`);
@@ -551,6 +657,19 @@ function main(): void {
       toggleDebug();
       return;
     }
+    if (event.key === 'Escape') {
+      if (menu?.isOpen() && menuResumeActive) {
+        event.preventDefault();
+        resumeGame();
+        return;
+      }
+      if (gameplayActive) {
+        event.preventDefault();
+        openMenu();
+        return;
+      }
+    }
+    if (menu?.isOpen()) return;
     const terrainAction = TERRAIN_KEYS[event.key];
     const editing = event.target instanceof HTMLInputElement
       || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement;
@@ -576,21 +695,49 @@ function main(): void {
     overlayEl.style.pointerEvents = 'auto';
     overlayEl.addEventListener('pointerdown', (event) => {
       event.stopPropagation();
-      restart();
+      if (gameplayActive) restart();
     });
   }
   touch.onTap(() => {
-    if (session.flags.playerDead || session.flags.won) restart();
+    if (gameplayActive && (session.flags.playerDead || session.flags.won)) restart();
   });
   touch.onDodge(() => {
     touchDodgeRequested = true;
   });
+
+  menu = createMainMenu({
+    onStart: (selection) => startRun(selection, 'release'),
+    onContinue: () => {
+      if (!loadGame()) menu?.showMessage('Не удалось продолжить: сохранение отсутствует или повреждено.');
+    },
+    onResume: resumeGame,
+    canResume: () => menuResumeActive,
+    onSave: saveGame,
+    onLoad: () => { loadGame(); },
+    onDeleteSave: deleteSave,
+    hasSave,
+    getQuality: () => renderer.getQualityProfile(),
+    setQuality: (profile) => renderer.setQualityProfile(profile),
+    getCameraDistance: () => renderer.getCameraDistance(),
+    setCameraDistance: (distance) => renderer.setCameraDistance(distance),
+  });
+  const statChoices = createStatChoiceController(
+    () => session,
+    (stat) => {
+      if (chooseSessionStat(session, stat)) saveGame();
+    },
+  );
+  menu.open();
 
   // Console/browser-test handle for the replacement map and retained arenas.
   (window as unknown as {
     __pd?: {
       get session(): MapSession;
       restart(seed?: number): void;
+      start(options?: { classId: HeroClassId; subclassId?: string; mode?: 'test' | 'release'; seed?: number }): boolean;
+      openMenu(): void;
+      chooseStat(stat: HeroStatId): boolean;
+      getProgression(): ReturnType<typeof heroProgressionView>;
       startStressRoom(options?: StressRoomOptions): boolean;
       exitStressRoom(): void;
       getPerformance(): PerformanceTelemetry;
@@ -612,6 +759,20 @@ function main(): void {
       return session;
     },
     restart,
+    start: (options) => {
+      const selection = options
+        ? { classId: options.classId, subclassId: options.subclassId ?? heroClassInfo(options.classId).baseKitId }
+        : menu?.getSelection() ?? selectedHero;
+      if (!selection) {
+        openMenu();
+        return false;
+      }
+      startRun(selection, options?.mode ?? runMode, options?.seed);
+      return true;
+    },
+    openMenu,
+    chooseStat: (stat) => chooseSessionStat(session, stat),
+    getProgression: () => heroProgressionView(session),
     startStressRoom,
     exitStressRoom,
     getPerformance: performanceSnapshot,

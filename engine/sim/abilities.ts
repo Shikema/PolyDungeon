@@ -27,6 +27,8 @@ import { applyPull } from './pulls.js';
 import type { AbilityAction, AbilityActionInput } from './input.js';
 import type { Simulation } from './simulation.js';
 import type { World } from './world.js';
+import { heroAbilityDefinitionForActor, recordHeroAbilityFeedback } from './hero_abilities.js';
+import { heroAbilityAccess } from '../core/hero_abilities.js';
 
 export interface AbilityActivationResult {
   actorId: string;
@@ -219,6 +221,30 @@ function selectPrimary(
   return { ok: true, target: best, pos: { ...best.pos } };
 }
 
+export interface AutomaticAbilityTarget {
+  target: Actor | null;
+  pos: Vec2;
+}
+
+/**
+ * Read-only target resolution shared by automatic schedulers and the normal cast
+ * path. It uses selectPrimary itself, so distance, team and tie-breaking rules cannot
+ * drift between the planner and requestAbility.
+ */
+export function automaticAbilityTarget(
+  world: World,
+  caster: Actor,
+  def: AbilityDef,
+  targetPos?: Vec2,
+): AutomaticAbilityTarget | undefined {
+  const selected = selectPrimary(world, caster, def, {
+    abilityId: def.id,
+    ...(targetPos ? { targetPos: { ...targetPos } } : {}),
+  });
+  if (!selected.ok) return undefined;
+  return { target: selected.target, pos: { ...selected.pos } };
+}
+
 /** Keep a timed cast's facing on its current target or ground point. */
 function faceCastTarget(world: World, caster: Actor, def: AbilityDef, cast: AbilityCastState): void {
   const target = cast.targetId ? world.actors.get(cast.targetId) : undefined;
@@ -364,6 +390,20 @@ function rejected(actorId: string, abilityId: string, reason: string): AbilityAc
   return { actorId, abilityId, accepted: false, reason, results: [] };
 }
 
+/** Add presentation state only after the existing activation path accepted a cast. */
+function withHeroAbilityFeedback(
+  defs: DefinitionSet,
+  actor: Actor,
+  result: AbilityActivationResult,
+  nowMs: number,
+): AbilityActivationResult {
+  const binding = heroAbilityDefinitionForActor(defs, actor, result.abilityId);
+  if (!binding || !result.accepted) return result;
+  const component = actor.components.heroAbilities ?? (actor.components.heroAbilities = {});
+  recordHeroAbilityFeedback(component, result, binding, nowMs);
+  return result;
+}
+
 /**
  * Request an ability activation. Invalid requests are rejected without starting a
  * cooldown. A successful timed cast starts its cooldown immediately; cancellation
@@ -397,6 +437,8 @@ export function requestAbility(
   if (actorDef?.abilityIds && !actorDef.abilityIds.includes(abilityId) && !isOwnedSkillAbility(defs, actor, abilityId)) {
     return rejected(actorId, abilityId, `actor '${actorId}' cannot use '${abilityId}'`);
   }
+  const heroAccess = heroAbilityAccess(defs, actor, abilityId);
+  if (heroAccess && !heroAccess.allowed) return rejected(actorId, abilityId, heroAccess.reason ?? 'hero ability is not active');
   if (actor.components.abilities?.cast) return rejected(actorId, abilityId, 'cast already in progress');
   const now = world.timeMs;
   if (abilityCooldownRemaining(actor, abilityId, now) > 0) {
@@ -421,10 +463,15 @@ export function requestAbility(
   component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
   if ((def.castTimeMs ?? 0) <= 0) {
     const resolution = resolveCast(world, defs, pipeline, actor, def, cast);
-    return { actorId, abilityId, accepted: true, ...resolution };
+    return withHeroAbilityFeedback(defs, actor, { actorId, abilityId, accepted: true, ...resolution }, now);
   }
   component.cast = cast;
-  return { actorId, abilityId, accepted: true, cast: cloneCast(cast), results: [] };
+  return withHeroAbilityFeedback(
+    defs,
+    actor,
+    { actorId, abilityId, accepted: true, cast: cloneCast(cast), results: [] },
+    now,
+  );
 }
 
 /**
