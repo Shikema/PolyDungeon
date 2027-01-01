@@ -3,6 +3,7 @@
 // the canonical player and clocks forward, then drops the old room from this session.
 
 import type { InputCommand } from '../engine/sim/input.js';
+import { isEnemyCombatKind } from '../engine/core/types.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { allocateSpawnId, removeActor } from '../engine/sim/world.js';
 import { createRNG, type RNG } from '../engine/core/rng.js';
@@ -31,6 +32,8 @@ import {
   roomContent,
   runDoorEntrySpawn,
   roomPresetById,
+  releaseRoomActorSpecs,
+  RELEASE_MAX_ENEMIES,
   type RoomPreset,
 } from './content/rooms.js';
 import {
@@ -43,6 +46,8 @@ import {
 
 export interface CreateRunOptions {
   seed?: number;
+  /** Default remains the legacy authored-preset test adapter; production uses release. */
+  mode?: 'test' | 'release';
 }
 
 export interface RunTransitionResult {
@@ -65,12 +70,13 @@ function emptyDoorOccupancy(doors: readonly RunDoor[]): Record<string, boolean> 
   return Object.fromEntries(doors.map((door) => [door.id, false]));
 }
 
-function initialRunState(seed: number): RunState {
+function initialRunState(seed: number, mode: 'test' | 'release'): RunState {
   const rng = createRNG(seed);
   const doors = makeRunDoors(RUN_ROOM_MAP_DEFINITION.bounds);
   const id = roomId(seed, 0, TUTORIAL_PRESET.id);
   return normalizeRunState({
     version: 1,
+    mode,
     seed,
     rngState: rng.getState(),
     roomCounter: 0,
@@ -86,13 +92,33 @@ function initialRunState(seed: number): RunState {
   });
 }
 
-function spawnRoomActors(session: MapSession, preset: RoomPreset, rng: RNG): void {
-  for (const spec of roomActorSpecs(preset, rng)) {
+function spawnRoomActors(
+  session: MapSession,
+  preset: RoomPreset,
+  rng: RNG,
+  roomNumber = 1,
+  mode: 'test' | 'release' = 'test',
+): void {
+  const specs = mode === 'release' ? releaseRoomActorSpecs(preset, rng, roomNumber) : roomActorSpecs(preset, rng);
+  if (mode === 'release') {
+    session.world.enemySpawnLimit = RELEASE_MAX_ENEMIES;
+    session.world.enemySpawned = 0;
+  }
+  for (const spec of specs) {
     const def = session.defs.actors.tryGet(spec.defId);
     if (!def) throw new Error(`room preset '${preset.id}' references missing actor '${spec.defId}'`);
+    if (mode === 'release' && def.team === 'enemy' && isEnemyCombatKind(def.kind)
+      && (session.world.enemySpawned ?? 0) >= RELEASE_MAX_ENEMIES) continue;
     const id = allocateSpawnId(session.world, spec.defId);
     const actor = createActor({ id, def, pos: spec.pos });
+    if (spec.hpMultiplier !== undefined) {
+      actor.maxHp *= spec.hpMultiplier;
+      actor.hp = actor.maxHp;
+    }
     addCanonicalMapActor(session.main.world, session.main.map, actor);
+    if (mode === 'release' && def.team === 'enemy' && isEnemyCombatKind(def.kind)) {
+      session.world.enemySpawned = (session.world.enemySpawned ?? 0) + 1;
+    }
     if (spec.target !== false && def.team === 'enemy') registerMapTarget(session, actor);
   }
 }
@@ -100,15 +126,21 @@ function spawnRoomActors(session: MapSession, preset: RoomPreset, rng: RNG): voi
 /** Start a reproducible run at the tutorial room. */
 export function createRunSession(options: CreateRunOptions | number = {}): MapSession {
   const seed = typeof options === 'number' ? options : options.seed ?? 20261230;
+  const mode = typeof options === 'number' ? 'test' : options.mode ?? 'test';
   if (!Number.isFinite(seed)) throw new Error('run seed must be finite');
-  const run = initialRunState(seed);
-  const session = createMapSession(roomContent(TUTORIAL_PRESET, run.currentRoomId), seed);
+  const run = initialRunState(seed, mode);
+  const session = createMapSession(roomContent(TUTORIAL_PRESET, run.currentRoomId, mode), seed);
   session.run = run;
   const rng = createRNG(seed);
   rng.setState(run.rngState);
-  spawnRoomActors(session, TUTORIAL_PRESET, rng);
+  spawnRoomActors(session, TUTORIAL_PRESET, rng, run.roomCounter + 1, mode);
   run.rngState = rng.getState();
   return session;
+}
+
+/** Production entry point: release encounters, never the test-only preset counts. */
+export function createReleaseRunSession(options: CreateRunOptions | number = {}): MapSession {
+  return createRunSession(typeof options === 'number' ? { seed: options, mode: 'release' } : { ...options, mode: 'release' });
 }
 
 export function isRunDoorLocked(run: RunState, doorId: string): boolean {
@@ -247,13 +279,13 @@ export function chooseRunDoor(session: MapSession, direction: RunDoorDirection):
   nextRun.visitedIds.push(nextId);
   nextRun.doorDirections.push(direction);
 
-  const next = createMapSession(roomContent(preset, nextId), nextRun.seed);
+  const next = createMapSession(roomContent(preset, nextId, nextRun.mode), nextRun.seed);
   copyClockAndWorldState(session, next);
   nextRun.doors = makeRunDoors(next.map.definition.bounds);
   nextRun.roomDoors[nextId] = cloneDoors(nextRun.doors);
   nextRun.lockedDoors[nextId] = [];
   nextRun.doorOccupancy = emptyDoorOccupancy(nextRun.doors);
-  spawnRoomActors(next, preset, rng);
+  spawnRoomActors(next, preset, rng, nextRun.roomCounter + 1, nextRun.mode);
   nextRun.rngState = rng.getState();
   const arrival = runDoorEntrySpawn(nextRun.doors, direction, session.player.radius);
   adoptRoomSession(session, next, nextRun, arrival);

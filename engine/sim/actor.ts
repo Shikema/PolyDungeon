@@ -8,6 +8,8 @@ import type { Vec2 } from '../core/math.js';
 import type { LocomotionDef } from '../core/locomotion.js';
 import { createLocomotionDef } from '../core/locomotion.js';
 import type { SkillsetComponent } from '../core/skillset.js';
+import { createHeroAbilityComponent, type HeroAbilityComponent } from '../core/hero_abilities.js';
+import type { HeroProgressionComponent } from '../core/hero_progression.js';
 
 /** Live stat block. Rates/scaling formulas are UNDECIDED — no balance constants here. */
 export interface Stats {
@@ -98,6 +100,10 @@ export interface ActorComponents {
   abilities?: AbilityComponent;
   /** Owned passive/automatic skills, levels and authored synergy state. */
   skillset?: SkillsetComponent;
+  /** Presentation-only hero activation feedback; absent in old saves and generic actors. */
+  heroAbilities?: HeroAbilityComponent;
+  /** Serializable XP/level, manual stat choices and current-kit ascension state. */
+  heroProgression?: HeroProgressionComponent;
   dodge?: DodgeComponent;
   locomotion?: LocomotionComponent;
   ai?: { controllerId: string };
@@ -153,6 +159,7 @@ export function createActor(opts: CreateActorOptions): Actor {
   // The marker is runtime state only. The immutable profile/pattern pool stays on
   // ActorDef; the scene owns the actual controller and its mutable attack state.
   if (def.ai) components.ai = { controllerId: id };
+  if (def.hero) components.heroAbilities = createHeroAbilityComponent(def.hero);
   return {
     id,
     defId: def.id,

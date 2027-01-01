@@ -4,6 +4,11 @@
 This document is a design brief for a later runtime milestone. It does not add classes,
 acquisition, rewards, currencies, controls, or live content to the current runtime.
 
+> **Revision note (2026-12-30):** user feedback supersedes parts of this proposal: no teleport on
+> Assassin, no unbounded lifesteal/projectile synergy, and boss-only stun immunity/untargetable
+> phase. See `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` for the iterative redesign. Other kits remain
+> proposals until reviewed; this document is still DESIGN_ONLY.
+
 ## 1. Agreed structure
 
 - **4 base heroes:** Воин, Вор, Маг, Демонолог.

@@ -35,6 +35,9 @@ declare module './world.js' {
   interface World {
     /** Active scene-local projectiles; absent means no projectile registry is needed. */
     projectiles?: ProjectileInstance[];
+    /** Optional release-room enemy budget, including later summons. */
+    enemySpawnLimit?: number;
+    enemySpawned?: number;
   }
 }
 
@@ -137,6 +140,9 @@ export interface SerializedWorld {
   actors: SerializedActor[];
   /** Optional for backwards-compatible snapshots from before projectile support. */
   projectiles?: ProjectileInstance[];
+  /** Optional release-room spawn budget; absent means unlimited/legacy behavior. */
+  enemySpawnLimit?: number;
+  enemySpawned?: number;
 }
 
 export function serializeWorld(world: World): SerializedWorld {
@@ -153,6 +159,8 @@ export function serializeWorld(world: World): SerializedWorld {
     actors,
   };
   if (world.projectiles !== undefined) saved.projectiles = cloneJson(world.projectiles);
+  if (world.enemySpawnLimit !== undefined) saved.enemySpawnLimit = world.enemySpawnLimit;
+  if (world.enemySpawned !== undefined) saved.enemySpawned = world.enemySpawned;
   return saved;
 }
 
@@ -169,6 +177,8 @@ export function deserializeWorld(sw: SerializedWorld): World {
   };
   world.rng.setState(sw.rngState);
   if (sw.projectiles !== undefined) world.projectiles = cloneJson(sw.projectiles);
+  if (sw.enemySpawnLimit !== undefined) world.enemySpawnLimit = sw.enemySpawnLimit;
+  if (sw.enemySpawned !== undefined) world.enemySpawned = sw.enemySpawned;
   for (const a of sw.actors) {
     const actor = deserializeActor(a);
     addActor(world, actor);

@@ -4,6 +4,7 @@
 // explicit reset result, and direct deserialization rejects them.
 
 import type { Actor } from '../engine/sim/actor.js';
+import { isEnemyCombatKind } from '../engine/core/types.js';
 import { deserializeActor, serializeActor, serializeWorld, deserializeWorld, type SerializedActor } from '../engine/sim/world.js';
 import type { World } from '../engine/sim/world.js';
 import type { BossController } from '../engine/sim/boss.js';
@@ -21,10 +22,12 @@ import type { PerceptionState } from '../engine/sim/perception.js';
 import type { AbilityActionInput, DodgeRequest } from '../engine/sim/input.js';
 import { createSimulation } from '../engine/sim/simulation.js';
 import { normalizeSkillset } from '../engine/sim/skillset.js';
+import { normalizeHeroProgression, syncHeroProgression } from '../engine/sim/hero-progression.js';
 import { createBossController } from '../engine/sim/boss.js';
 import { addActor, removeActor } from '../engine/sim/world.js';
 import {
   createMapSession,
+  instrumentMapPipeline,
   mapAiControllerSettings,
   restoreCanonicalMapActor,
   restoreCanonicalMapActors,
@@ -68,6 +71,15 @@ export function deserializeWorldState(saved: SavedWorld): World {
   if (saved.pulls) world.pulls = cloneJson(saved.pulls);
   if (saved.knockbacks) world.knockbacks = cloneJson(saved.knockbacks);
   if (saved.perception) world.perception = cloneJson(saved.perception);
+  if (world.enemySpawnLimit !== undefined) {
+    // Older release saves did not record the cumulative spawn counter. Count every
+    // retained enemy body, including dead ones, as a conservative lower bound.
+    let retainedEnemies = 0;
+    for (const actor of world.actors.values()) {
+      if (actor.team === 'enemy' && isEnemyCombatKind(actor.kind)) retainedEnemies += 1;
+    }
+    world.enemySpawned = Math.max(world.enemySpawned ?? 0, retainedEnemies);
+  }
   // flowField is a rebuildable navigation cache, not authoritative gameplay state.
   return world;
 }
@@ -274,6 +286,7 @@ function restoreMainControllers(session: MapSession, saved: SavedMainState): voi
 
 function restoreArena(id: MapArenaId, saved: SavedArenaState, player: Actor, session: MapSession): FieldSession {
   const field = id === 'boss' ? createBossArena() : createEliteArena();
+  instrumentMapPipeline(field.pipe);
   const world = deserializeWorldState(saved.world);
   normalizeWorldStatusCaps(world, field.defs);
   removeActor(world, player.id);
@@ -309,7 +322,7 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
     // room instead of resurrecting MAP_CONTENT's test-range labels, zones or pit.
     const preset = ROOM_PRESETS.find((candidate) => candidate.id === run.currentPresetId);
     const fallback = preset
-      ? roomContent(preset, run.currentRoomId)
+      ? roomContent(preset, run.currentRoomId, run.mode)
       : {
           ...MAP_CONTENT,
           zones: [],
@@ -331,6 +344,10 @@ export function deserializeMapSession(snapshot: MapSessionSnapshot): MapSession 
   const session = createMapSession(content);
   if (snapshot.run) session.run = normalizeRunState(cloneJson(snapshot.run));
   const player = deserializeActor(snapshot.player);
+  if (player.components.heroProgression) {
+    normalizeHeroProgression(player.components.heroProgression, player);
+    syncHeroProgression(player, session.defs);
+  }
   const mainWorld = deserializeWorldState(snapshot.main.world);
   normalizeActorStatusCaps(player, session.defs);
   normalizeWorldStatusCaps(mainWorld, session.defs);

@@ -28,6 +28,7 @@ import { moveActor, navigationPoint, segmentBlocked } from './collision.js';
 import { recordSighting, lastKnownPlayerPosition, DEFAULT_PERCEPTION_MEMORY_MS } from './perception.js';
 import { ensureFlowField, flowDirectionAt } from './flowfield.js';
 import type { MapRuntime } from './map.js';
+import { isEnemyCombatKind } from '../core/types.js';
 
 export type SummonKind = 'minion' | 'deployable' | 'hazard';
 
@@ -107,7 +108,11 @@ export function spawnSummons(
     const radius = spec.radius ?? 5;
     const jitter = spec.jitter ?? 1.5;
     const baseAngle = world.rng.range(0, Math.PI * 2);
+    const enemySpawnLimit = def.team === 'enemy' && isEnemyCombatKind(def.kind)
+      ? world.enemySpawnLimit
+      : undefined;
     for (let i = 0; i < spec.count; i++) {
+      if (enemySpawnLimit !== undefined && (world.enemySpawned ?? 0) >= enemySpawnLimit) continue;
       let pos: { x: number; y: number };
       if (spec.offsets && spec.offsets.length > 0) {
         // Explicit offsets (e.g. a lava ring): exact, relative to the origin.
@@ -134,6 +139,7 @@ export function spawnSummons(
             ? pipeline.resolveEvent(world, { kind: 'deployablePlace', sourceId: ownerId, deployableDefId: spec.defId, pos })
             : pipeline.resolveEvent(world, { kind: 'hazardArm', sourceId: ownerId, hazardDefId: spec.defId, pos });
       if (res.kind !== 'spawn') continue;
+      if (enemySpawnLimit !== undefined) world.enemySpawned = (world.enemySpawned ?? 0) + 1;
 
       // Materialize the actor (apply() only reserves the id/index — spawning actors is
       // this module's job at the content step).

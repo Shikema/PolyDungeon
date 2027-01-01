@@ -18,6 +18,8 @@ import { validateSkillProgressionDef, validateSkillSynergyDef, validateSkillSyne
 import type { AbilityCatalogDef } from './ability-pool.js';
 import { validateAbilityCatalogDef, validateAbilityCatalogGraph } from './ability-pool.js';
 import { Registry } from './registry.js';
+import type { HeroAbilityDefinition, HeroActorDef, HeroKitDefinition } from './hero_abilities.js';
+import { validateHeroAbilityDefinitions, validateHeroKitDefinitions } from './hero_abilities.js';
 
 // ---------------------------------------------------------------------------
 // Status definitions
@@ -399,6 +401,8 @@ export interface ActorDef {
   assembly?: EnemyAssemblyDef;
   /** Optional autonomous patrol. Absent leaves movement to input and simple enemy pursuit. */
   locomotion?: LocomotionDef;
+  /** Opt-in hero kit state; ordinary enemies and legacy actors omit it. */
+  hero?: HeroActorDef;
 }
 
 const ACTOR_KINDS: readonly ActorKind[] = ['player', 'enemy', 'boss', 'elite', 'minion', 'deployable', 'hazard', 'merchant'];
@@ -448,6 +452,19 @@ export function validateActorDef(def: unknown): string[] {
   }
   if (d.kind === 'boss' && d.phase === undefined) {
     errs.push('boss actors must declare an explicit initial phase (PhaseId)');
+  }
+  if (d.hero !== undefined) {
+    const hero = d.hero as Record<string, unknown>;
+    if (typeof hero !== 'object' || hero === null || Array.isArray(hero)) {
+      errs.push('hero must be an object when present');
+    } else {
+      if (typeof hero.heroClass !== 'string' || !['warrior', 'rogue', 'mage', 'demonologist'].includes(hero.heroClass)) {
+        errs.push('hero.heroClass is invalid');
+      }
+      if (typeof hero.subclassId !== 'string' || hero.subclassId.length === 0) {
+        errs.push('hero.subclassId must be a non-empty string');
+      }
+    }
   }
   if (d.assembly !== undefined) {
     errs.push(...validateEnemyAssemblyDef(d.assembly).map((error) => `assembly.${error}`));
@@ -1132,6 +1149,10 @@ export interface DefinitionSet {
   synergies: Registry<SkillSynergyDef>;
   /** Immutable offer metadata; live owned-skill state stays on actors. */
   abilityCatalog: Registry<AbilityCatalogDef>;
+  /** Immutable subclass kits and their scheduling/metadata bindings. */
+  heroKits?: readonly HeroKitDefinition[];
+  /** Optional hero ability bindings. Existing definition sets remain valid without them. */
+  heroAbilities?: readonly HeroAbilityDefinition[];
   actors: Registry<ActorDef>;
   skeletons: Registry<SkeletonDef>;
   bossPatterns: Registry<BossPatternDef>;
@@ -1168,6 +1189,64 @@ export function createDefinitionSet(): DefinitionSet {
     bossPatterns,
     validateReferences(): string[] {
       const errs: string[] = [];
+      const heroKits = this.heroKits;
+      const heroAbilities = this.heroAbilities;
+      const heroKitList = Array.isArray(heroKits) ? heroKits : [];
+      const heroAbilityList = Array.isArray(heroAbilities) ? heroAbilities : [];
+      if (heroKits) errs.push(...validateHeroKitDefinitions(heroKits));
+      if (heroAbilities) {
+        errs.push(...validateHeroAbilityDefinitions(heroAbilities));
+        for (const binding of heroAbilityList) {
+          if (!binding || typeof binding.abilityId !== 'string') continue;
+          // Metadata-only kits deliberately have no combat AbilityDef yet. Legacy
+          // bindings and combat-enabled bindings must resolve one.
+          if (binding.combat !== false && !abilities.has(binding.abilityId)) {
+            errs.push(`hero binding '${binding.heroId}' references missing ability '${binding.abilityId}'`);
+          }
+          if (binding.kitId) {
+            const kit = heroKitList.find((candidate) => candidate && typeof candidate === 'object' && candidate.id === binding.kitId);
+            if (!kit) {
+              errs.push(`hero binding '${binding.abilityId}' references missing kit '${binding.kitId}'`);
+              continue;
+            }
+            if (!Array.isArray(kit.shortIds)) continue;
+            const expected = new Map<string, string>([
+              [kit.passiveId, 'passive'],
+              [kit.shortIds[0], 'short'],
+              [kit.shortIds[1], 'short'],
+              [kit.ultimateId, 'ultimate'],
+            ]);
+            if (expected.get(binding.abilityId) !== binding.slot) {
+              errs.push(`hero binding '${binding.abilityId}' has the wrong slot for kit '${kit.id}'`);
+            }
+            if (binding.heroClass && binding.heroClass !== kit.hero) {
+              errs.push(`hero binding '${binding.abilityId}' has the wrong hero class for kit '${kit.id}'`);
+            }
+          }
+        }
+      }
+      for (const kit of heroKitList) {
+        if (!kit || typeof kit !== 'object' || !Array.isArray(kit.shortIds)) continue;
+        const expected: Array<[string, string]> = [
+          [kit.passiveId, 'passive'],
+          [kit.shortIds[0], 'short'],
+          [kit.shortIds[1], 'short'],
+          [kit.ultimateId, 'ultimate'],
+        ];
+        for (const [abilityId, slot] of expected) {
+          const binding = heroAbilityList.find((candidate) => candidate && typeof candidate === 'object'
+            && candidate.kitId === kit.id && candidate.abilityId === abilityId);
+          if (!binding) errs.push(`kit '${kit.id}' is missing binding '${abilityId}'`);
+          else if (binding.slot !== slot) errs.push(`kit '${kit.id}' binding '${abilityId}' has slot '${binding.slot}', expected '${slot}'`);
+        }
+      }
+      for (const actor of actors.all()) {
+        if (!actor.hero) continue;
+        const kit = heroKitList.find((candidate) => candidate && typeof candidate === 'object'
+          && candidate.id === actor.hero?.subclassId);
+        if (!kit) errs.push(`actor '${actor.id}' references missing hero kit '${actor.hero.subclassId}'`);
+        else if (kit.hero !== actor.hero.heroClass) errs.push(`actor '${actor.id}' hero class does not match kit '${kit.id}'`);
+      }
       // ability → statuses
       errs.push(
         ...abilities.checkRefs((a) => a.appliesStatusIds ?? [], statuses as unknown as Registry<{ id: string }>),

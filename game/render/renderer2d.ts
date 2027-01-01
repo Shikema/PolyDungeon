@@ -332,13 +332,21 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     ctx!.save();
     ctx!.lineWidth = Math.max(1, Math.min(1.8, scale * 0.06));
     for (const actor of view.actors) {
-      if (!isTargetViewActor(actor)) continue;
-      const radius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      ctx!.strokeStyle = actor.kind === 'boss'
-        ? 'rgba(240, 171, 252, 0.85)'
-        : actor.kind === 'elite'
-          ? 'rgba(251, 191, 36, 0.85)'
-          : 'rgba(226, 232, 240, 0.72)';
+      const feedback = actor.alive ? actor.heroFeedback : undefined;
+      if (!isTargetViewActor(actor) && !feedback) continue;
+      const baseRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
+      const radius = feedback ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
+      if (feedback) {
+        ctx!.strokeStyle = `#${feedback.color.toString(16).padStart(6, '0')}`;
+        ctx!.globalAlpha = 1 - feedback.progress;
+      } else {
+        ctx!.strokeStyle = actor.kind === 'boss'
+          ? 'rgba(240, 171, 252, 0.85)'
+          : actor.kind === 'elite'
+            ? 'rgba(251, 191, 36, 0.85)'
+            : 'rgba(226, 232, 240, 0.72)';
+        ctx!.globalAlpha = 1;
+      }
       ctx!.beginPath();
       ctx!.arc(wx(actor.x), wy(actor.y), radius, 0, Math.PI * 2);
       ctx!.stroke();

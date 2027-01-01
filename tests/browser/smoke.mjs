@@ -59,6 +59,66 @@ try {
   ok(boot.canvasW > 0 && boot.canvasH > 0, 'canvas has non-zero size');
   ok(!boot.error.includes('Ошибка запуска'), 'no startup error banner');
 
+  const menuBoot = await page.evaluate(() => ({
+    classes: [...document.querySelectorAll('#class-list .class-card')].map((card) => card.textContent ?? ''),
+    startDisabled: document.getElementById('menu-start')?.disabled ?? true,
+    deleteLabel: document.getElementById('menu-delete')?.textContent ?? '',
+    resumeHidden: document.getElementById('menu-resume')?.hidden ?? true,
+  }));
+  ok(menuBoot.classes.length === 4
+    && ['Воин', 'Вор', 'Маг', 'Демонолог'].every((name) => menuBoot.classes.some((text) => text.includes(name)))
+    && menuBoot.startDisabled && menuBoot.deleteLabel === 'Удалить сохранение' && menuBoot.resumeHidden,
+  'pregame menu offers four broad classes and the required controls before selection');
+
+  await page.evaluate(() => {
+    const card = [...document.querySelectorAll('#class-list .class-card')]
+      .find((candidate) => candidate.textContent?.includes('Воин'));
+    card?.click();
+  });
+  const subclassMenu = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('#subclass-list .subclass-card')];
+    return {
+      count: cards.length,
+      locked: cards.filter((card) => card.disabled).length,
+      baseEnabled: cards.some((card) => !card.disabled && card.textContent?.includes('Берсерк')),
+      futureHint: cards.some((card) => card.disabled && card.textContent?.includes('критерий не задан')),
+    };
+  });
+  ok(subclassMenu.count === 4 && subclassMenu.locked === 3 && subclassMenu.baseEnabled && subclassMenu.futureHint,
+    'class selection shows future subclasses as achievement-locked without inventing criteria');
+
+  await page.evaluate(() => document.getElementById('menu-settings')?.click());
+  const settingsVisible = await page.evaluate(() => !document.getElementById('menu-settings-view')?.hidden);
+  await page.evaluate(() => document.querySelector('#menu-settings-view [data-menu-back]')?.click());
+  await page.evaluate(() => document.getElementById('menu-reference')?.click());
+  const referenceText = await page.evaluate(() => document.getElementById('reference-content')?.textContent ?? '');
+  await page.evaluate(() => document.querySelector('#menu-reference-view [data-menu-back]')?.click());
+  ok(settingsVisible && referenceText.includes('XP') && referenceText.includes('Трансцендент'),
+    'settings and reference controls open their respective menu views');
+
+  await page.evaluate(() => document.getElementById('menu-start')?.click());
+  const menuStarted = await page.evaluate(() => ({
+    mode: window.__pd?.session.run?.mode,
+    hidden: document.getElementById('main-menu')?.hidden,
+  }));
+  ok(menuStarted.mode === 'release' && menuStarted.hidden === true, '«В бой!» starts the selected class in release mode');
+
+  await page.evaluate(() => { window.__menuSession = window.__pd.session; });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('main-menu')?.hidden === false);
+  const resumeVisible = await page.evaluate(() => document.getElementById('menu-resume')?.hidden === false);
+  await page.evaluate(() => document.getElementById('menu-resume')?.click());
+  const resumed = await page.evaluate(() => ({
+    same: window.__pd.session === window.__menuSession,
+    hidden: document.getElementById('main-menu')?.hidden,
+  }));
+  ok(resumeVisible && resumed.same && resumed.hidden === true, 'Escape and resume return to the exact unsaved run');
+
+  const started = await page.evaluate(() => window.__pd?.start({
+    classId: 'warrior', subclassId: 'war_berserk', mode: 'test', seed: 42,
+  }));
+  ok(started === true, 'browser starts gameplay only after an explicit class selection');
+
   await openDebug(page);
   const camera = await page.evaluate(() => {
     const input = document.querySelector('input[data-debug-camera-distance]');
@@ -146,19 +206,27 @@ try {
   await debugClick(page, 'Test range spawn');
   const beforeDodge = await page.evaluate(() => window.__pd.session.player.pos.x);
   await page.keyboard.down('d');
+  await page.waitForFunction((before) => window.__pd.session.player.pos.x > before, beforeDodge, { timeout: 1000 });
+  const beforeSpace = await page.evaluate(() => window.__pd.session.player.pos.x);
   await page.keyboard.press('Space');
-  await page.waitForTimeout(45);
+  await page.waitForFunction((before) => {
+    const session = window.__pd.session;
+    const dodge = session.player.components.dodge;
+    return session.player.pos.x > before && (dodge?.cooldownUntilMs ?? 0) > session.world.timeMs;
+  }, beforeSpace, { timeout: 1000 });
   const dodge = await page.evaluate(() => {
-    const player = window.__pd.session.player;
+    const session = window.__pd.session;
+    const player = session.player;
     return {
       x: player.pos.x,
-      active: player.components.dodge?.activeUntilMs !== undefined,
-      cooldown: (player.components.dodge?.cooldownUntilMs ?? 0) - window.__pd.session.world.timeMs,
+      cooldown: (player.components.dodge?.cooldownUntilMs ?? 0) - session.world.timeMs,
     };
   });
   await page.keyboard.up('d');
-  ok(dodge.x > beforeDodge && dodge.active && dodge.cooldown > 0,
-    'Space performs a movement-direction map dodge with invulnerability/cooldown');
+  // The active window is short; the persistent cooldown proves that the dodge
+  // started even if this evaluation happens after that window has elapsed.
+  ok(dodge.x > beforeSpace && dodge.cooldown > 0,
+    'Space performs a movement-direction map dodge with cooldown');
 
   await debugClick(page, 'Pause / resume');
   const pausedAt = await page.evaluate(() => window.__pd.session.world.timeMs);
@@ -363,6 +431,9 @@ try {
   });
   ok(legacyReset.legacy === null && legacyReset.active === null && legacyReset.notice.includes('версии 1'),
     'v1 scene save is explicitly reset with a visible notice');
+  await page.evaluate(() => window.__pd.start({
+    classId: 'warrior', subclassId: 'war_berserk', mode: 'test', seed: 42,
+  }));
 
   const runBoot = await page.evaluate(() => {
     const session = window.__pd.session;
@@ -468,6 +539,36 @@ try {
     && runSaveLoad.pathLength === 2 && runSaveLoad.routeLength === 1
     && runSaveLoad.blocked === false && runSaveLoad.blockedRoom === runSaveLoad.loadedRoom,
   'v2 save/load restores seeded room path, doors, locks and RNG state');
+  const deleteSetup = await page.evaluate(() => {
+    localStorage.setItem('polydungeon.hero-profile.v1', JSON.stringify({
+      version: 1, achievements: ['browser-achievement'], unlockedSubclassIds: ['war_guard'],
+    }));
+    window.__pd.openMenu();
+    return { saved: localStorage.getItem('polydungeon.session.v2') !== null };
+  });
+  const firstDelete = await page.evaluate(() => {
+    const button = document.getElementById('menu-delete');
+    button?.click();
+    return {
+      saved: localStorage.getItem('polydungeon.session.v2') !== null,
+      armed: button?.textContent ?? '',
+      message: document.getElementById('menu-message')?.textContent ?? '',
+    };
+  });
+  const secondDelete = await page.evaluate(() => {
+    document.getElementById('menu-delete')?.click();
+    return {
+      saved: localStorage.getItem('polydungeon.session.v2') !== null,
+      legacy: localStorage.getItem('polydungeon.session.v1') !== null,
+      profile: JSON.parse(localStorage.getItem('polydungeon.hero-profile.v1') ?? '{}'),
+      message: document.getElementById('menu-message')?.textContent ?? '',
+    };
+  });
+  ok(deleteSetup.saved && firstDelete.saved && firstDelete.armed.includes('Подтвердите')
+    && firstDelete.message.includes('Дисклеймер') && !secondDelete.saved && !secondDelete.legacy
+    && secondDelete.profile.achievements?.includes('browser-achievement')
+    && secondDelete.profile.unlockedSubclassIds?.includes('war_guard'),
+  'delete requires two confirmations and preserves achievements and unlocked subclasses');
   ok(errors.length === 0, `no page/console errors after run transitions${errors.length ? ` (${errors.join(' | ')})` : ''}`);
 
   await browser.close();

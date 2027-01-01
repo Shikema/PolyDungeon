@@ -18,6 +18,7 @@ import { requestAbility, tickAbilityCasts } from './abilities.js';
 import { tickLocomotion } from './locomotion.js';
 import { tickProjectiles } from './projectiles.js';
 import { tickSkillset } from './skillset.js';
+import { tickHeroAbilities } from './hero-scheduler.js';
 import type { MapEvent } from '../core/map.js';
 import type { MapRuntime } from './map.js';
 import { requestMapDodge, tickMap } from './map.js';
@@ -268,7 +269,10 @@ function stepFixedInternal(sim: Simulation, dtMs: number, map?: MapRuntime): Map
 
   // 6b. Owned passive/automatic skills run without any player-facing action. They
   // use the same ability runtime and therefore share cooldowns/projectile lifecycle.
-  if (definitions) tickSkillset(world, definitions, sim.pipeline);
+  if (definitions) {
+    tickSkillset(world, definitions, sim.pipeline);
+    tickHeroAbilities(world, definitions, sim.pipeline);
+  }
 
   // 7. Canonical map physics, then the shared tick counter. The map receives the
   // already-advanced clock and emits events for the session's combat pipeline.

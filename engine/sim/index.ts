@@ -16,3 +16,6 @@ export * from '../core/status.js';
 export * from '../core/ability-pool.js';
 export * from '../core/ability-generator.js';
 export * from './map.js';
+export * from './hero_abilities.js';
+export * from './hero-scheduler.js';
+export * from './hero-progression.js';
