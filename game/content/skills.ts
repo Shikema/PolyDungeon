@@ -1,15 +1,18 @@
-// Small authored skill vertical slice used by both session adapters.
-// These are content data, not a generated all-pairs catalog. The two recipes form
-// one bounded chain; all other skill pairs intentionally have no recipe.
+// Authored skill vertical slice plus the deterministic generated ability roster.
+// These are content data, not an all-pairs catalog. The two original recipes form
+// one bounded chain; generated blueprints do not create automatic recipes.
 
 import type { AbilityDef } from '../../engine/core/definitions.js';
 import type { ProjectileDef } from '../../engine/core/projectile.js';
 import type { SkillProgressionDef, SkillSynergyDef } from '../../engine/core/skillset.js';
+import type { AbilityCatalogDef } from '../../engine/core/ability-pool.js';
+import { GENERATED_ABILITY_ROSTER } from './ability-blueprints.js';
 
 export const SKILL_PROJECTILES: ProjectileDef[] = [
   { id: 'frost_bolt', speed: 16, radius: 0.16, lifetimeMs: 900, range: 11, pierce: false, collideWithObstacles: true, viewColor: 0x38bdf8 },
   { id: 'surge_bolt', speed: 20, radius: 0.2, lifetimeMs: 800, range: 12, pierce: false, collideWithObstacles: true, viewColor: 0xa78bfa },
   { id: 'tempest_bolt', speed: 24, radius: 0.22, lifetimeMs: 750, range: 13, pierce: true, collideWithObstacles: true, viewColor: 0xf0abfc },
+  ...GENERATED_ABILITY_ROSTER.projectiles,
 ];
 
 export const SKILL_ABILITIES: AbilityDef[] = [
@@ -50,6 +53,7 @@ export const SKILL_ABILITIES: AbilityDef[] = [
     targeting: 'nearestEnemy',
     requireLineOfSight: true,
   },
+  ...GENERATED_ABILITY_ROSTER.abilities,
 ];
 
 export const SKILL_PROGRESSIONS: SkillProgressionDef[] = [
@@ -100,6 +104,42 @@ export const SKILL_PROGRESSIONS: SkillProgressionDef[] = [
       },
     ],
   },
+  ...GENERATED_ABILITY_ROSTER.skills,
+];
+
+/**
+ * Global offer catalog for authored and generated, directly acquirable skills.
+ * Synergy-only results deliberately stay out of this pool: their existing authored
+ * recipes are not converted into automatic rewards or all-pairs combinations.
+ * Generated blueprints contribute catalog metadata and authored prerequisites, not
+ * automatic recipes. Levels/effects remain in SKILL_PROGRESSIONS.
+ */
+export const SKILL_CATALOG: AbilityCatalogDef[] = [
+  {
+    id: 'ember_ward',
+    skillId: 'ember_ward',
+    family: 'ward',
+    tags: ['passive', 'fire', 'damage'],
+    tier: 1,
+    rarity: 'common',
+    weight: 10,
+    slots: ['passive'],
+    maxLevel: 3,
+    prerequisites: [],
+  },
+  {
+    id: 'frost_bolt',
+    skillId: 'frost_bolt',
+    family: 'frost',
+    tags: ['automatic', 'projectile', 'ice'],
+    tier: 1,
+    rarity: 'uncommon',
+    weight: 8,
+    slots: ['automatic'],
+    maxLevel: 3,
+    prerequisites: [],
+  },
+  ...GENERATED_ABILITY_ROSTER.catalog,
 ];
 
 export const SKILL_SYNERGIES: SkillSynergyDef[] = [

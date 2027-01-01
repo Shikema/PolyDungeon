@@ -8,9 +8,10 @@ import type { ProjectileDef, ProjectileInstance } from '../core/projectile.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { CombatResult } from '../core/results.js';
 import { damageEvent, statusApplyEvent } from '../core/events.js';
-import { clamp, sweptCircleAabb, sweptCircleCircle, type Vec2 } from '../core/math.js';
+import { clamp, dist, sweptCircleAabb, sweptCircleCircle, type Vec2 } from '../core/math.js';
 import { isAlive, isGroundEffectActor, type Actor } from './actor.js';
-import { createSpatialHash, type SpatialHash } from './collision.js';
+import { createSpatialHash, segmentBlocked, type SpatialHash } from './collision.js';
+import { applyPull } from './pulls.js';
 import { allocateSpawnId, type Bounds, type World } from './world.js';
 
 const ACTOR_SCAN_THRESHOLD = 64;
@@ -57,6 +58,7 @@ export function spawnProjectile(
     ...(ability.element !== undefined ? { element: ability.element } : {}),
     baseAmount: ability.baseAmount,
     appliesStatusIds: [...(ability.appliesStatusIds ?? [])],
+    ...(ability.pull ? { pull: { ...ability.pull } } : {}),
     pierce: def.pierce === true,
     collideWithObstacles: def.collideWithObstacles !== false,
     hitIds: [],
@@ -162,6 +164,20 @@ function canHit(sourceTeam: ProjectileInstance['sourceTeam'], target: Actor): bo
   return target.team !== 'neutral' && target.team !== sourceTeam;
 }
 
+function applyProjectilePull(world: World, projectile: ProjectileInstance, target: Actor): void {
+  const pull = projectile.pull;
+  const source = world.actors.get(projectile.sourceId);
+  if (!pull || !source || !isAlive(source) || !isAlive(target)) return;
+  if (dist(source.pos, target.pos) > pull.maxRange + EPSILON) return;
+  if (pull.requireLineOfSight !== false && segmentBlocked(world.obstacles, source.pos, target.pos, 0)) return;
+  applyPull(world, {
+    sourceId: source.id,
+    targetId: target.id,
+    stopDistance: pull.stopDistance,
+    pullMs: pull.pullMs,
+  });
+}
+
 function resolveHit(
   world: World,
   pipeline: CombatPipeline,
@@ -188,6 +204,7 @@ function resolveHit(
       abilityId: projectile.abilityId,
     })));
   }
+  applyProjectilePull(world, projectile, target);
 }
 
 interface ActorHit {

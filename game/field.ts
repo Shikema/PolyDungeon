@@ -49,7 +49,7 @@ import {
   type FieldZoneDef,
 } from './content/field.js';
 import { rollArenaModifier } from './content/arena-modifiers.js';
-import { SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
+import { SKILL_CATALOG, SKILL_PROGRESSIONS, SKILL_SYNERGIES } from './content/skills.js';
 
 export interface FieldSession {
   defs: DefinitionSet;
@@ -106,6 +106,7 @@ export function createField(options: FieldOptions = {}): FieldSession {
   for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
+  for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
   defs.actors.register(FIELD_PLAYER);
   defs.actors.register(FIELD_DUMMY);
   defs.actors.register(elite ? FIELD_ELITE : FIELD_BOSS);

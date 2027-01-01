@@ -10,6 +10,8 @@ export * from './results.js';
 export * from './definitions.js';
 export * from './projectile.js';
 export * from './skillset.js';
+export * from './ability-pool.js';
+export * from './ability-generator.js';
 export * from './combat-contracts.js';
 export * from './combat.js';
 export * from './status.js';
