@@ -20,10 +20,11 @@ import {
 import { WORLD_BIPED, WORLD_CRAWLER, WORLD_FLYER, WORLD_QUADRUPED } from './skeletons.js';
 import { CURSE_BLESS_STATUSES } from './statuses.js';
 import { basicAi } from './ai.js';
+import { HERO_BASIC_ABILITY_IDS } from './hero-basic-abilities.js';
 
 export const MAP_PLAYER: ActorDef = {
   id: 'world_hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 6,
-  abilityIds: ['slash', 'arc_bolt'],
+  abilityIds: ['slash', 'arc_bolt', ...HERO_BASIC_ABILITY_IDS],
 };
 
 export const MAP_DUMMY: ActorDef = {
@@ -67,6 +68,91 @@ export const MAP_ACTOR_DEFS: ActorDef[] = [
   ...FIELD_SUMMONS,
 ];
 
+// Map-only reaction metadata keeps the legacy field's shared status definitions
+// unchanged. Every referenced status is registered in the map definition set.
+const MAP_CURSE_BLESS_STATUSES: StatusDef[] = CURSE_BLESS_STATUSES.map((status) => {
+  if (status.id === 'cursed') {
+    return {
+      ...status,
+      reactions: [
+        {
+          withStatusId: 'vulnerable', removeStatusIds: ['cursed'], applyStatusIds: ['vulnerable'],
+          damage: { amount: 5, damageType: 'cursed', element: 'void' },
+          sameSubclassOnly: true, differentSourceOnly: true,
+        },
+        {
+          withStatusId: 'taunted', removeStatusIds: ['cursed', 'taunted'], applyStatusIds: ['vulnerable'],
+          damage: { amount: 5, damageType: 'cursed', element: 'void' },
+          sameSubclassOnly: true, differentSourceOnly: true,
+        },
+        {
+          withStatusId: 'burning', removeStatusIds: ['cursed'], applyStatusIds: ['vulnerable'],
+          damage: { amount: 5, damageType: 'cursed', element: 'void' },
+          sameSubclassOnly: true, differentSourceOnly: true,
+        },
+        {
+          withStatusId: 'rooted', removeStatusIds: ['cursed'], applyStatusIds: ['vulnerable'],
+          damage: { amount: 5, damageType: 'cursed', element: 'void' },
+          sameSubclassOnly: true, differentSourceOnly: true,
+        },
+      ],
+    };
+  }
+  if (status.id === 'blessed') {
+    return {
+      ...status,
+      reactions: [{
+        withStatusId: 'smoke_veil', removeStatusIds: ['smoke_veil'], applyStatusIds: ['haste'],
+        sameSubclassOnly: true, differentSourceOnly: true,
+      }],
+    };
+  }
+  return status;
+});
+
+export const MAP_COMBAT_STATUSES: StatusDef[] = [
+  {
+    id: 'chilled', kind: 'slow', durationMs: 2500,
+    modifiers: { speedMult: 0.85 }, perStack: true, stunAtStacks: 5, freezeStatusId: 'frozen',
+  },
+  {
+    id: 'frozen', kind: 'stun', durationMs: 1200, modifiers: { speedMult: 0 },
+    reactions: [{
+      withStatusId: 'taunted', removeStatusIds: ['taunted'], applyStatusIds: ['vulnerable'],
+      damage: { amount: 4, damageType: 'magical' }, sameSubclassOnly: true, differentSourceOnly: true,
+    }],
+  },
+  {
+    id: 'burning', kind: 'burn', durationMs: 3000, maxStacks: 5,
+    tick: { everyMs: 1000, amount: 2, damageType: 'magical' },
+    // Steam combo: two different Four Elements mobs consume ice + fire into a
+    // bounded curse hit. It is an active ability interaction, not a kit passive.
+    reactions: [
+      {
+        withStatusId: 'chilled',
+        removeStatusIds: ['burning', 'chilled'],
+        applyStatusIds: ['cursed'],
+        damage: { amount: 6, damageType: 'magical', element: 'fire' },
+        sameSubclassOnly: true,
+        differentSourceOnly: true,
+      },
+      {
+        withStatusId: 'cursed', removeStatusIds: ['cursed'], applyStatusIds: ['vulnerable'],
+        damage: { amount: 5, damageType: 'magical', element: 'fire' },
+        sameSubclassOnly: true, differentSourceOnly: true,
+      },
+      {
+        withStatusId: 'rooted', removeStatusIds: ['rooted'], applyStatusIds: ['vulnerable'],
+        damage: { amount: 5, damageType: 'magical', element: 'fire' },
+        sameSubclassOnly: true, differentSourceOnly: true,
+      },
+    ],
+  },
+  ...MAP_CURSE_BLESS_STATUSES,
+];
+
+/** Legacy map/field balance surface remains byte-for-byte compatible. Enemy
+ * reactions live in MAP_COMBAT_STATUSES, registered only by the map session. */
 export const MAP_STATUSES: StatusDef[] = [
   {
     id: 'chilled', kind: 'slow', durationMs: 2500,

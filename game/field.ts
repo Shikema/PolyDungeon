@@ -11,7 +11,9 @@ import type { CombatPipeline } from '../engine/core/combat-contracts.js';
 import { createWorld, addActor, type Bounds, type World } from '../engine/sim/world.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
-import { createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
+import { activeAttacks, createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
+import { tickEnemyAbilityAI } from '../engine/sim/enemy-abilities.js';
+import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
@@ -19,8 +21,16 @@ import { isDodgeActive } from '../engine/sim/dodge.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
-import { autoCastArcBolt, autoCastSlash, refundSlashAutoCast, syncSlashAutoCastCooldown } from './auto-cast.js';
+import {
+  autoCastArcBolt,
+  autoCastHeroBasic,
+  autoCastSlash,
+  heroBasicAbilityId,
+  refundSlashAutoCast,
+  syncSlashAutoCastCooldown,
+} from './auto-cast.js';
 import { FIELD_HERO_ABILITIES } from './content/hero-abilities.js';
+import { HERO_BASIC_ABILITIES, HERO_BASIC_PROJECTILES } from './content/hero-basic-abilities.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import {
   FIELD_ARENA,
@@ -104,8 +114,8 @@ export function createField(options: FieldOptions = {}): FieldSession {
   const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
   for (const s of FIELD_STATUSES) defs.statuses.register(s);
-  for (const a of FIELD_ABILITIES) defs.abilities.register(a);
-  for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
+  for (const a of [...FIELD_ABILITIES, ...HERO_BASIC_ABILITIES]) defs.abilities.register(a);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES]) defs.projectiles.register(projectile);
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
@@ -249,12 +259,6 @@ function autoAttack(s: FieldSession): boolean {
     player: s.player,
     attackCooldownMs: s.attackCooldownMs,
   };
-  s.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
-
-  let melee: Actor | null = null;
-  let ranged: Actor | null = null;
-  let meleeDistance = Infinity;
-  let rangedDistance = Infinity;
   const pool: Actor[] = [...s.targets];
   if (s.fight.armed && s.world.summons) {
     for (const inst of s.world.summons.byId.values()) {
@@ -264,6 +268,33 @@ function autoAttack(s: FieldSession): boolean {
   }
   const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
     distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
+
+  const heroAbilityId = heroBasicAbilityId(s.player);
+  if (heroAbilityId) {
+    const definition = s.defs.abilities.tryGet(heroAbilityId);
+    const ranged = definition?.attackType === 'projectile';
+    const range = ranged ? FIELD_PLAYER_RANGED_RANGE : FIELD_PLAYER_ATTACK_RANGE;
+    let target: Actor | null = null;
+    let targetDistance = Infinity;
+    for (const candidate of pool) {
+      if (!isAlive(candidate) || (candidate === s.boss && !s.fight.armed)) continue;
+      const distance = dist(s.player.pos, candidate.pos);
+      if (distance <= range + s.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
+        target = candidate;
+        targetDistance = distance;
+      }
+    }
+    if (!target) return false;
+    const accepted = autoCastHeroBasic(autoCast, target.id);
+    s.attackCooldownMs = autoCast.attackCooldownMs;
+    return accepted;
+  }
+
+  s.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
+  let melee: Actor | null = null;
+  let ranged: Actor | null = null;
+  let meleeDistance = Infinity;
+  let rangedDistance = Infinity;
   for (const t of pool) {
     if (!isAlive(t)) continue;
     if (t === s.boss && !s.fight.armed) continue;
@@ -363,6 +394,7 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
   if (isAlive(s.player)) {
     tickZones(s, FIXED_STEP_MS);
     tickTrigger(s);
+    pruneRemovedTargets(s.targets, s.world);
     autoAttack(s);
     // A button dodge must be evaluated before the boss resolves the telegraph:
     // otherwise an exit on the detonation step is misclassified. Preserve the
@@ -384,9 +416,19 @@ export function stepField(s: FieldSession, commands: readonly InputCommand[]): v
           && (background === null || background.stage === 'recovery');
       },
     });
+    const busyAbilityActors = new Set<string>();
     if (s.fight.armed && isAlive(s.boss)) {
       tickBoss(s.world, s.ctl, FIXED_STEP_MS, s.pipe);
+      if (activeAttacks(s.ctl).some((attack) => attack.stage !== 'recovery')) busyAbilityActors.add(s.boss.id);
     }
+    const encounterSpawns = tickEnemyEncounterAI(s.world, s.defs, s.pipe, {
+      allowSummons: s.fight.armed && isAlive(s.boss),
+    });
+    for (const actor of encounterSpawns) {
+      if (!s.targets.includes(actor)) s.targets.push(actor);
+    }
+    pruneRemovedTargets(s.targets, s.world);
+    tickEnemyAbilityAI(s.world, s.defs, s.pipe, { skipActorIds: busyAbilityActors });
     if (!dodgeInProgress) tickPerfectDodge(s);
     if (s.boss.kind === 'boss' && s.fight.armed && s.ctl.current === 'phase_3' && !s.fight.lavaLaid) {
       // Shrunken phase-3 arena (Q5): a lava ring burns the outer court floor;

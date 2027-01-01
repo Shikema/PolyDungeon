@@ -49,12 +49,66 @@ export interface AbilityCastState {
   targetId?: string;
   /** Captured ground target or target position at activation. */
   targetPos?: Vec2;
+  /** Independent ally chosen for healing/cleanse/buff support at activation. */
+  supportTargetId?: string;
 }
 
 /** Optional ability runtime component. Cooldowns store absolute ready-at timestamps. */
 export interface AbilityComponent {
   cooldowns: Record<string, number>;
   cast?: AbilityCastState;
+}
+
+/** Serializable, bounded memory used by enemy ability AI. */
+export interface EnemyAbilityMemory {
+  recentAbilityIds: string[];
+  lastAbilityId: string | null;
+  lastCastAtMs: Record<string, number>;
+  castsSince: Record<string, number>;
+  castsTotal: number;
+}
+
+/** Serializable encounter state; immutable kit data remains on ActorDef.enemyKit. */
+export interface EnemyAiComponent {
+  hpMultiplier: number;
+  ownerId?: string;
+  summonWavesTriggered: number;
+  /** A partially spawned wave remains here across saves and spawn-cap retries. */
+  pendingSummonDefIds: string[];
+  /** Set on full encounter adds when an explicit ability/wave cap tracks them. */
+  summonAbilityId?: string;
+  abilityMemory: EnemyAbilityMemory;
+}
+
+export const ENEMY_AI_RECENT_WINDOW = 4;
+
+export function createEnemyAiComponent(): EnemyAiComponent {
+  return {
+    hpMultiplier: 1,
+    summonWavesTriggered: 0,
+    pendingSummonDefIds: [],
+    abilityMemory: {
+      recentAbilityIds: [],
+      lastAbilityId: null,
+      lastCastAtMs: {},
+      castsSince: {},
+      castsTotal: 0,
+    },
+  };
+}
+
+/** Record an accepted enemy activation without affecting player/hero ability memory. */
+export function rememberEnemyAbilityCast(actor: Actor, abilityId: string, timeMs: number): void {
+  const component = actor.components.enemyAI;
+  if (!component) return;
+  const memory = component.abilityMemory;
+  memory.recentAbilityIds.push(abilityId);
+  if (memory.recentAbilityIds.length > ENEMY_AI_RECENT_WINDOW) memory.recentAbilityIds.shift();
+  memory.lastAbilityId = abilityId;
+  memory.lastCastAtMs[abilityId] = timeMs;
+  for (const id of Object.keys(memory.castsSince)) memory.castsSince[id] += 1;
+  memory.castsSince[abilityId] = 0;
+  memory.castsTotal += 1;
 }
 
 /** Serializable active-dodge and cooldown state. Absolute times use world.timeMs. */
@@ -104,6 +158,8 @@ export interface ActorComponents {
   heroAbilities?: HeroAbilityComponent;
   /** Serializable XP/level, manual stat choices and current-kit ascension state. */
   heroProgression?: HeroProgressionComponent;
+  /** Enemy-only encounter, summon-wave and ability-decision state. */
+  enemyAI?: EnemyAiComponent;
   dodge?: DodgeComponent;
   locomotion?: LocomotionComponent;
   ai?: { controllerId: string };
@@ -160,6 +216,7 @@ export function createActor(opts: CreateActorOptions): Actor {
   // ActorDef; the scene owns the actual controller and its mutable attack state.
   if (def.ai) components.ai = { controllerId: id };
   if (def.hero) components.heroAbilities = createHeroAbilityComponent(def.hero);
+  if (def.enemyKit || def.ai?.profile === 'abilities') components.enemyAI = createEnemyAiComponent();
   return {
     id,
     defId: def.id,

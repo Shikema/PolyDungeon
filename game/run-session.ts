@@ -3,6 +3,7 @@
 // the canonical player and clocks forward, then drops the old room from this session.
 
 import type { InputCommand } from '../engine/sim/input.js';
+import type { HeroUnlockTracker } from './hero-unlocks.js';
 import { isEnemyCombatKind } from '../engine/core/types.js';
 import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { allocateSpawnId, removeActor } from '../engine/sim/world.js';
@@ -48,6 +49,8 @@ export interface CreateRunOptions {
   seed?: number;
   /** Default remains the legacy authored-preset test adapter; production uses release. */
   mode?: 'test' | 'release';
+  /** Optional shared meta-progress tracker for tests and session composition. */
+  heroUnlocks?: HeroUnlockTracker;
 }
 
 export interface RunTransitionResult {
@@ -114,6 +117,7 @@ function spawnRoomActors(
     if (spec.hpMultiplier !== undefined) {
       actor.maxHp *= spec.hpMultiplier;
       actor.hp = actor.maxHp;
+      if (actor.components.enemyAI) actor.components.enemyAI.hpMultiplier = spec.hpMultiplier;
     }
     addCanonicalMapActor(session.main.world, session.main.map, actor);
     if (mode === 'release' && def.team === 'enemy' && isEnemyCombatKind(def.kind)) {
@@ -129,7 +133,11 @@ export function createRunSession(options: CreateRunOptions | number = {}): MapSe
   const mode = typeof options === 'number' ? 'test' : options.mode ?? 'test';
   if (!Number.isFinite(seed)) throw new Error('run seed must be finite');
   const run = initialRunState(seed, mode);
-  const session = createMapSession(roomContent(TUTORIAL_PRESET, run.currentRoomId, mode), seed);
+  const session = createMapSession(
+    roomContent(TUTORIAL_PRESET, run.currentRoomId, mode),
+    seed,
+    typeof options === 'number' ? {} : { heroUnlocks: options.heroUnlocks },
+  );
   session.run = run;
   const rng = createRNG(seed);
   rng.setState(run.rngState);
@@ -201,6 +209,7 @@ function adoptRoomSession(
   removeActor(next.world, next.player.id);
   next.map.actors.delete(next.player.id);
   next.player = player;
+  next.heroUnlocks = session.heroUnlocks;
   player.pos = { x: arrival.x, y: arrival.y, z: 0 } as typeof player.pos;
   player.vel = { x: 0, y: 0 };
   cancelDodge(player);
@@ -226,6 +235,7 @@ function adoptRoomSession(
   session.defs = next.defs;
   session.pipe = next.pipe;
   session.player = player;
+  session.heroUnlocks = next.heroUnlocks;
   session.targets = next.targets;
   session.aiControllers = next.aiControllers;
   session.map = next.map;
@@ -279,7 +289,11 @@ export function chooseRunDoor(session: MapSession, direction: RunDoorDirection):
   nextRun.visitedIds.push(nextId);
   nextRun.doorDirections.push(direction);
 
-  const next = createMapSession(roomContent(preset, nextId, nextRun.mode), nextRun.seed);
+  const next = createMapSession(
+    roomContent(preset, nextId, nextRun.mode),
+    nextRun.seed,
+    { heroUnlocks: session.heroUnlocks },
+  );
   copyClockAndWorldState(session, next);
   nextRun.doors = makeRunDoors(next.map.definition.bounds);
   nextRun.roomDoors[nextId] = cloneDoors(nextRun.doors);

@@ -11,24 +11,26 @@
 // because ExecuteEvent requires its explicit boss/pattern/phase/danger-zone context.
 
 import type { Actor, AbilityCastState, AbilityComponent } from './actor.js';
-import { isAlive } from './actor.js';
+import { isAlive, rememberEnemyAbilityCast } from './actor.js';
 import { faceActor, facePosition } from './facing.js';
 import type { AbilityDef, DefinitionSet } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { CombatResult } from '../core/results.js';
 import type { ProjectileInstance } from '../core/projectile.js';
 import { isOwnedSkillAbility, resolveSkillAbilityDef } from '../core/skillset.js';
-import { damageEvent, statusApplyEvent } from '../core/events.js';
+import { damageEvent, healEvent, statusApplyEvent, statusRemoveEvent } from '../core/events.js';
 import { projectileDefinitionForAbility, spawnProjectile } from './projectiles.js';
 import { clamp, dist, type Vec2 } from '../core/math.js';
 import { isStunned } from '../core/status.js';
 import { segmentBlocked } from './collision.js';
-import { applyPull } from './pulls.js';
+import { applyPull, applyKnockback } from './pulls.js';
 import type { AbilityAction, AbilityActionInput } from './input.js';
 import type { Simulation } from './simulation.js';
 import type { World } from './world.js';
 import { heroAbilityDefinitionForActor, recordHeroAbilityFeedback } from './hero_abilities.js';
 import { heroAbilityAccess } from '../core/hero_abilities.js';
+import { spawnSummons } from './summons.js';
+import { resolveStatusReactions } from './status-reactions.js';
 
 export interface AbilityActivationResult {
   actorId: string;
@@ -66,6 +68,7 @@ function cloneCast(cast: AbilityCastState): AbilityCastState {
     ...(cast.animationId !== undefined ? { animationId: cast.animationId } : {}),
     ...(cast.targetId !== undefined ? { targetId: cast.targetId } : {}),
     ...(cast.targetPos !== undefined ? { targetPos: { ...cast.targetPos } } : {}),
+    ...(cast.supportTargetId !== undefined ? { supportTargetId: cast.supportTargetId } : {}),
   };
 }
 
@@ -245,6 +248,94 @@ export function automaticAbilityTarget(
   return { target: selected.target, pos: { ...selected.pos } };
 }
 
+function supportNeed(actor: Actor, def: AbilityDef): number {
+  let need = 0;
+  if ((def.healAmount ?? 0) > 0) need += Math.max(0, actor.maxHp - actor.hp) / Math.max(1, actor.maxHp);
+  const statuses = actor.components.statuses ?? [];
+  for (const statusId of def.cleanseStatusIds ?? []) {
+    if (statuses.some((status) => status.statusId === statusId && status.remainingMs > 0)) need += 0.25;
+  }
+  for (const statusId of def.selfStatusIds ?? []) {
+    if (!statuses.some((status) => status.statusId === statusId && status.remainingMs > 0)) need += 0.2;
+  }
+  return need;
+}
+
+function supportComboBonus(
+  world: World,
+  defs: DefinitionSet | undefined,
+  caster: Actor,
+  candidate: Actor,
+  def: AbilityDef,
+): number {
+  if (!defs || !def.selfStatusIds?.length) return 0;
+  const statuses = candidate.components.statuses ?? [];
+  const kitOf = (actor: Actor | undefined): string | undefined =>
+    actor ? defs.actors.tryGet(actor.defId)?.enemyKit?.subclassId : undefined;
+  const casterKit = kitOf(caster);
+  for (const buffId of def.selfStatusIds) {
+    const buffDef = defs.statuses.tryGet(buffId);
+    for (const other of statuses) {
+      if (other.remainingMs <= 0 || other.sourceId === caster.id) continue;
+      const otherDef = defs.statuses.tryGet(other.statusId);
+      const reactions = [
+        ...(buffDef?.reactions ?? []).filter((reaction) => reaction.withStatusId === other.statusId),
+        ...(otherDef?.reactions ?? []).filter((reaction) => reaction.withStatusId === buffId),
+      ];
+      for (const reaction of reactions) {
+        if (reaction.differentSourceOnly === true && other.sourceId === caster.id) continue;
+        if (reaction.sameSubclassOnly === true) {
+          const otherActor = world.actors.get(other.sourceId);
+          const otherKit = kitOf(otherActor);
+          if (!casterKit || !otherKit || casterKit !== otherKit) continue;
+        }
+        return 0.4;
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * Choose the neediest living ally for an independent support payload. The caster is
+ * eligible too, so a healer can still support itself when no other mob needs help.
+ */
+export function automaticSupportTarget(
+  world: World,
+  caster: Actor,
+  def: AbilityDef,
+  defs?: DefinitionSet,
+): Actor | undefined {
+  if (def.supportTargeting !== 'nearestAlly') return undefined;
+  let best: Actor | undefined;
+  let bestNeed = 0;
+  let bestDistance = Infinity;
+  for (const candidate of world.actors.values()) {
+    if (!isAlive(candidate) || candidate.team === 'neutral' || candidate.team !== caster.team) continue;
+    const distance = dist(caster.pos, candidate.pos);
+    if (!inRange(world, caster, def, candidate.pos, candidate.radius)) continue;
+    if (!hasLineOfSight(world, def, caster.pos, candidate.pos)) continue;
+    let need = supportNeed(candidate, def);
+    // A support cast can complete a real status combo. Prefer an ally already
+    // carrying a compatible status from another mob instead of buffing themselves.
+    need += supportComboBonus(world, defs, caster, candidate, def);
+    if (need <= 0) continue;
+    const betterNeed = need > bestNeed + 1e-9;
+    const equalNeed = Math.abs(need - bestNeed) <= 1e-9;
+    const otherAllyPreferred = best !== undefined && best.id === caster.id && candidate.id !== caster.id;
+    const sameAllyPreference = best !== undefined
+      && (best.id === caster.id) === (candidate.id === caster.id)
+      && (distance < bestDistance - 1e-9
+        || (Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id));
+    if (betterNeed || (equalNeed && (otherAllyPreferred || sameAllyPreference))) {
+      best = candidate;
+      bestNeed = need;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 /** Keep a timed cast's facing on its current target or ground point. */
 function faceCastTarget(world: World, caster: Actor, def: AbilityDef, cast: AbilityCastState): void {
   const target = cast.targetId ? world.actors.get(cast.targetId) : undefined;
@@ -277,7 +368,25 @@ function effectTargets(
 ): Actor[] {
   if (!castTargetsStillValid(world, caster, def, cast)) return [];
   const mode = def.targeting ?? 'nearestEnemy';
-  if (mode === 'self') return isAlive(caster) ? [caster] : [];
+  if (mode === 'self') {
+    const radius = def.areaRadius ?? 0;
+    const casterCentredAttack = def.areaOrigin === 'caster' && radius > 0
+      && ((def.baseAmount ?? 0) > 0
+        || (def.appliesStatusIds?.length ?? 0) > 0
+        || (def.removeStatusIds?.length ?? 0) > 0
+        || def.knockback !== undefined
+        || def.pull !== undefined);
+    if (!casterCentredAttack) return isAlive(caster) ? [caster] : [];
+    // A self-targeted vortex/cone is still an attack on the opposing team. The
+    // caster is the origin, not a damage target; caster buffs/heals are resolved
+    // separately by resolveCasterSupport.
+    const targets: Actor[] = [];
+    for (const candidate of world.actors.values()) {
+      if (!isAlive(candidate) || !opposing(caster, candidate)) continue;
+      if (dist(caster.pos, candidate.pos) <= radius + candidate.radius) targets.push(candidate);
+    }
+    return targets;
+  }
 
   const primary = cast.targetId ? world.actors.get(cast.targetId) : undefined;
   if (cast.targetId && (!primary || !isAlive(primary))) return [];
@@ -308,6 +417,27 @@ function effectTargets(
   for (const candidate of world.actors.values()) {
     if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
     if (dist(center, candidate.pos) <= radius + candidate.radius) targets.push(candidate);
+  }
+  if (def.arcDeg !== undefined && def.arcDeg < 360) {
+    const primary = cast.targetId ? world.actors.get(cast.targetId) : undefined;
+    const aim = primary?.pos ?? cast.targetPos;
+    if (aim) {
+      const dx = aim.x - caster.pos.x;
+      const dy = aim.y - caster.pos.y;
+      const length = Math.hypot(dx, dy);
+      if (length > 1e-9) {
+        const ux = dx / length;
+        const uy = dy / length;
+        const minDot = Math.cos((def.arcDeg * Math.PI) / 360);
+        return targets.filter((candidate) => {
+          const vx = candidate.pos.x - caster.pos.x;
+          const vy = candidate.pos.y - caster.pos.y;
+          const candidateLength = Math.hypot(vx, vy);
+          if (candidateLength <= 1e-9) return false;
+          return (vx / candidateLength) * ux + (vy / candidateLength) * uy >= minDot - 1e-9;
+        });
+      }
+    }
   }
   return targets;
 }
@@ -344,20 +474,96 @@ function resolveCast(
   cast: AbilityCastState,
 ): CastResolution {
   if (!castTargetsStillValid(world, caster, def, cast)) return { results: [] };
+  const results: CombatResult[] = [];
+  const origin = cast.targetPos ? { ...cast.targetPos } : { ...caster.pos };
+
+  const resolveSupport = (): void => {
+    const supportTarget = cast.supportTargetId ? world.actors.get(cast.supportTargetId) : caster;
+    if (!supportTarget || !isAlive(supportTarget)) return;
+    if (def.supportTargeting === 'nearestAlly'
+      && (supportTarget.team === 'neutral' || supportTarget.team !== caster.team)) return;
+    if (def.supportTargeting === 'nearestAlly'
+      && (!inRange(world, caster, def, supportTarget.pos, supportTarget.radius)
+        || !hasLineOfSight(world, def, caster.pos, supportTarget.pos))) return;
+    for (const statusId of def.selfStatusIds ?? []) {
+      results.push(pipeline.resolveEvent(world, statusApplyEvent({
+        sourceId: caster.id,
+        targetId: supportTarget.id,
+        statusId,
+        abilityId: def.id,
+      })));
+      results.push(...resolveStatusReactions(world, defs, pipeline, supportTarget.id, statusId, caster.id, def.id));
+    }
+    for (const statusId of def.cleanseStatusIds ?? []) {
+      results.push(pipeline.resolveEvent(world, statusRemoveEvent({
+        sourceId: caster.id,
+        targetId: supportTarget.id,
+        statusId,
+      })));
+    }
+    if ((def.healAmount ?? 0) > 0) {
+      results.push(pipeline.resolveEvent(world, healEvent({
+        sourceId: caster.id,
+        targetId: supportTarget.id,
+        amount: def.healAmount!,
+        abilityId: def.id,
+      })));
+    }
+  };
+
+  const resolveSummons = (): void => {
+    if (!def.summon || def.summon.length === 0) return;
+    const aimDeg = (Math.atan2(origin.y - caster.pos.y, origin.x - caster.pos.x) * 180) / Math.PI;
+    const ids = spawnSummons(world, defs, pipeline, origin, caster.id, def.summon, aimDeg, {
+      abilityId: def.id,
+      summonCap: def.summonCap,
+    });
+    for (const id of ids) {
+      for (const statusId of def.summonStatusIds ?? []) {
+        results.push(pipeline.resolveEvent(world, statusApplyEvent({
+          sourceId: caster.id,
+          targetId: id,
+          statusId,
+          abilityId: def.id,
+        })));
+        results.push(...resolveStatusReactions(world, defs, pipeline, id, statusId, caster.id, def.id));
+      }
+    }
+  };
+
+  const resolveSelfDamage = (): void => {
+    const fraction = def.selfDamageFraction ?? 0;
+    if (fraction <= 0 || !isAlive(caster)) return;
+    results.push(pipeline.resolveEvent(world, damageEvent({
+      sourceId: caster.id,
+      targetId: caster.id,
+      damageType: def.damageType,
+      element: def.element,
+      amount: caster.maxHp * fraction,
+      abilityId: def.id,
+    })));
+  };
+
   if (def.attackType === 'projectile') {
     const projectileDef = projectileDefinitionForAbility(defs, def);
     if (!projectileDef || !cast.targetPos) return { results: [] };
     const targetPos = cast.targetId ? world.actors.get(cast.targetId)?.pos ?? cast.targetPos : cast.targetPos;
     const projectile = spawnProjectile(world, projectileDef, def, caster, targetPos);
-    return { results: [], projectile };
+    // Projectile hits retain their own status/pull payload. Caster support and
+    // summons still belong to the activation, not to a later projectile impact.
+    resolveSupport();
+    resolveSummons();
+    resolveSelfDamage();
+    return { results, projectile };
   }
 
-  const results: CombatResult[] = [];
   for (const target of effectTargets(world, caster, def, cast)) {
     if (!isAlive(target)) continue;
+    const hits = def.hits ?? 1;
+    let directHitLanded = false;
     if (def.baseAmount > 0) {
-      results.push(
-        pipeline.resolveEvent(
+      for (let hit = 0; hit < hits && isAlive(target); hit += 1) {
+        const result = pipeline.resolveEvent(
           world,
           damageEvent({
             sourceId: caster.id,
@@ -367,22 +573,43 @@ function resolveCast(
             amount: def.baseAmount,
             abilityId: def.id,
           }),
-        ),
-      );
+        );
+        results.push(result);
+        if (result.kind === 'damage' && result.dealt > 0) directHitLanded = true;
+      }
     }
     // Death from the damage event ends the target's effect chain. Statuses are
     // explicit and still use the same pipeline for every surviving target.
     if (!isAlive(target)) continue;
     for (const statusId of def.appliesStatusIds ?? []) {
-      results.push(
-        pipeline.resolveEvent(
-          world,
-          statusApplyEvent({ sourceId: caster.id, targetId: target.id, statusId, abilityId: def.id }),
-        ),
-      );
+      results.push(pipeline.resolveEvent(world, statusApplyEvent({
+        sourceId: caster.id,
+        targetId: target.id,
+        statusId,
+        abilityId: def.id,
+      })));
+      results.push(...resolveStatusReactions(world, defs, pipeline, target.id, statusId, caster.id, def.id));
+    }
+    for (const statusId of def.removeStatusIds ?? []) {
+      results.push(pipeline.resolveEvent(world, statusRemoveEvent({
+        sourceId: caster.id,
+        targetId: target.id,
+        statusId,
+      })));
     }
     if (def.pull) applyAbilityPull(world, caster, target, def.pull);
+    if (def.knockback && directHitLanded) {
+      applyKnockback(world, {
+        sourceId: caster.id,
+        targetId: target.id,
+        distance: def.knockback.distance,
+        durationMs: def.knockback.durationMs,
+      });
+    }
   }
+  resolveSupport();
+  resolveSummons();
+  resolveSelfDamage();
   return { results };
 }
 
@@ -445,8 +672,15 @@ export function requestAbility(
     return rejected(actorId, abilityId, 'ability is on cooldown');
   }
 
-  const selected = selectPrimary(world, actor, def, request);
+  // Pure summons are caster-centred even when an old adapter supplied a primary
+  // target. Keep the established summon contract without weakening self-target
+  // validation for ordinary attacks.
+  const normalizedRequest = def.targeting === 'self' && def.baseAmount === 0 && (def.summon?.length ?? 0) > 0
+    ? { abilityId }
+    : request;
+  const selected = selectPrimary(world, actor, def, normalizedRequest);
   if (!selected.ok) return rejected(actorId, abilityId, selected.reason);
+  const supportTarget = automaticSupportTarget(world, actor, def, defs);
   if (selected.target) faceActor(actor, selected.target);
   else if (def.targeting === 'point') facePosition(actor, selected.pos);
   const cast: AbilityCastState = {
@@ -456,11 +690,13 @@ export function requestAbility(
     ...(def.animationId !== undefined ? { animationId: def.animationId } : {}),
     ...(selected.target !== null ? { targetId: selected.target.id } : {}),
     targetPos: { ...selected.pos },
+    ...(supportTarget ? { supportTargetId: supportTarget.id } : {}),
   };
 
   const component = abilityComponent(actor, true)!;
   if (!component.cooldowns) component.cooldowns = {};
   component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
+  rememberEnemyAbilityCast(actor, abilityId, now);
   if ((def.castTimeMs ?? 0) <= 0) {
     const resolution = resolveCast(world, defs, pipeline, actor, def, cast);
     return withHeroAbilityFeedback(defs, actor, { actorId, abilityId, accepted: true, ...resolution }, now);

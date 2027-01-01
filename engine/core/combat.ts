@@ -8,7 +8,7 @@
 // effective: a non-pure immune matchup is fully blocked; a pure hit against an immune
 // matchup gets the bonus multiplier instead of being blocked.
 
-import type { CombatEvent, DamageEvent, DotTickEvent, CounterattackEvent, ExecuteEvent } from './events.js';
+import type { CombatEvent, DamageEvent, DotTickEvent, CounterattackEvent, HealEvent, ExecuteEvent } from './events.js';
 import type {
   CombatResult,
   DamageResult,
@@ -305,6 +305,16 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       };
     }
 
+    case 'heal': {
+      const e = event as HealEvent;
+      const target = findActor(world, e.targetId);
+      if (!target) return { kind: 'noop', reason: `no target '${e.targetId}'` };
+      if (!isAlive(target)) return { kind: 'noop', reason: 'target is dead' };
+      const requested = Math.max(0, e.amount);
+      const healed = Math.min(requested, Math.max(0, target.maxHp - target.hp));
+      return { kind: 'heal', sourceId: e.sourceId, targetId: e.targetId, requested, healed, ...(e.abilityId !== undefined ? { abilityId: e.abilityId } : {}) };
+    }
+
     case 'statusApply': {
       const target = findActor(world, event.targetId);
       const attribution = { sourceId: event.sourceId, abilityId: event.abilityId };
@@ -483,6 +493,13 @@ export function apply(result: CombatResult, world: World): void {
         target.hp = 0;
         target.alive = false;
       }
+      return;
+    }
+
+    case 'heal': {
+      const target = findActor(world, result.targetId);
+      if (!target || !isAlive(target) || result.healed <= 0) return;
+      target.hp = Math.min(target.maxHp, target.hp + result.healed);
       return;
     }
 

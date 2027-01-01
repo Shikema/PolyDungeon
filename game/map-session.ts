@@ -3,7 +3,7 @@
 // multi-scene WorldSession are not used here. Generic Actor/World, combat, AI, and
 // FieldSession remain the gameplay layers; boss/elite arenas are retained directly.
 
-import { createDefinitionSet, type DefinitionSet } from '../engine/core/definitions.js';
+import { createDefinitionSet, type ActorDef, type DefinitionSet } from '../engine/core/definitions.js';
 import type { CombatPipeline } from '../engine/core/combat-contracts.js';
 import { createCombatPipeline } from '../engine/core/combat.js';
 import { damageEvent, statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
@@ -34,6 +34,8 @@ import {
   type CreateBossControllerOptions,
 } from '../engine/sim/boss.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
+import { tickEnemyAbilityAI } from '../engine/sim/enemy-abilities.js';
+import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
 import { clearProjectiles } from '../engine/sim/projectiles.js';
@@ -47,9 +49,27 @@ import {
 } from '../engine/sim/chunks.js';
 import { acquireSkill } from '../engine/sim/skillset.js';
 import { rewardHeroEnemyKill } from '../engine/sim/hero-progression.js';
+import { createHeroUnlockTracker, type HeroUnlockTracker } from './hero-unlocks.js';
+import {
+  SUBCLASS_UNLOCK_ACTOR_DEFS,
+  validateSubclassUnlockContent,
+} from './content/subclass-unlocks.js';
+import {
+  SUBCLASS_ENEMY_ABILITIES,
+  SUBCLASS_ENEMY_PROJECTILES,
+  SUBCLASS_ENEMY_STATUSES,
+  SUBCLASS_ENEMY_SUMMON_ACTOR_DEFS,
+} from './content/subclass-enemy-content.js';
 import type { CombatResult } from '../engine/core/results.js';
-import { autoCastArcBolt, autoCastSlash, syncSlashAutoCastCooldown } from './auto-cast.js';
+import {
+  autoCastArcBolt,
+  autoCastHeroBasic,
+  autoCastSlash,
+  heroBasicAbilityId,
+  syncSlashAutoCastCooldown,
+} from './auto-cast.js';
 import { MAP_HERO_ABILITIES } from './content/hero-abilities.js';
+import { HERO_BASIC_ABILITIES, HERO_BASIC_PROJECTILES } from './content/hero-basic-abilities.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
@@ -71,9 +91,9 @@ import {
   MAP_ACTOR_DEFS,
   MAP_ABILITIES,
   MAP_CONTENT,
+  MAP_COMBAT_STATUSES,
   MAP_PLAYER,
   MAP_PLAYER_ATTACK_RANGE,
-  MAP_STATUSES,
   type MapContent,
   type MapGameplayZoneDef,
   type MapArea,
@@ -114,6 +134,8 @@ export interface MapSession {
   defs: DefinitionSet;
   pipe: CombatPipeline;
   player: Actor;
+  /** Persistent meta-progress shared by room and arena pipelines. */
+  heroUnlocks: HeroUnlockTracker;
   targets: Actor[];
   aiControllers: Map<string, BossController>;
   /** The canonical main-map state remains available while an arena is active. */
@@ -172,6 +194,11 @@ export function restoreCanonicalMapActor(world: World, map: MapRuntime, actor: A
 
 /** Initialize actors materialized by boss AI or summons before the next map tick. */
 export function ensureCanonicalMapActors(world: World, map: MapRuntime): void {
+  // Encounter-owned adds can be reaped with their boss. Keep the canonical map
+  // broadphase/view registry in sync with that lifecycle as well as new spawns.
+  for (const id of [...map.actors.keys()]) {
+    if (!world.actors.has(id)) map.actors.delete(id);
+  }
   for (const actor of world.actors.values()) {
     const registered = map.actors.get(actor.id);
     if (registered) {
@@ -200,9 +227,9 @@ export function respawnCanonicalMapActor(world: World, map: MapRuntime, actor: A
 
 function createMapDefinitions(): DefinitionSet {
   const defs = createDefinitionSet();
-  for (const status of MAP_STATUSES) defs.statuses.register(status);
-  for (const ability of MAP_ABILITIES) defs.abilities.register(ability);
-  for (const projectile of FIELD_PROJECTILES) defs.projectiles.register(projectile);
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES]) defs.statuses.register(status);
+  for (const ability of [...MAP_ABILITIES, ...HERO_BASIC_ABILITIES, ...SUBCLASS_ENEMY_ABILITIES]) defs.abilities.register(ability);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) defs.projectiles.register(projectile);
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
@@ -211,7 +238,11 @@ function createMapDefinitions(): DefinitionSet {
   for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of MAP_ACTOR_DEFS) defs.actors.register(actor);
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
+  for (const actor of SUBCLASS_UNLOCK_ACTOR_DEFS) defs.actors.register(actor);
+  for (const actor of SUBCLASS_ENEMY_SUMMON_ACTOR_DEFS) defs.actors.register(actor);
   for (const pattern of FIELD_PATTERNS) defs.bossPatterns.register(pattern);
+  const unlockErrors = validateSubclassUnlockContent();
+  if (unlockErrors.length > 0) throw new Error(`subclass unlock content invalid: ${unlockErrors.join('; ')}`);
   const errors = defs.validateReferences();
   if (errors.length > 0) throw new Error(`map definitions invalid: ${errors.join('; ')}`);
   return defs;
@@ -241,7 +272,11 @@ function initialZoneRuntime(content: MapContent): MapZoneRuntime[] {
   return content.zones.map(() => ({ active: false, timerMs: 0 }));
 }
 
-const instrumentedPipelines = new WeakSet<CombatPipeline>();
+interface PipelineInstrumentation {
+  heroUnlocks?: HeroUnlockTracker;
+}
+
+const instrumentedPipelines = new WeakMap<CombatPipeline, PipelineInstrumentation>();
 
 function resultSourceId(result: CombatResult): string | undefined {
   if (result.kind === 'damage') return result.attribution.sourceId;
@@ -251,12 +286,20 @@ function resultSourceId(result: CombatResult): string | undefined {
 
 /**
  * Observe the existing resolveEvent path without changing preview/apply purity.
- * Only a lethal player-side damage/execute result grants XP; expired summons,
- * environmental deaths and enemy-on-enemy deaths do not become player rewards.
+ * Only a lethal player-side damage/execute result grants XP and advances a subclass
+ * kill counter; expired summons and environmental/enemy-on-enemy deaths do not.
  */
-export function instrumentMapPipeline(pipe: CombatPipeline): CombatPipeline {
-  if (instrumentedPipelines.has(pipe)) return pipe;
-  instrumentedPipelines.add(pipe);
+export function instrumentMapPipeline(
+  pipe: CombatPipeline,
+  heroUnlocks?: HeroUnlockTracker,
+): CombatPipeline {
+  const existing = instrumentedPipelines.get(pipe);
+  if (existing) {
+    if (heroUnlocks) existing.heroUnlocks = heroUnlocks;
+    return pipe;
+  }
+  const state: PipelineInstrumentation = { heroUnlocks };
+  instrumentedPipelines.set(pipe, state);
   const resolve = pipe.resolveEvent;
   pipe.resolveEvent = (world, event) => {
     const targetId = 'targetId' in event ? event.targetId : undefined;
@@ -268,15 +311,26 @@ export function instrumentMapPipeline(pipe: CombatPipeline): CombatPipeline {
     const result = resolve(world, event);
     const sourceId = resultSourceId(result) ?? eventSourceId;
     const playerSide = sourceId === player?.id || eventSource?.team === 'player';
-    if (target && wasAlive && !isAlive(target) && player && playerSide && pipe.definitions) {
+    if (target && wasAlive && !isAlive(target) && player && isAlive(player) && playerSide && pipe.definitions) {
       rewardHeroEnemyKill(player, pipe.definitions, target);
+      state.heroUnlocks?.recordKill(target.defId);
     }
     return result;
   };
   return pipe;
 }
 
-export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261230): MapSession {
+export interface CreateMapSessionOptions {
+  /** Share one persistent profile tracker across room transitions and arenas. */
+  heroUnlocks?: HeroUnlockTracker;
+}
+
+export function createMapSession(
+  content: MapContent = MAP_CONTENT,
+  seed = 20261230,
+  options: CreateMapSessionOptions = {},
+): MapSession {
+  const heroUnlocks = options.heroUnlocks ?? createHeroUnlockTracker();
   const defs = createMapDefinitions();
   for (const def of content.actorDefs ?? []) defs.actors.register(def);
   const contentReferenceErrors = defs.validateReferences();
@@ -293,7 +347,7 @@ export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261
     obstacles: content.obstacles,
   });
   ensureSummonRegistry(world);
-  const pipe = instrumentMapPipeline(createCombatPipeline({ definitions: defs }));
+  const pipe = instrumentMapPipeline(createCombatPipeline({ definitions: defs }), heroUnlocks);
   const playerDef = defs.actors.tryGet(MAP_PLAYER.id);
   if (!playerDef) throw new Error(`map player definition '${MAP_PLAYER.id}' is missing`);
   const player = addCanonicalMapActor(world, map, createActor({ id: 'player', def: playerDef, pos: content.spawn }));
@@ -318,6 +372,7 @@ export function createMapSession(content: MapContent = MAP_CONTENT, seed = 20261
   return {
     ...main,
     player,
+    heroUnlocks,
     chunkLoadRadius: MAP_LOAD_RADIUS,
     content,
     flags: { playerDead: false, won: false },
@@ -333,8 +388,15 @@ export function activeMapArena(session: MapSession): FieldSession | undefined {
 /** Content-owned controller profile for boss/elite actors in any map session. */
 export function mapAiControllerSettings(
   actor: Actor,
+  def?: ActorDef,
 ): Partial<Pick<CreateBossControllerOptions,
   'phaseTriggers' | 'phaseTransitionMs' | 'recoveryScaleByPhase' | 'parallelThreats'>> {
+  // Subclass bosses are hybrid ability/pattern fights, not the canonical
+  // three-phase warden. Keep their authored phase fixed while their random
+  // pattern subset and ability kit alternate situationally.
+  if (def?.enemyKit) {
+    return { phaseTriggers: [], phaseTransitionMs: 0, recoveryScaleByPhase: {}, parallelThreats: true };
+  }
   if (actor.kind === 'boss') return FIELD_BOSS_CONTROLLER_SETTINGS;
   if (actor.kind === 'elite') return FIELD_ELITE_CONTROLLER_SETTINGS;
   return {};
@@ -344,15 +406,23 @@ export function ensureMapAiController(session: MapSession, actor: Actor): BossCo
   if (session.activeArenaId) return undefined;
   const def = session.defs.actors.tryGet(actor.defId);
   if (!def?.ai || (actor.kind !== 'enemy' && actor.kind !== 'boss' && actor.kind !== 'elite')) return undefined;
+  if (def.ai.profile === 'abilities' && def.ai.patternPool !== 'boss') {
+    // Ability-only AI owns cooldown/cast state on the actor, not a BossController.
+    session.aiControllers.delete(actor.id);
+    delete actor.components.ai;
+    return undefined;
+  }
   const existing = session.aiControllers.get(actor.id);
   if (existing) return existing;
   const controller = createBossController(session.world, {
-    ...mapAiControllerSettings(actor),
+    ...mapAiControllerSettings(actor, def),
     bossId: actor.id,
     defs: session.defs,
     actor,
-    aiProfile: def.ai.profile ?? 'basic',
+    aiProfile: def.ai.profile === 'abilities' ? 'full' : def.ai.profile ?? 'basic',
     patternIds: def.ai.patternIds,
+    patternPool: def.ai.patternPool,
+    patternCount: def.ai.patternCount,
   });
   session.aiControllers.set(actor.id, controller);
   actor.components.ai = { controllerId: actor.id };
@@ -433,10 +503,16 @@ function mapEnemyCanMove(session: MapSession, actor: Actor): boolean {
   return activeAttacks(controller).every((attack) => attack.stage === 'recovery');
 }
 
-function tickMapAiControllers(session: MapSession): void {
+function tickMapAiControllers(session: MapSession): Set<string> {
+  const busyAbilityActors = new Set<string>();
   for (const controller of session.aiControllers.values()) {
-    if (session.world.actors.has(controller.bossId)) tickBoss(session.world, controller, FIXED_STEP_MS, session.pipe);
+    if (!session.world.actors.has(controller.bossId)) continue;
+    tickBoss(session.world, controller, FIXED_STEP_MS, session.pipe);
+    if (activeAttacks(controller).some((attack) => attack.stage !== 'recovery')) {
+      busyAbilityActors.add(controller.bossId);
+    }
   }
+  return busyAbilityActors;
 }
 
 function autoAttack(session: MapSession): boolean {
@@ -447,13 +523,35 @@ function autoAttack(session: MapSession): boolean {
     player: session.player,
     attackCooldownMs: session.attackCooldownMs,
   };
+  const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
+    distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
+
+  const heroAbilityId = heroBasicAbilityId(session.player);
+  if (heroAbilityId) {
+    const definition = session.defs.abilities.tryGet(heroAbilityId);
+    const ranged = definition?.attackType === 'projectile';
+    const range = ranged ? FIELD_PLAYER_RANGED_RANGE : MAP_PLAYER_ATTACK_RANGE;
+    let target: Actor | null = null;
+    let targetDistance = Infinity;
+    for (const candidate of session.targets) {
+      if (!isAlive(candidate) || session.world.actors.get(candidate.id) !== candidate) continue;
+      const distance = dist(session.player.pos, candidate.pos);
+      if (distance <= range + session.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
+        target = candidate;
+        targetDistance = distance;
+      }
+    }
+    if (!target) return false;
+    const accepted = autoCastHeroBasic(autoCast, target.id);
+    session.attackCooldownMs = autoCast.attackCooldownMs;
+    return accepted;
+  }
+
   session.attackCooldownMs = syncSlashAutoCastCooldown(autoCast);
   let melee: Actor | null = null;
   let ranged: Actor | null = null;
   let meleeDistance = Infinity;
   let rangedDistance = Infinity;
-  const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
-    distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
   for (const target of session.targets) {
     if (!isAlive(target) || session.world.actors.get(target.id) !== target) continue;
     const distance = dist(session.player.pos, target.pos);
@@ -513,7 +611,7 @@ function resolveMapEvents(session: MapSession, events: readonly MapEvent[]): voi
 export function stepMapSession(session: MapSession, commands: readonly InputCommand[]): void {
   const arena = activeMapArena(session);
   if (arena) {
-    instrumentMapPipeline(arena.pipe);
+    instrumentMapPipeline(arena.pipe, session.heroUnlocks);
     arena.player = session.player;
     arena.attackCooldownMs = session.attackCooldownMs;
     stepField(arena, commands);
@@ -541,7 +639,12 @@ export function stepMapSession(session: MapSession, commands: readonly InputComm
     canMove: (actor) => mapEnemyCanMove(session, actor),
     map: session.main.map,
   });
-  tickMapAiControllers(session);
+  const busyAbilityActors = tickMapAiControllers(session);
+  tickEnemyAbilityAI(session.world, session.defs, session.pipe, { skipActorIds: busyAbilityActors });
+  const encounterSpawns = tickEnemyEncounterAI(session.world, session.defs, session.pipe);
+  for (const actor of encounterSpawns) registerMapTarget(session, actor);
+  pruneRemovedTargets(session.targets, session.world);
+  if (session.main.targets !== session.targets) pruneRemovedTargets(session.main.targets, session.world);
   ensureCanonicalMapActors(session.main.world, session.main.map);
   tickPulls(session.world, FIXED_STEP_MS, session.main.map);
   tickKnockbacks(session.world, FIXED_STEP_MS, session.main.map);
@@ -566,7 +669,7 @@ function clearPlayerIntents(sim: Simulation, playerId: string): void {
 
 function activateArena(session: MapSession, id: MapArenaId, field: FieldSession): void {
   const player = session.player;
-  instrumentMapPipeline(field.pipe);
+  instrumentMapPipeline(field.pipe, session.heroUnlocks);
   session.main.playerPos = clonePosition(player.pos);
   session.main.attackCooldownMs = session.attackCooldownMs;
   removeActor(session.main.world, player.id);

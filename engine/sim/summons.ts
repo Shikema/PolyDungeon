@@ -29,6 +29,7 @@ import { recordSighting, lastKnownPlayerPosition, DEFAULT_PERCEPTION_MEMORY_MS }
 import { ensureFlowField, flowDirectionAt } from './flowfield.js';
 import type { MapRuntime } from './map.js';
 import { isEnemyCombatKind } from '../core/types.js';
+import { resolveStatusReactions } from './status-reactions.js';
 
 export type SummonKind = 'minion' | 'deployable' | 'hazard';
 
@@ -50,6 +51,8 @@ export interface SummonInstance {
   expiresAtMs: number | null;
   /** Persisted per-instance lifetime choice; absent only in old snapshots. */
   infiniteLifetime?: boolean;
+  /** Ability/pattern that created this summon; used by explicit per-ability caps. */
+  abilityId?: string;
   /** Hazard: pulse counter (also drives deterministic tick attribution). */
   pulses: number;
 }
@@ -81,8 +84,60 @@ export function summonBehaviorOf(def: ActorDef): Required<Pick<SummonBehavior, '
 }
 
 // ---------------------------------------------------------------------------
-// Spawning
+// Spawning and explicit per-ability limits
 // ---------------------------------------------------------------------------
+
+export interface SpawnSummonsOptions {
+  /** Stable ability/pattern identity stored on every newly created summon. */
+  abilityId?: string;
+  /** Optional per-owner active-summon cap. Absent means unlimited. */
+  summonCap?: number;
+}
+
+/**
+ * Count living summons created by one owner and one ability. Full encounter adds
+ * carry the same marker when their HP-wave cap is explicitly authored. Dead,
+ * expired and missing-actor records never consume a slot.
+ */
+export function activeSummonCount(
+  world: World,
+  ownerId: string,
+  abilityId: string,
+  defId?: string,
+): number {
+  const ids = new Set<string>();
+  for (const instance of world.summons?.byId.values() ?? []) {
+    if (instance.ownerId !== ownerId || instance.abilityId !== abilityId) continue;
+    if (defId !== undefined && instance.defId !== defId) continue;
+    if (instance.expiresAtMs !== null && instance.expiresAtMs <= world.timeMs) continue;
+    const actor = world.actors.get(instance.id);
+    if (actor && isAlive(actor)) ids.add(actor.id);
+  }
+  for (const actor of world.actors.values()) {
+    if (!isAlive(actor) || actor.components.enemyAI?.ownerId !== ownerId
+      || actor.components.enemyAI.summonAbilityId !== abilityId) continue;
+    if (defId !== undefined && actor.defId !== defId) continue;
+    ids.add(actor.id);
+  }
+  return ids.size;
+}
+
+/** True when an explicit cap has no remaining active-summon slots. */
+export function summonCapReached(
+  world: World,
+  ownerId: string,
+  abilityId: string,
+  cap: number | undefined,
+  defId?: string,
+): boolean {
+  return cap !== undefined && activeSummonCount(world, ownerId, abilityId, defId) >= cap;
+}
+
+function spawnOptions(value: SpawnSummonsOptions | string | number | undefined): SpawnSummonsOptions {
+  if (typeof value === 'string') return { abilityId: value };
+  if (typeof value === 'number') return { abilityId: 'direct', summonCap: value };
+  return value ?? {};
+}
 
 /**
  * Spawn all actors described by a beat's `summon` specs around `origin`.
@@ -98,8 +153,11 @@ export function spawnSummons(
   ownerId: string,
   specs: readonly SummonSpec[],
   aimDeg = 0,
+  options: SpawnSummonsOptions | string | number = {},
 ): string[] {
   const ids: string[] = [];
+  const config = spawnOptions(options);
+  const abilityId = config.abilityId ?? 'direct';
   for (const spec of specs) {
     const def = defs.actors.tryGet(spec.defId);
     if (!def) continue;
@@ -112,6 +170,12 @@ export function spawnSummons(
       ? world.enemySpawnLimit
       : undefined;
     for (let i = 0; i < spec.count; i++) {
+      // Check after every spawn as well as before the next cast: a multi-spawn
+      // spec must not overshoot an active cap by its entire count.
+      if (config.summonCap !== undefined
+        && summonCapReached(world, ownerId, abilityId, config.summonCap)) continue;
+      if (spec.summonCap !== undefined
+        && summonCapReached(world, ownerId, abilityId, spec.summonCap, spec.defId)) continue;
       if (enemySpawnLimit !== undefined && (world.enemySpawned ?? 0) >= enemySpawnLimit) continue;
       let pos: { x: number; y: number };
       if (spec.offsets && spec.offsets.length > 0) {
@@ -164,6 +228,9 @@ export function spawnSummons(
           defId: spec.defId,
           kind,
           ownerId,
+          ...(config.abilityId !== undefined || config.summonCap !== undefined || spec.summonCap !== undefined
+            ? { abilityId }
+            : {}),
           spawnedAtMs: now,
           nextPulseAtMs: now + (kind === 'hazard' ? b.armMs ?? 600 : b.pulseMs ?? 800),
           expiresAtMs,
@@ -350,6 +417,21 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
             }),
           );
         }
+        if (b.statusId) {
+          pipeline.resolveEvent(
+            world,
+            statusApplyEvent({ sourceId: actor.id, targetId: target.id, statusId: b.statusId, abilityId: b.abilityId }),
+          );
+          resolveStatusReactions(world, defs, pipeline, target.id, b.statusId, actor.id, b.abilityId);
+        }
+        if (b.knockback) {
+          applyKnockback(world, {
+            sourceId: actor.id,
+            targetId: target.id,
+            distance: b.knockback.distance,
+            durationMs: b.knockback.durationMs,
+          });
+        }
         inst.nextPulseAtMs = now + (b.attackEveryMs ?? b.pulseMs ?? 800);
         inst.pulses += 1;
       }
@@ -383,6 +465,7 @@ export function tickSummons(world: World, defs: DefinitionSet, pipeline: CombatP
             world,
             statusApplyEvent({ sourceId: actor.id, targetId: target.id, statusId: b.statusId, abilityId: b.abilityId }),
           );
+          resolveStatusReactions(world, defs, pipeline, target.id, b.statusId, actor.id, b.abilityId);
         }
         if (b.knockback) {
           applyKnockback(world, {

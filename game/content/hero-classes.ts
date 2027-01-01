@@ -5,32 +5,33 @@ import type { Actor } from '../../engine/sim/actor.js';
 import type { EnemyPartDef, EnemyPartShape } from '../../engine/core/assembly.js';
 import type { HeroClassId } from '../../engine/core/hero_abilities.js';
 import { HERO_KITS } from './hero-kits.js';
+import { SUBCLASS_UNLOCK_REQUIREMENTS } from './subclass-unlocks.js';
 import { isHeroAscended } from '../../engine/sim/hero-progression.js';
 
 export interface HeroClassInfo {
   id: HeroClassId;
   name: string;
   description: string;
-  baseKitId: string;
   color: string;
 }
 
+/** The four base classes are always available; none of them is a subclass kit. */
 export const HERO_CLASSES: readonly HeroClassInfo[] = [
   {
-    id: 'warrior', name: 'Воин', baseKitId: 'war_berserk', color: '#f59e0b',
-    description: 'Близкий бой, давление и защита. Будущие сабклассы открываются за достижения.',
+    id: 'warrior', name: 'Воин', color: '#f59e0b',
+    description: 'Близкий бой, давление и защита. Начинаешь базовым классом; сабклассы — за достижения.',
   },
   {
-    id: 'rogue', name: 'Вор', baseKitId: 'rog_assassin', color: '#a78bfa',
-    description: 'Мобильность, контроль и точечные атаки. Сабклассы — за достижения.',
+    id: 'rogue', name: 'Вор', color: '#a78bfa',
+    description: 'Мобильность, контроль и точечные атаки. Начинаешь базовым классом; сабклассы — за достижения.',
   },
   {
-    id: 'mage', name: 'Маг', baseKitId: 'mag_elements', color: '#38bdf8',
-    description: 'Стихии, дистанционный урон и автоматические заклинания. Сабклассы — за достижения.',
+    id: 'mage', name: 'Маг', color: '#38bdf8',
+    description: 'Стихии, дистанционный урон и автоматические заклинания. Начинаешь базовым классом; сабклассы — за достижения.',
   },
   {
-    id: 'demonologist', name: 'Демонолог', baseKitId: 'dem_gate', color: '#fb7185',
-    description: 'Призывы, трупы и демонические способности. Сабклассы — за достижения.',
+    id: 'demonologist', name: 'Демонолог', color: '#fb7185',
+    description: 'Призывы, трупы и демонические способности. Начинаешь базовым классом; сабклассы — за достижения.',
   },
 ] as const;
 
@@ -44,22 +45,24 @@ export function heroKitsForClass(id: HeroClassId) {
   return HERO_KITS.filter((kit) => kit.hero === id);
 }
 
-export function isBaseHeroKit(kitId: string): boolean {
-  return HERO_CLASSES.some((hero) => hero.baseKitId === kitId);
+export function isSubclassKit(kitId: string): boolean {
+  return HERO_KITS.some((kit) => kit.id === kitId);
 }
 
 /** Persistent meta-profile is separate from the v2 run snapshot. */
 export interface HeroMetaProfile {
   version: 1;
   achievements: string[];
-  /** Explicitly earned non-base kits; base kits are always available. */
+  /** Explicitly earned subclass kits. Kill-counter achievements use the same gate. */
   unlockedSubclassIds: string[];
+  /** Qualifying unique-mob/named-boss kills, keyed by subclass kit id. */
+  subclassKills: Record<string, number>;
 }
 
 export const HERO_META_STORAGE_KEY = 'polydungeon.hero-profile.v1';
 
 export function createHeroMetaProfile(): HeroMetaProfile {
-  return { version: 1, achievements: [], unlockedSubclassIds: [] };
+  return { version: 1, achievements: [], unlockedSubclassIds: [], subclassKills: {} };
 }
 
 export function normalizeHeroMetaProfile(value: unknown): HeroMetaProfile {
@@ -69,22 +72,43 @@ export function normalizeHeroMetaProfile(value: unknown): HeroMetaProfile {
   const strings = (input: unknown): string[] => Array.isArray(input)
     ? [...new Set(input.filter((item): item is string => typeof item === 'string' && item.length > 0))]
     : [];
+  const subclassKills: Record<string, number> = {};
+  const savedKills = source.subclassKills && typeof source.subclassKills === 'object'
+    && !Array.isArray(source.subclassKills)
+    ? source.subclassKills
+    : {};
+  for (const [kitId, value] of Object.entries(savedKills).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!isSubclassKit(kitId) || typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue;
+    const requirement = SUBCLASS_UNLOCK_REQUIREMENTS.find((candidate) => candidate.subclassId === kitId);
+    const cap = requirement?.requiredKills ?? Number.MAX_SAFE_INTEGER;
+    subclassKills[kitId] = Math.min(cap, Math.floor(value));
+  }
+  const unlockedSubclassIds = strings(source.unlockedSubclassIds).filter(isSubclassKit);
+  // A counter that reached its authored threshold is itself an earned achievement.
+  // This also repairs a profile if a browser closed between the kill and the explicit
+  // unlockedSubclassIds write. Fresh profiles have no counters and grant nothing.
+  for (const requirement of SUBCLASS_UNLOCK_REQUIREMENTS) {
+    if ((subclassKills[requirement.subclassId] ?? 0) >= requirement.requiredKills
+      && !unlockedSubclassIds.includes(requirement.subclassId)) {
+      unlockedSubclassIds.push(requirement.subclassId);
+    }
+  }
   return {
     version: 1,
     achievements: strings(source.achievements),
-    unlockedSubclassIds: strings(source.unlockedSubclassIds).filter((id) =>
-      HERO_KITS.some((kit) => kit.id === id && !isBaseHeroKit(id))),
+    unlockedSubclassIds,
+    subclassKills,
   };
 }
 
 export function isHeroKitUnlocked(profile: HeroMetaProfile, kitId: string): boolean {
-  return isBaseHeroKit(kitId) || profile.unlockedSubclassIds.includes(kitId);
+  return isSubclassKit(kitId) && profile.unlockedSubclassIds.includes(kitId);
 }
 
 /**
- * Record an achievement and, when content supplies a subclass reward, unlock it.
- * No achievement criteria are invented here; the reference UI marks unconfigured
- * subclass requirements as pending until such content is authored.
+ * Record an explicit achievement and, when content supplies a subclass reward,
+ * unlock it. Gameplay kill counters use recordSubclassKill in hero-unlocks.ts;
+ * this lower-level API remains useful for migrations and debug achievements.
  */
 export function recordHeroAchievement(
   profile: HeroMetaProfile,
@@ -94,7 +118,7 @@ export function recordHeroAchievement(
   if (!achievementId) return profile;
   const next = normalizeHeroMetaProfile(profile);
   if (!next.achievements.includes(achievementId)) next.achievements.push(achievementId);
-  if (subclassId && HERO_KITS.some((kit) => kit.id === subclassId && !isBaseHeroKit(subclassId))
+  if (subclassId && isSubclassKit(subclassId)
     && !next.unlockedSubclassIds.includes(subclassId)) {
     next.unlockedSubclassIds.push(subclassId);
   }

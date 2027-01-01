@@ -2,16 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createRNG } from '../../engine/core/rng.js';
+import { isEnemyCombatKind } from '../../engine/core/types.js';
 import { damageEvent } from '../../engine/core/events.js';
 import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import {
   createRunSession,
+  createReleaseRunSession,
   chooseRunDoor,
   isRunDoorLocked,
   stepRunSession,
   tickRunSession,
 } from '../../game/run-session.js';
-import { ROOM_PRESETS, roomActorSpecs, roomPresetById } from '../../game/content/rooms.js';
+import { ROOM_PRESETS, releaseRoomDifficulty, roomActorSpecs, roomPresetById } from '../../game/content/rooms.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { mapSessionView } from '../../game/map-view.js';
 import { setMapSessionChunkLoadRadius, teleportMapSession, type MapSession } from '../../game/map-session.js';
@@ -138,6 +140,25 @@ test('run layout: same seed and door route reproduce rooms, actors and layout RN
   assert.equal(a.world.rng.getState(), b.world.rng.getState());
   assert.equal(a.run!.rngState, b.run!.rngState);
   assert.equal(a.run!.doorDirections.length, a.run!.path.length - 1);
+});
+
+test('release transition scales live room actors by the new room difficulty', () => {
+  const session = createReleaseRunSession(42);
+  defeatRunEnemies(session);
+  assert.equal(chooseRunDoor(session, 'right').ok, true);
+  assert.equal(session.run?.roomCounter, 1);
+  const difficulty = releaseRoomDifficulty(2);
+  const enemies = session.targets.filter((actor) => {
+    const def = session.defs.actors.tryGet(actor.defId);
+    return def?.team === 'enemy' && isEnemyCombatKind(def.kind);
+  });
+  assert.ok(enemies.length > 0);
+  for (const actor of enemies) {
+    const def = session.defs.actors.get(actor.defId);
+    assert.ok(Math.abs(actor.maxHp - def.maxHp * difficulty) < 1e-9, actor.defId);
+    assert.equal(actor.hp, actor.maxHp);
+    if (actor.components.enemyAI) assert.equal(actor.components.enemyAI.hpMultiplier, difficulty);
+  }
 });
 
 test('run presets: every authored preset has valid deterministic actor specs', () => {

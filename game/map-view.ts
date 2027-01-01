@@ -20,7 +20,7 @@ import { chunkCellAt, loadedChunkCells } from '../engine/sim/chunks.js';
 import { getMapSegmentAt } from '../engine/sim/map.js';
 import type { MapArea, MapGameplayZoneDef } from './content/map.js';
 import { BOSS_COURT } from './content/field.js';
-import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from './view-state.js';
+import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone, ViewPresentationOptions } from './view-state.js';
 
 function rectView(
   rect: MapRect,
@@ -181,7 +181,7 @@ function actorColor(actor: Actor): number {
   }
 }
 
-function attackViews(session: MapSession): ViewZone[] {
+function attackViews(session: MapSession, noFlashing = false): ViewZone[] {
   const zones: ViewZone[] = [];
   for (const controller of session.aiControllers.values()) {
     const actor = session.world.actors.get(controller.bossId);
@@ -201,16 +201,18 @@ function attackViews(session: MapSession): ViewZone[] {
       }
       const growth = attack.stage === 'telegraph' ? Math.max(0.06, progress) : 1;
       const opacity = attack.stage === 'telegraph'
-        ? 0.34 + 0.20 * progress + 0.04 * (0.5 + 0.5 * Math.sin(session.world.timeMs / 90))
+        ? 0.34 + 0.20 * progress + (noFlashing ? 0 : 0.04 * (0.5 + 0.5 * Math.sin(session.world.timeMs / 90)))
         : 0.62;
       for (const danger of beat.dangerAreas) {
         zones.push(toViewZone(danger, attack.origin, attack.aimDeg, growth, 'danger', opacity, false, elapsed));
       }
       for (const safe of beat.safeSegments ?? []) {
-        zones.push(toViewZone(safe, attack.origin, attack.aimDeg, 1, 'safe', 0.3 + 0.08 * Math.sin(session.world.timeMs / 140), true, elapsed));
+        const opacity = noFlashing ? 0.34 : 0.3 + 0.08 * Math.sin(session.world.timeMs / 140);
+        zones.push(toViewZone(safe, attack.origin, attack.aimDeg, 1, 'safe', opacity, true, elapsed));
       }
       for (const safe of attack.spawnedSafe ?? []) {
-        zones.push(toViewZone(safe, attack.origin, 0, 1, 'safe', 0.34 + 0.08 * Math.sin(session.world.timeMs / 140), true, 0));
+        const opacity = noFlashing ? 0.34 : 0.34 + 0.08 * Math.sin(session.world.timeMs / 140);
+        zones.push(toViewZone(safe, attack.origin, 0, 1, 'safe', opacity, true, 0));
       }
     }
   }
@@ -233,7 +235,7 @@ function runDoorViews(session: MapSession): ViewZone[] {
   });
 }
 
-function actorViews(session: MapSession): { actors: ViewActor[]; groundZones: ViewZone[] } {
+function actorViews(session: MapSession, noFlashing = false): { actors: ViewActor[]; groundZones: ViewZone[] } {
   const actors: ViewActor[] = [];
   const groundZones: ViewZone[] = [];
   const ordered = [...session.world.actors.values()].sort((a, b) => {
@@ -265,15 +267,20 @@ function actorViews(session: MapSession): { actors: ViewActor[]; groundZones: Vi
         session.aiControllers.get(actor.id)?.aiProfile,
       ) ?? {}),
     };
-    const parts = assemblyViewParts(actor, session.defs, session.world.timeMs);
+    const parts = assemblyViewParts(actor, session.defs, noFlashing ? 0 : session.world.timeMs);
     const ascensionParts = heroAscensionVisualParts(actor);
     if (parts || ascensionParts) view.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
     const cast = abilityCastView(actor, session.world.timeMs);
     if (cast) {
       view.cast = cast;
-      view.pulse = Math.sin(cast.progress * Math.PI) * 0.35;
+      view.pulse = noFlashing ? 0 : Math.sin(cast.progress * Math.PI) * 0.35;
     }
-    applyHeroAbilityFeedback(view, actor, session.world.timeMs);
+    if (noFlashing) {
+      delete view.heroFeedback;
+      view.pulse = 0;
+    } else {
+      applyHeroAbilityFeedback(view, actor, session.world.timeMs);
+    }
     actors.push(view);
   }
   return { actors: actors.filter((actor) => actor.alive || actor.kind === 'player'), groundZones };
@@ -289,9 +296,9 @@ function areaCenter(area: MapArea): { x: number; y: number } {
   return { x: area.x, y: area.y };
 }
 
-function arenaView(session: MapSession): ViewState {
+function arenaView(session: MapSession, options: ViewPresentationOptions = {}): ViewState {
   const arena = activeMapArena(session)!;
-  const view = fieldView(arena);
+  const view = fieldView(arena, options);
   const elite = session.activeArenaId === 'elite';
   return {
     ...view,
@@ -303,16 +310,17 @@ function arenaView(session: MapSession): ViewState {
   };
 }
 
-export function mapSessionView(session: MapSession): ViewState {
-  if (session.activeArenaId) return arenaView(session);
-  const { actors, groundZones } = actorViews(session);
+export function mapSessionView(session: MapSession, options: ViewPresentationOptions = {}): ViewState {
+  const noFlashing = options.noFlashing === true;
+  if (session.activeArenaId) return arenaView(session, options);
+  const { actors, groundZones } = actorViews(session, noFlashing);
   const visibleSegments = visibleMapSegments(session);
   const terrain = terrainCellViews(session);
   const zones = [
     ...terrainViews(visibleSegments, !session.chunkTerrain),
     ...debrisViews(session),
     ...groundZones,
-    ...attackViews(session),
+    ...attackViews(session, noFlashing),
     ...runDoorViews(session),
     ...session.content.zones.map((zone) => {
       const view = areaView(zone.area, zoneColor(zone), zone.label, 0.16);
@@ -363,6 +371,7 @@ export function mapSessionView(session: MapSession): ViewState {
   ];
   if (aiLine) lines.push(['AI', aiLine]);
   return {
+    ...(noFlashing ? { noFlashing: true, flashing: 'no-flashing' as const } : {}),
     arena: { w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY },
     focus: { x: session.player.pos.x, y: session.player.pos.y },
     timeMs: session.world.timeMs,

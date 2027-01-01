@@ -133,6 +133,7 @@ function serializeController(controller: BossController): SavedBossController {
 function restoreController(controller: BossController, saved: SavedBossController): void {
   const defs = controller.defs;
   const patternIds = controller.patternIds;
+  const randomPatternPool = controller.patternPool === 'boss';
   // Runtime attacks/memory are save state, but balance-relevant controller settings
   // belong to the current content profile. Reapply them after restoring so an old
   // snapshot cannot silently disable phases, recovery tempo, or parallel threats.
@@ -144,13 +145,18 @@ function restoreController(controller: BossController, saved: SavedBossControlle
     echoEverySecondCast: controller.echoEverySecondCast,
     aiProfile: controller.aiProfile,
     phaseLess: controller.phaseLess,
+    ...(controller.patternPool !== undefined ? { patternPool: controller.patternPool } : {}),
+    ...(controller.patternCount !== undefined ? { patternCount: controller.patternCount } : {}),
   };
   Object.assign(controller, cloneJson(saved));
   Object.assign(controller, cloneJson(contentSettings));
   controller.defs = defs;
-  // Definitions own the current immutable allow-list. Older v2 snapshots may have
-  // a saved list, but content is allowed to tighten it without stale AI behavior.
-  controller.patternIds = patternIds ?? saved.patternIds ?? null;
+  // A rolled hybrid pool is itself encounter state: restoring a newly rolled subset
+  // would change the fight even with the same world RNG. Legacy/content allow-lists
+  // still follow the current definitions.
+  controller.patternIds = randomPatternPool
+    ? saved.patternIds ?? patternIds
+    : patternIds ?? saved.patternIds ?? null;
 }
 
 export interface SavedMainState {
@@ -264,29 +270,39 @@ function findActor(world: World, id: string, context: string): Actor {
 
 function restoreMainControllers(session: MapSession, saved: SavedMainState): void {
   const world = session.main.world;
+  const savedRngState = world.rng.getState();
   const controllers = new Map<string, BossController>();
   for (const entry of saved.aiControllers) {
     const actor = findActor(world, entry.actorId, 'restoreMainControllers');
     const def = session.main.defs.actors.tryGet(actor.defId);
     if (!def?.ai) continue;
+    if (def.ai.profile === 'abilities' && def.ai.patternPool !== 'boss') {
+      delete actor.components.ai;
+      continue;
+    }
     const controller = createBossController(world, {
-      ...mapAiControllerSettings(actor),
+      ...mapAiControllerSettings(actor, def),
       bossId: actor.id,
       defs: session.main.defs,
       actor,
-      aiProfile: def.ai.profile ?? 'basic',
-      patternIds: def.ai.patternIds,
+      aiProfile: def.ai.profile === 'abilities' ? 'full' : def.ai.profile ?? 'basic',
+      patternIds: entry.controller.patternIds ?? def.ai.patternIds,
+      patternPool: def.ai.patternPool,
+      patternCount: def.ai.patternCount,
     });
     restoreController(controller, entry.controller);
     actor.components.ai = { controllerId: actor.id };
     controllers.set(actor.id, controller);
   }
   session.main.aiControllers = controllers;
+  // Creating a controller for a legacy save without a saved pool may roll once;
+  // that construction must not consume the restored encounter's future RNG stream.
+  world.rng.setState(savedRngState);
 }
 
 function restoreArena(id: MapArenaId, saved: SavedArenaState, player: Actor, session: MapSession): FieldSession {
   const field = id === 'boss' ? createBossArena() : createEliteArena();
-  instrumentMapPipeline(field.pipe);
+  instrumentMapPipeline(field.pipe, session.heroUnlocks);
   const world = deserializeWorldState(saved.world);
   normalizeWorldStatusCaps(world, field.defs);
   removeActor(world, player.id);

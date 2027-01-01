@@ -5,7 +5,7 @@
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
-import { isActorHpBarViewActor, isTargetViewActor } from '../view-state.js';
+import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 
 const COLORS: Record<string, string> = {
@@ -329,16 +329,17 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
   }
 
   function drawTargetRings(view: ViewState): void {
+    const noFlashing = isViewNoFlashing(view);
     ctx!.save();
     ctx!.lineWidth = Math.max(1, Math.min(1.8, scale * 0.06));
     for (const actor of view.actors) {
       const feedback = actor.alive ? actor.heroFeedback : undefined;
       if (!isTargetViewActor(actor) && !feedback) continue;
       const baseRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      const radius = feedback ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
+      const radius = feedback && !noFlashing ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
       if (feedback) {
         ctx!.strokeStyle = `#${feedback.color.toString(16).padStart(6, '0')}`;
-        ctx!.globalAlpha = 1 - feedback.progress;
+        ctx!.globalAlpha = noFlashing ? 0.55 : 1 - feedback.progress;
       } else {
         ctx!.strokeStyle = actor.kind === 'boss'
           ? 'rgba(240, 171, 252, 0.85)'
@@ -399,6 +400,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
   }
 
   function render(view: ViewState): void {
+    const noFlashing = isViewNoFlashing(view);
     const fr = view.focusRect ?? null;
     const rectChanged =
       (fr?.x ?? null) !== (rectFit?.x ?? null) ||
@@ -474,7 +476,7 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       // Dead enemies stay in simulation state, but must not become persistent gray
       // miniatures on the map. The dead player remains visible behind the death overlay.
       if (!a.alive && a.kind !== 'player') continue;
-      const pulse = a.alive ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
+      const pulse = a.alive && !noFlashing ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
       if (a.parts && a.parts.length > 0) {
         const parts = [...a.parts].sort((left, right) => left.offset.z - right.offset.z);

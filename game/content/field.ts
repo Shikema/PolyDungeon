@@ -8,11 +8,12 @@
 // their hints appear); walking out (while the boss lives) RESETS the fight and puts the
 // boss back to sleep. No boss text is shown anywhere outside an active fight.
 
-import type { AbilityDef, ActorDef, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
+import type { AbilityDef, ActorDef, BossPatternAi, BossPatternDef, StatusDef, SummonSpec, ZoneShape } from '../../engine/core/definitions.js';
 import type { ProjectileDef } from '../../engine/core/projectile.js';
 import type { Obstacle } from '../../engine/sim/world.js';
 import { CURSE_BLESS_STATUSES } from './statuses.js';
 import { SKILL_ABILITIES, SKILL_PROJECTILES } from './skills.js';
+import { HERO_BASIC_ABILITY_IDS } from './hero-basic-abilities.js';
 
 // ---------------------------------------------------------------------------
 // Arena + player
@@ -28,7 +29,7 @@ export const FIELD_PLAYER: ActorDef = {
   maxHp: 100,
   radius: 0.5,
   speed: 6,
-  abilityIds: ['slash', 'arc_bolt'],
+  abilityIds: ['slash', 'arc_bolt', ...HERO_BASIC_ABILITY_IDS],
 };
 
 /** Main square (center of the field) — the player spawns here. */
@@ -680,6 +681,32 @@ export const FIELD_PATTERNS: BossPatternDef[] = [
     hint: 'ENRAGE — run to the GREEN circle!',
   },
 ];
+
+// Tactical metadata is consumed only by the new enemyKit/hybrid situational AI.
+// Keeping it beside the authored patterns makes hero casting, dodging, movement
+// and low-HP responses explicit instead of hiding them in a second attack system.
+const FIELD_PATTERN_TACTICS: Record<string, Partial<BossPatternAi>> = {
+  slam: { attackType: 'area', situationalIntents: ['burst', 'punish', 'survive'] },
+  cleave: { attackType: 'melee', situationalIntents: ['interrupt', 'punish'] },
+  charge: { attackType: 'charge', mobility: 'dash', situationalIntents: ['reposition', 'interrupt', 'punish'] },
+  quake: { attackType: 'area', situationalIntents: ['burst', 'survive'] },
+  bolt: { attackType: 'projectile', situationalIntents: ['reposition', 'punish'] },
+  hook: { attackType: 'hook', mobility: 'pull', situationalIntents: ['reposition', 'interrupt'] },
+  cross: { attackType: 'area', situationalIntents: ['burst', 'punish'] },
+  lane_ring: { attackType: 'area', situationalIntents: ['burst', 'reposition'] },
+  spin_bar_cw: { attackType: 'area', situationalIntents: ['survive', 'reposition'] },
+  spin_bar_ccw: { attackType: 'area', situationalIntents: ['survive', 'reposition'] },
+  spin_cross_cw: { attackType: 'area', situationalIntents: ['survive', 'reposition'] },
+  spin_cross_ccw: { attackType: 'area', situationalIntents: ['survive', 'reposition'] },
+  adjutants: { attackType: 'summon', situationalIntents: ['survive', 'reposition'] },
+  acid_trail: { attackType: 'zone', situationalIntents: ['reposition', 'survive'] },
+  frost_totem: { attackType: 'summon', situationalIntents: ['interrupt', 'punish', 'survive'] },
+  nova: { attackType: 'area', situationalIntents: ['burst', 'survive'] },
+};
+for (const pattern of FIELD_PATTERNS) {
+  const tactics = FIELD_PATTERN_TACTICS[pattern.id];
+  if (tactics) pattern.ai = { ...pattern.ai, ...tactics };
+}
 
 /**
  * Stage progression (explicit transitions, deferred mid-attack):

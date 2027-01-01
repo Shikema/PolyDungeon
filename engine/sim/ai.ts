@@ -27,9 +27,11 @@
 import type { BossPatternDef, AiFollowUp } from '../core/definitions.js';
 import type { PhaseId } from '../core/types.js';
 import type { World } from './world.js';
+import type { Actor } from './actor.js';
 import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
 import { segmentBlocked } from './collision.js';
+import { isDodgeActive } from './dodge.js';
 
 // ---------------------------------------------------------------------------
 // Profiles & memory
@@ -193,6 +195,14 @@ export interface AiSituation {
   losBlocked: boolean;
   /** True when the player cannot move right now (frozen / stunned). */
   playerDisabled: boolean;
+  /** Current hero actions and resources, optional for legacy pure snapshots. */
+  playerDodging?: boolean;
+  playerCasting?: boolean;
+  playerMoving?: boolean;
+  playerHpFraction?: number;
+  bossHpFraction?: number;
+  /** Opt-in tactical layer for enemyKit/hybrid controllers; legacy profiles stay unchanged. */
+  situationalAI?: boolean;
   /** Explicit phase (drives the `ultimate` intent). */
   phase: PhaseId;
   /** Living adds owned by the caster (summons of any kind). */
@@ -224,15 +234,24 @@ export function buildAiSituation(
   adds: number,
   jitter: number,
   phase: PhaseId = 'phase_1',
+  caster?: Actor,
 ): AiSituation {
   let playerDist = Number.POSITIVE_INFINITY;
   let losBlocked = false;
   let playerDisabled = false;
+  let playerDodging = false;
+  let playerCasting = false;
+  let playerMoving = false;
+  let playerHpFraction: number | undefined;
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
     playerDist = dist(actor.pos, origin);
     losBlocked = segmentBlocked(world.obstacles, origin, actor.pos, 0);
     playerDisabled = speedMultiplier(actor) === 0;
+    playerDodging = isDodgeActive(actor, world.timeMs);
+    playerCasting = actor.components.abilities?.cast !== undefined;
+    playerMoving = Math.hypot(actor.vel.x, actor.vel.y) > 0.05;
+    playerHpFraction = actor.hp / Math.max(1, actor.maxHp);
     break;
   }
   if (!Number.isFinite(playerDist)) playerDist = 0;
@@ -240,6 +259,12 @@ export function buildAiSituation(
     playerDist,
     losBlocked,
     playerDisabled,
+    playerDodging,
+    playerCasting,
+    playerMoving,
+    playerHpFraction,
+    bossHpFraction: caster ? caster.hp / Math.max(1, caster.maxHp) : undefined,
+    situationalAI: caster?.components.enemyAI !== undefined,
     phase,
     adds,
     lastPatternId: mem.lastPatternId,
@@ -259,7 +284,8 @@ export function buildAiSituation(
 // Intents — "what does the fight need right now?"
 // ---------------------------------------------------------------------------
 
-export type AiIntentId = 'engage' | 'zone' | 'summon' | 'exploit' | 'hook' | 'ultimate';
+export type { AiIntentId } from '../core/definitions.js';
+import type { AiIntentId } from '../core/definitions.js';
 
 export interface AiIntent {
   id: AiIntentId;
@@ -279,6 +305,37 @@ const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
  *   ultimate — the boss is in phase_3
  */
 export function evaluateIntents(sit: AiSituation): AiIntent[] {
+  if (sit.situationalAI !== true) return evaluateBaseIntents(sit);
+  const heroLow = (sit.playerHpFraction ?? 1) <= 0.35;
+  const heroBusy = sit.playerCasting === true;
+  const heroMoving = sit.playerMoving === true;
+  const heroDodging = sit.playerDodging === true;
+  const intent: AiIntent[] = [];
+  const score = (id: AiIntentId, value: number): void => {
+    const bounded = clamp01(value);
+    if (bounded > 0) intent.push({ id, score: bounded });
+  };
+  // Situational answers are explicit intents. Pattern selection consumes these
+  // through intentsForPatterns; existing generic profiles keep their old path.
+  score('interrupt', heroBusy ? (sit.playerDisabled ? 1 : 0.72) : 0);
+  score('punish', sit.playerDisabled || heroBusy ? 0.9 : heroMoving ? 0.45 : 0.12);
+  score('burst', heroLow ? 1 : bossLow(sit) ? 0.2 : 0.35);
+  score('survive', heroDodging ? 0.45 : (sit.bossHpFraction ?? 1) <= 0.35 ? 0.9 : 0.1);
+  // A moving target favours tracking/projectile pressure, while a dodging hero
+  // favours mobility to stay ahead of the telegraph rather than repeating it.
+  score('reposition', Math.max(
+    sit.playerDist < 2.2 || heroMoving ? 0.55 : 0,
+    heroDodging ? 0.8 : 0,
+  ));
+  return [...intent, ...evaluateBaseIntents(sit)];
+}
+
+function bossLow(sit: AiSituation): boolean {
+  return (sit.bossHpFraction ?? 1) <= 0.4;
+}
+
+function evaluateBaseIntents(sit: AiSituation): AiIntent[] {
+  const intent: AiIntent[] = [];
   const d = sit.playerDist;
   const out: AiIntent[] = [
     { id: 'engage', score: clamp01(1 - (d - 3) / 6) },
@@ -342,6 +399,44 @@ export function scorePattern(pattern: BossPatternDef, sit: AiSituation, opts: Sc
 
   const weight = ai.weight ?? 1;
   let score = weight * rangeScore(ai.range, sit.playerDist);
+  const intents = opts.intents ?? evaluateIntents(sit);
+  const intentScore = (ids: readonly AiIntentId[]): number => {
+    let best = 0;
+    for (const intent of intents) {
+      if (ids.includes(intent.id)) best = Math.max(best, intent.score);
+    }
+    return best;
+  };
+  const intentTotal = (ids: readonly AiIntentId[]): number => {
+    let total = 0;
+    for (const intent of intents) {
+      if (ids.includes(intent.id)) total += intent.score;
+    }
+    return total;
+  };
+  // Authored pattern tags make a response explicit. This layer is opt-in for the
+  // new enemyKit/hybrid fights so the canonical field AI keeps its established
+  // distance profile and replay behavior.
+  if (sit.situationalAI === true) {
+    const tactical = [
+      ...(ai.situationalIntents ?? []),
+      ...(ai.attackType === 'melee' ? ['interrupt', 'punish'] as AiIntentId[] : []),
+      ...(ai.attackType === 'projectile' ? ['reposition', 'punish'] as AiIntentId[] : []),
+      ...(ai.attackType === 'area' ? ['burst', 'survive'] as AiIntentId[] : []),
+      ...(ai.attackType === 'summon' ? ['survive', 'reposition'] as AiIntentId[] : []),
+    ];
+    // Each authored tactical answer contributes its own situation score. Taking
+    // only the maximum hid movement/dodge responses behind a stronger generic
+    // punish or interrupt intent.
+    score += intentTotal(tactical) * 0.35;
+    const mobility = ai.mobility ?? (ai.attackType === 'charge' ? 'dash' : 'none');
+    if (mobility !== 'none') score += intentScore(['reposition', 'survive']) * 0.35;
+    if ((ai.attackType === 'area' || ai.attackType === 'summon') && sit.playerCasting) score += 0.25;
+    if (sit.playerDisabled) score += intentScore(['interrupt', 'punish', 'burst', 'survive']) * 0.35;
+    if (sit.playerHpFraction !== undefined && sit.playerHpFraction <= 0.35 && ai.attackType !== 'summon') {
+      score += intentScore(['burst', 'punish']) * 0.5;
+    }
+  }
 
   // Far/close tactical bonuses (pull a runner in, favour melee up close).
   const farAt = ai.farAt ?? ai.range?.max ?? 10;

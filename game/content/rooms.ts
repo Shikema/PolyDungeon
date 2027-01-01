@@ -8,6 +8,10 @@ import type { RNG } from '../../engine/core/rng.js';
 import type { RunDoor, RunDoorDirection } from '../run-state.js';
 import { ROOM_ACTOR_DEFS } from './room-defs.js';
 import {
+  SUBCLASS_UNLOCK_REQUIREMENTS,
+  type SubclassUnlockRequirement,
+} from './subclass-unlocks.js';
+import {
   MAP_CONTENT,
   MAP_LABELS,
   MAP_OBSTACLES,
@@ -163,6 +167,21 @@ const FORMATION: readonly Vec2[] = [
 
 const MOB_DEFS = ['trial_guard', 'trial_biped', 'trial_quadruped', 'trial_flyer', 'trial_crawler', 'training_dummy'] as const;
 
+/** Release rooms rotate through the authored unlock encounters instead of relying
+ * on a rare random drop. Test-mode authored rooms keep their original roster. */
+const RELEASE_MOB_DEFS: readonly string[] = [
+  ...MOB_DEFS,
+  ...SUBCLASS_UNLOCK_REQUIREMENTS.flatMap((requirement) => requirement.mobs.map((mob) => mob.defId)),
+];
+
+export function unlockRequirementForRoom(roomNumber: number): SubclassUnlockRequirement {
+  if (!Number.isSafeInteger(roomNumber) || roomNumber < 1) {
+    throw new Error('roomNumber must be a positive integer');
+  }
+  const index = (roomNumber - 1) % SUBCLASS_UNLOCK_REQUIREMENTS.length;
+  return SUBCLASS_UNLOCK_REQUIREMENTS[index];
+}
+
 function formationSpec(defId: string, index: number, target = true): RoomActorSpec {
   return { defId, pos: { ...FORMATION[index % FORMATION.length] }, ...(target ? {} : { target: false }) };
 }
@@ -222,10 +241,15 @@ function releaseFormationSpec(defId: string, index: number, hpMultiplier: number
 export function releaseRoomActorSpecs(preset: RoomPreset, rng: RNG, roomNumber: number): RoomActorSpec[] {
   const difficulty = releaseRoomDifficulty(roomNumber);
   if (preset.kind === 'merchant') return [releaseFormationSpec('room_merchant', 0, difficulty, false)];
+  const unlock = unlockRequirementForRoom(roomNumber);
   const special = preset.kind === 'boss' || preset.kind === 'elite' || preset.kind === 'combined';
+  // Boss rooms always offer the current named unlock boss. Combined rooms retain
+  // the canonical warden/elite on alternating rooms while also containing a unique
+  // mob, so old content and the new progression route both remain playable.
   const specialDef = preset.kind === 'elite' ? 'room_elite'
-    : preset.kind === 'boss' ? 'warden'
-      : rng.int(2) === 0 ? 'warden' : 'room_elite';
+    : preset.kind === 'boss' ? unlock.bossDefId
+      : roomNumber % 2 === 1 ? unlock.bossDefId
+        : rng.int(2) === 0 ? 'warden' : 'room_elite';
   const ordinaryCount = special
     ? Math.min(RELEASE_MAX_ENEMIES - 1, 2 + roomNumber)
     : Math.min(RELEASE_MAX_ENEMIES, 6 + roomNumber * 2);
@@ -233,7 +257,12 @@ export function releaseRoomActorSpecs(preset: RoomPreset, rng: RNG, roomNumber: 
   if (preset.kind === 'combined') specs.push(releaseFormationSpec('room_merchant', 0, difficulty, false));
   if (special) specs.push(releaseFormationSpec(specialDef, specs.length, difficulty));
   for (let index = 0; index < ordinaryCount; index += 1) {
-    const defId = MOB_DEFS[rng.int(MOB_DEFS.length)];
+    let defId = RELEASE_MOB_DEFS[rng.int(RELEASE_MOB_DEFS.length)];
+    // Every unlock mob room introduces all three authored mobs for its subclass;
+    // later random entries can still draw from the complete encounter pool.
+    if ((preset.kind === 'mob' || preset.kind === 'combined') && index < unlock.mobs.length) {
+      defId = unlock.mobs[index].defId;
+    }
     specs.push(releaseFormationSpec(defId, specs.length, difficulty));
   }
   return specs;

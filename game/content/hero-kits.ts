@@ -1,8 +1,9 @@
-// Design-only hero kit roster for the hero_abilities core.
-// There are intentionally no damage amounts or cooldown numbers here. `combat:
-// false` keeps every subclass ability out of the combat pipeline until its mechanic
-// and balance are separately approved. The four base attacks are metadata too and
-// are not included in the 64-subclass-ability count.
+// Subclass kit roster for the hero_abilities core.
+// There are intentionally no damage amounts or cooldown numbers for subclass abilities here.
+// `combat: false` keeps every subclass ability out of the combat pipeline until its
+// mechanic and balance are separately approved. The four broad-class basic attacks are
+// separate live AbilityDefs in hero-basic-abilities.ts and are not included in the
+// 64-subclass-ability count.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
 import type {
@@ -101,7 +102,7 @@ function base(
     trigger: { when: 'targetInRange' },
     targeting: 'nearestEnemy',
     priority: 0,
-    combat: false,
+    combat: true,
     ...(details ? { details } : {}),
   };
 }
@@ -392,18 +393,18 @@ export const HERO_ALL_ABILITY_DEFINITIONS: readonly HeroAbilityDefinition[] = [
 export const HERO_ACTOR_DEFS: readonly ActorDef[] = [
   {
     id: 'warrior_hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 6,
-    hero: { heroClass: 'warrior', subclassId: 'war_berserk' },
+    hero: { heroClass: 'warrior' },
   },
   {
     id: 'rogue_hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 6,
-    hero: { heroClass: 'rogue', subclassId: 'rog_assassin' },
+    hero: { heroClass: 'rogue' },
   },
   {
     id: 'mage_hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 6,
-    hero: { heroClass: 'mage', subclassId: 'mag_elements' },
+    hero: { heroClass: 'mage' },
   },
   {
     id: 'demonologist_hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 6,
-    hero: { heroClass: 'demonologist', subclassId: 'dem_gate' },
+    hero: { heroClass: 'demonologist' },
   },
 ];

@@ -13,6 +13,7 @@ import { isAlive, isGroundEffectActor, type Actor } from './actor.js';
 import { createSpatialHash, segmentBlocked, type SpatialHash } from './collision.js';
 import { applyPull } from './pulls.js';
 import { allocateSpawnId, type Bounds, type World } from './world.js';
+import { resolveStatusReactions } from './status-reactions.js';
 
 const ACTOR_SCAN_THRESHOLD = 64;
 const EPSILON = 1e-9;
@@ -203,6 +204,17 @@ function resolveHit(
       statusId,
       abilityId: projectile.abilityId,
     })));
+    if (pipeline.definitions) {
+      results.push(...resolveStatusReactions(
+        world,
+        pipeline.definitions,
+        pipeline,
+        target.id,
+        statusId,
+        projectile.sourceId,
+        projectile.abilityId,
+      ));
+    }
   }
   applyProjectilePull(world, projectile, target);
 }

@@ -47,12 +47,14 @@ export interface HeroBaseStats {
  * Serializable player progression. `level` is the global hero level and `xp` is
  * total XP earned in the current run. `kitStartLevel` records where the current
  * subclass entered: a newly selected kit starts at kit level 1, then advances one
- * kit level for each subsequent global hero level. This implements current-only
- * subclass progression without silently restoring an old active kit.
+ * kit level for each subsequent global hero level. It is ignored while the hero is
+ * playing the base class with no subclass. This implements current-only subclass
+ * progression without silently restoring an old active kit.
  */
 export interface HeroProgressionComponent {
   heroClass: HeroClassId;
-  subclassId: string;
+  /** Absent while playing the base class; set only after an explicit subclass selection. */
+  subclassId?: string;
   level: number;
   xp: number;
   kitStartLevel: number;
