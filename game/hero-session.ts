@@ -2,7 +2,7 @@
 
 import type { MapSession } from './map-session.js';
 import type { HeroClassId } from '../engine/core/hero_abilities.js';
-import { createHeroAbilityComponent, heroKitById } from '../engine/core/hero_abilities.js';
+import { createHeroAbilityComponent, heroBaseKitForClass, heroKitById } from '../engine/core/hero_abilities.js';
 import {
   HERO_CLASS_STAT_INCREMENTS,
   HERO_MAX_LEVEL,
@@ -91,6 +91,9 @@ export interface HeroProgressionView {
   /** Absent for a base-class-only hero. */
   subclassId?: string;
   subclassName?: string;
+  /** Present for the separate base-class 1+2+1 loadout. */
+  baseKitId?: string;
+  baseKitName?: string;
   level: number;
   maxLevel: number;
   xp: number;
@@ -104,7 +107,7 @@ export interface HeroProgressionView {
   statIncrements: Record<HeroStatId, number>;
   ascended: boolean;
   ascensionName?: string;
-  /** Subclass abilities only; a base-class hero has an empty list. */
+  /** Current subclass abilities, or the separate base-class kit when base-only. */
   abilities: Array<{ id: string; slot: 'passive' | 'short' | 'ultimate'; level: number; effectiveLevel: number }>;
 }
 
@@ -115,11 +118,13 @@ export function heroProgressionView(session: MapSession, ascensionName?: string)
   if (!component || !hero?.heroClass) return undefined;
   const kit = hero.subclassId === undefined ? undefined : heroKitById(session.defs, hero.subclassId);
   if (hero.subclassId !== undefined && !kit) return undefined;
-  const abilities = kit ? [
-    { id: kit.passiveId, slot: 'passive' as const },
-    { id: kit.shortIds[0], slot: 'short' as const },
-    { id: kit.shortIds[1], slot: 'short' as const },
-    { id: kit.ultimateId, slot: 'ultimate' as const },
+  const baseKit = kit ? undefined : heroBaseKitForClass(session.defs, hero.heroClass);
+  const displayedKit = kit ?? baseKit;
+  const abilities = displayedKit ? [
+    { id: displayedKit.passiveId, slot: 'passive' as const },
+    { id: displayedKit.shortIds[0], slot: 'short' as const },
+    { id: displayedKit.shortIds[1], slot: 'short' as const },
+    { id: displayedKit.ultimateId, slot: 'ultimate' as const },
   ].map((ability) => ({
     ...ability,
     level: component.abilityLevels[ability.id] ?? 0,
@@ -129,6 +134,7 @@ export function heroProgressionView(session: MapSession, ascensionName?: string)
     classId: component.heroClass,
     className: heroClassInfo(component.heroClass).name,
     ...(kit ? { subclassId: kit.id, subclassName: kit.name, kitLevel: heroKitLevel(component) } : {}),
+    ...(baseKit ? { baseKitId: baseKit.id, baseKitName: baseKit.name } : {}),
     level: component.level,
     maxLevel: HERO_MAX_LEVEL,
     xp: component.xp,

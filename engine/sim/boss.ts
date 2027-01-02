@@ -32,6 +32,12 @@ import { clearFlowField } from './flowfield.js';
 import { invalidateActorGrid, pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
 import { clearEncounterAdds, countEncounterAdds } from './encounter.js';
 import { tauntedLivingPlayer } from './targeting.js';
+import {
+  castFeared,
+  castInterrupted,
+  castPaused,
+  syncPatternCastState,
+} from './cast-control.js';
 
 export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
 
@@ -1236,6 +1242,22 @@ function advanceAttack(
   return false;
 }
 
+function syncBossCastMarker(boss: Actor, controller: BossController): void {
+  const active = [controller.attack, controller.backgroundAttack]
+    .find((attack) => attack !== null && attack.stage !== 'recovery');
+  syncPatternCastState(boss, active?.patternId, active !== undefined);
+}
+
+function shiftPausedBossCooldownsOnce(boss: Actor, controller: BossController, nowMs: number): void {
+  const state = boss.components.castControl;
+  if (!state || !castPaused(boss, nowMs) || state.pauseCooldownShifted) return;
+  const duration = state.pauseDurationMs ?? Math.max(0, (state.pauseUntilMs ?? nowMs) - nowMs);
+  for (const id of Object.keys(controller.aiMemory.lastCastAtMs)) {
+    controller.aiMemory.lastCastAtMs[id] += duration;
+  }
+  state.pauseCooldownShifted = true;
+}
+
 /**
  * Advance the boss controller by `dtMs`.
  * Order inside one tick: phase triggers → apply pending transition (only when BOTH
@@ -1254,6 +1276,29 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     return;
   }
   faceFirstPlayer(world, boss);
+  syncBossCastMarker(boss, controller);
+  const nowMs = world.timeMs;
+  if (castPaused(boss, nowMs)) {
+    shiftPausedBossCooldownsOnce(boss, controller, nowMs);
+    syncBossCastMarker(boss, controller);
+    return;
+  }
+  if (castInterrupted(boss, nowMs)) {
+    controller.attack = null;
+    controller.backgroundAttack = null;
+    boss.invulnerable = false;
+    syncBossCastMarker(boss, controller);
+    return;
+  }
+  const feared = castFeared(boss, nowMs);
+  const hasLiveCast = [controller.attack, controller.backgroundAttack]
+    .some((attack) => attack !== null && attack.stage !== 'recovery');
+  // Fear prevents new patterns but lets an already-active telegraph finish.
+  if (feared && !hasLiveCast) {
+    syncBossCastMarker(boss, controller);
+    return;
+  }
+  const canStartCast = !feared;
 
   // 0a. Punish stun (Q8 stagger, mobs/elites only — bosses are immune): freeze the
   //     current recovery slots while the status ticks. They are NOT discarded; the
@@ -1321,7 +1366,7 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     || isExecutionAttack(controller, controller.backgroundAttack)
   );
   const recoveryWindow = isPunishWindow(controller);
-  if (!executionCast && !recoveryWindow && controller.attack === null && controller.pendingPhase === null) {
+  if (canStartCast && !executionCast && !recoveryWindow && controller.attack === null && controller.pendingPhase === null) {
     const started = tryStartAttack(world, controller, boss, pipeline, 'main');
     if (started) {
       controller.mainCastCount += 1;
@@ -1337,7 +1382,7 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     }
   }
   const executionStartedThisTick = controller.phaseLess && isExecutionAttack(controller, controller.attack);
-  if (!executionCast && !executionStartedThisTick && !recoveryWindow && controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
+  if (canStartCast && !executionCast && !executionStartedThisTick && !recoveryWindow && controller.parallelThreats && controller.backgroundAttack === null && controller.pendingPhase === null) {
     tryStartAttack(world, controller, boss, pipeline, 'parallel');
   }
 
@@ -1352,6 +1397,7 @@ export function tickBoss(world: World, controller: BossController, dtMs: number,
     }
   }
   syncCasterInvulnerability(boss, controller);
+  syncBossCastMarker(boss, controller);
   if (!isPunishWindow(controller)) {
     controller.recoveryCut = 1;
     controller.punishHitCount = 0;
@@ -1433,7 +1479,11 @@ function detonate(
       // Q9 execution is cover-aware as well as ordinary opt-in boss damage. A
       // blocking obstacle between the cast origin and the target prevents the hit;
       // execution remains a separate event and is never converted to damage.
-      if (segmentBlocked(world.obstacles, state.origin, actor.pos, 0)) continue;
+      const blocked = segmentBlocked(world.obstacles, state.origin, actor.pos, 0);
+      if (!inDanger || blocked) {
+        pipeline.onEnemyMiss?.(world, pipeline, boss, actor);
+        continue;
+      }
       // The execute event carries the full context; the pipeline re-validates it
       // (boss/elite source, phase match for phased actors, inDangerZone flag).
       pipeline.resolveEvent(
@@ -1455,8 +1505,11 @@ function detonate(
   const ability = controller.defs.abilities.get(beat.abilityId);
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
-    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat)) continue;
-    if (!bossHitHasLineOfSight(world, ability, state.origin, actor)) continue;
+    if (!isInDanger(actor.pos, state.origin, pattern, state.aimDeg, state.stageIndex, elapsed, extraSafe, 0, beat)
+      || !bossHitHasLineOfSight(world, ability, state.origin, actor)) {
+      pipeline.onEnemyMiss?.(world, pipeline, boss, actor);
+      continue;
+    }
     pipeline.resolveEvent(
       world,
       damageEvent({

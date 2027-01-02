@@ -18,8 +18,8 @@ import { validateSkillProgressionDef, validateSkillSynergyDef, validateSkillSyne
 import type { AbilityCatalogDef } from './ability-pool.js';
 import { validateAbilityCatalogDef, validateAbilityCatalogGraph } from './ability-pool.js';
 import { Registry } from './registry.js';
-import type { HeroAbilityDefinition, HeroActorDef, HeroKitDefinition } from './hero_abilities.js';
-import { validateHeroAbilityDefinitions, validateHeroKitDefinitions } from './hero_abilities.js';
+import type { HeroAbilityDefinition, HeroActorDef, HeroBaseKitDefinition, HeroKitDefinition } from './hero_abilities.js';
+import { validateHeroAbilityDefinitions, validateHeroBaseKitDefinitions, validateHeroKitDefinitions } from './hero_abilities.js';
 
 // ---------------------------------------------------------------------------
 // Status definitions
@@ -1545,6 +1545,8 @@ export interface DefinitionSet {
   abilityCatalog: Registry<AbilityCatalogDef>;
   /** Immutable subclass kits and their scheduling/metadata bindings. */
   heroKits?: readonly HeroKitDefinition[];
+  /** Separate base-class 1+2+1 kits; never included in the 16 subclass kits. */
+  baseHeroKits?: readonly HeroBaseKitDefinition[];
   /** Optional hero ability bindings. Existing definition sets remain valid without them. */
   heroAbilities?: readonly HeroAbilityDefinition[];
   actors: Registry<ActorDef>;
@@ -1586,18 +1588,25 @@ export function createDefinitionSet(): DefinitionSet {
     validateReferences(): string[] {
       const errs: string[] = [];
       const heroKits = this.heroKits;
+      const baseHeroKits = this.baseHeroKits;
       const heroAbilities = this.heroAbilities;
       const heroKitList = Array.isArray(heroKits) ? heroKits : [];
+      if (baseHeroKits) errs.push(...validateHeroBaseKitDefinitions(baseHeroKits));
       const heroAbilityList = Array.isArray(heroAbilities) ? heroAbilities : [];
       if (heroKits) errs.push(...validateHeroKitDefinitions(heroKits));
       if (heroAbilities) {
         errs.push(...validateHeroAbilityDefinitions(heroAbilities));
         for (const binding of heroAbilityList) {
           if (!binding || typeof binding.abilityId !== 'string') continue;
-          // Metadata-only kits deliberately have no combat AbilityDef yet. Legacy
-          // bindings and combat-enabled bindings must resolve one.
-          if (binding.combat !== false
-            && !this.heroCombatAbilities.has(binding.abilityId) && !abilities.has(binding.abilityId)) {
+          // Metadata-only kits deliberately have no combat AbilityDef yet. Kit and
+          // base-kit bindings must resolve in the player-only hero registry; the
+          // shared registry may contain an enemy adaptation with the same id.
+          // Basic/legacy bindings retain their shared-definition contract.
+          const classBound = binding.kitId !== undefined || binding.baseKitId !== undefined;
+          const hasCombatDefinition = classBound
+            ? this.heroCombatAbilities.has(binding.abilityId)
+            : this.heroCombatAbilities.has(binding.abilityId) || abilities.has(binding.abilityId);
+          if (binding.combat !== false && !hasCombatDefinition) {
             errs.push(`hero binding '${binding.heroId}' references missing ability '${binding.abilityId}'`);
           }
           if (binding.kitId) {

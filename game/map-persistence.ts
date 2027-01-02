@@ -302,7 +302,7 @@ function restoreMainControllers(session: MapSession, saved: SavedMainState): voi
 }
 
 function restoreArena(id: MapArenaId, saved: SavedArenaState, player: Actor, session: MapSession): FieldSession {
-  const field = id === 'boss' ? createBossArena() : createEliteArena();
+  const field = id === 'boss' ? createBossArena(player) : createEliteArena(player);
   instrumentMapPipeline(field.pipe, session.heroUnlocks);
   const world = deserializeWorldState(saved.world);
   normalizeWorldStatusCaps(world, field.defs);

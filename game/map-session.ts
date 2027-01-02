@@ -36,12 +36,14 @@ import {
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { instrumentBossStagger } from '../engine/sim/stagger.js';
 import { tickEnemyAbilityAI } from '../engine/sim/enemy-abilities.js';
+import { installBaseKitPipelineHooks } from '../engine/sim/base-kits.js';
 import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engine/sim/pulls.js';
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
 import { clearProjectiles } from '../engine/sim/projectiles.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
 import { automaticAbilityTarget } from '../engine/sim/abilities.js';
+import { resolveHeroAbilityDef } from '../engine/sim/hero-elements.js';
 import type { MapEvent } from '../engine/core/map.js';
 import { invalidateActorGrid } from '../engine/sim/collision.js';
 import {
@@ -90,6 +92,12 @@ import {
   HERO_LIGHT_STATUSES,
 } from './content/hero-mage-light.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
+import {
+  HERO_BASE_CLASS_ABILITIES,
+  HERO_BASE_CLASS_ABILITY_BINDINGS,
+  HERO_BASE_CLASS_STATUSES,
+  HERO_BASE_KITS,
+} from './content/hero-base-kits.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
 import { MAP_LOAD_RADIUS } from './chunk-loading.js';
@@ -251,13 +259,13 @@ export function respawnCanonicalMapActor(world: World, map: MapRuntime, actor: A
 
 function createMapDefinitions(): DefinitionSet {
   const defs = createDefinitionSet();
-  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES]) {
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES, ...HERO_BASE_CLASS_STATUSES]) {
     defs.statuses.register(status);
   }
   for (const ability of [...MAP_ABILITIES, ...HERO_BASIC_ABILITIES, ...SUBCLASS_ENEMY_ABILITIES, ...SUBCLASS_ENEMY_HAZARD_ABILITIES]) {
     defs.abilities.register(ability);
   }
-  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES]) defs.heroCombatAbilities.register(ability);
+  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES, ...HERO_BASE_CLASS_ABILITIES]) defs.heroCombatAbilities.register(ability);
   for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...HERO_LIGHT_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
@@ -265,7 +273,8 @@ function createMapDefinitions(): DefinitionSet {
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
   defs.heroKits = HERO_KITS;
-  defs.heroAbilities = [...MAP_HERO_ABILITIES, ...HERO_ALL_ABILITY_DEFINITIONS];
+  defs.baseHeroKits = HERO_BASE_KITS;
+  defs.heroAbilities = [...MAP_HERO_ABILITIES, ...HERO_ALL_ABILITY_DEFINITIONS, ...HERO_BASE_CLASS_ABILITY_BINDINGS];
   for (const skeleton of WORLD_SKELETONS) defs.skeletons.register(skeleton);
   for (const actor of MAP_ACTOR_DEFS) defs.actors.register(actor);
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
@@ -413,6 +422,7 @@ export function createMapSession(
   });
   ensureSummonRegistry(world);
   const pipe = instrumentMapPipeline(createCombatPipeline({ definitions: defs }), heroUnlocks);
+  installBaseKitPipelineHooks(pipe);
   const playerDef = defs.actors.tryGet(MAP_PLAYER.id);
   if (!playerDef) throw new Error(`map player definition '${MAP_PLAYER.id}' is missing`);
   const player = addCanonicalMapActor(world, map, createActor({ id: 'player', def: playerDef, pos: content.spawn }));
@@ -609,7 +619,7 @@ function autoAttack(session: MapSession): boolean {
   const targetIds = pool.map((candidate) => candidate.id);
   const heroAbilityId = heroBasicAbilityId(session.player);
   if (heroAbilityId) {
-    const definition = session.defs.abilities.tryGet(heroAbilityId);
+    const definition = resolveHeroAbilityDef(session.defs, session.player, heroAbilityId);
     if (!definition) return false;
     // Use the ability's own range, team, target-pool and line-of-sight rules for
     // selection as well as execution. A blocked nearer target must not prevent
@@ -797,7 +807,7 @@ export function enterMapArena(session: MapSession, id: MapArenaId): void {
   if (session.activeArenaId) leaveMapArena(session);
   let field = session.arenas.get(id);
   if (!field) {
-    field = id === 'boss' ? createBossArena() : createEliteArena();
+    field = id === 'boss' ? createBossArena(session.player) : createEliteArena(session.player);
     session.arenas.set(id, field);
   }
   activateArena(session, id, field);

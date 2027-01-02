@@ -5,6 +5,7 @@ import type { Actor } from './actor.js';
 import type { AbilityDef, DefinitionSet } from '../core/definitions.js';
 import type { Element } from '../core/types.js';
 import { resolveSkillAbilityDef } from '../core/skillset.js';
+import { resolveBaseKitBasicAbility } from './base-kit-rules.js';
 import {
   HERO_ELEMENT_ROTATION,
   HERO_ELEMENT_ROTATION_PROC_KEY,
@@ -19,6 +20,11 @@ export function abilityRegistryForActor(
   abilityId: string,
 ): 'hero' | 'abilities' {
   const binding = heroAbilityBindingForActor(defs, actor, abilityId);
+  // Kit/base-kit bindings are player-owned content. Never fall back to the
+  // shared registry when their player definition is absent: that registry also
+  // contains enemy adaptations with the same ids. Basic/legacy bindings keep
+  // their existing shared-definition behavior.
+  if (binding && (binding.kitId || binding.baseKitId)) return 'hero';
   return binding && binding.combat !== false && defs.heroCombatAbilities.has(abilityId)
     ? 'hero'
     : 'abilities';
@@ -77,8 +83,7 @@ export function resolveHeroAbilityDef(
   const base = resolveBaseAbility(defs, actor, abilityId);
   if (!base) return undefined;
   const choice = heroElementRotationChoice(defs, actor, abilityId, frozenElement);
-  if (!choice) return base;
-  return {
+  const resolved = choice ? {
     ...base,
     ...choice.variant,
     id: base.id,
@@ -88,7 +93,8 @@ export function resolveHeroAbilityDef(
     rotation: base.rotation,
     rotationVariants: base.rotationVariants,
     directSequence: base.directSequence,
-  };
+  } : base;
+  return resolveBaseKitBasicAbility(actor, abilityId, resolved);
 }
 
 /** Advance only after an accepted automatic cast of a rotation-enabled ability. */

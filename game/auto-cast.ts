@@ -16,6 +16,7 @@ import {
   requestAutoCast,
   setAbilityCooldown,
 } from '../engine/sim/abilities.js';
+import { basicAbilityForClass, consumeBasicCooldownRefund, isBaseKitLoadout } from '../engine/sim/base-kit-rules.js';
 
 export interface AutoCastContext {
   world: World;
@@ -42,6 +43,16 @@ function syncAutoCastCooldown(ctx: AutoCastContext, abilityId: string): number {
   const legacy = Math.max(0, ctx.attackCooldownMs);
   const readyAt = abilityCooldownReadyAt(ctx.player, abilityId);
   const runtime = readyAt === undefined ? 0 : Math.max(0, readyAt - now);
+
+  // Base-kit passives and charge refunds change the absolute runtime clock after
+  // the legacy mirror was last decremented. Honor that explicit refund once rather
+  // than misclassifying it as a larger legacy override and restoring the old timer.
+  if (isBaseKitLoadout(ctx.player)
+    && abilityId === basicAbilityForClass(ctx.player)
+    && consumeBasicCooldownRefund(ctx.player)) {
+    ctx.attackCooldownMs = runtime;
+    return runtime;
+  }
 
   if (runtime > 0) {
     if (legacy > runtime + CLOCK_EPSILON_MS) {

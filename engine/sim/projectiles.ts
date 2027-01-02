@@ -34,6 +34,7 @@ export function spawnProjectile(
   source: Actor,
   targetPos: Vec2,
   targetPool?: readonly string[],
+  targetId?: string,
 ): ProjectileInstance {
   const dx = targetPos.x - source.pos.x;
   const dy = targetPos.y - source.pos.y;
@@ -65,6 +66,7 @@ export function spawnProjectile(
     collideWithObstacles: def.collideWithObstacles !== false,
     hitIds: [],
     ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
+    ...(targetId !== undefined ? { targetId } : {}),
     ...(ability.returningProjectile ? {
       originPos: { ...source.pos },
       returnAtDistance: dist(source.pos, targetPos),
@@ -274,9 +276,17 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
   // instead of allocating two arrays for every projectile on every fixed step.
   const candidateBuffer: Actor[] = [];
   const hitBuffer: ActorHit[] = [];
+  const notifyMiss = (projectile: ProjectileInstance): void => {
+    if (!projectile.targetId || projectileHasHit(projectile, projectile.targetId)) return;
+    const target = world.actors.get(projectile.targetId);
+    if (target) pipeline.afterProjectileMiss?.(world, pipeline, projectile, target);
+  };
 
   for (const projectile of active) {
-    if (projectile.remainingMs <= EPSILON || projectile.remainingDistance <= EPSILON) continue;
+    if (projectile.remainingMs <= EPSILON || projectile.remainingDistance <= EPSILON) {
+      notifyMiss(projectile);
+      continue;
+    }
     let desiredTravel = Math.min(
       (projectile.speed * dtMs) / 1000,
       projectile.remainingDistance,
@@ -291,14 +301,20 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
         turnAfterStep = true;
       }
     }
-    if (desiredTravel <= EPSILON && !turnAfterStep) continue;
+    if (desiredTravel <= EPSILON && !turnAfterStep) {
+      notifyMiss(projectile);
+      continue;
+    }
     const desiredEnd = {
       x: projectile.pos.x + projectile.dir.x * desiredTravel,
       y: projectile.pos.y + projectile.dir.y * desiredTravel,
     };
     const boundsT = boundsExitT(projectile.pos, desiredEnd, projectile.radius, world.bounds);
     const end = boundsT === null ? desiredEnd : pointAt(projectile.pos, desiredEnd, boundsT);
-    if (boundsT === 0) continue;
+    if (boundsT === 0) {
+      notifyMiss(projectile);
+      continue;
+    }
 
     let obstacleT: number | null = null;
     if (projectile.collideWithObstacles) {
@@ -325,7 +341,8 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
 
     if (!projectile.pierce && first && !obstacleFirst) {
       markProjectileHit(projectile, first.actor.id);
-      resolveHit(world, pipeline, projectile, first.actor, results);
+      const blocked = pipeline.beforeProjectileHit?.(world, pipeline, projectile, first.actor) === true;
+      if (!blocked) resolveHit(world, pipeline, projectile, first.actor, results);
       projectile.pos = pointAt(projectile.pos, end, first.t);
       keep = false;
     } else if (obstacleFirst) {
@@ -349,6 +366,11 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
           if (obstacleT !== null && hit.t >= obstacleT - EPSILON) break;
           if (!isAlive(hit.actor)) continue;
           markProjectileHit(projectile, hit.actor.id);
+          const blocked = pipeline.beforeProjectileHit?.(world, pipeline, projectile, hit.actor) === true;
+          if (blocked) {
+            keep = false;
+            break;
+          }
           resolveHit(world, pipeline, projectile, hit.actor, results);
         }
       }
@@ -376,6 +398,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
       projectile.distanceTravelled = (projectile.distanceTravelled ?? 0) + dist(startPos, projectile.pos);
     }
     if (projectile.remainingMs <= EPSILON || projectile.remainingDistance <= EPSILON) keep = false;
+    if (!keep) notifyMiss(projectile);
     if (keep) remaining.push(projectile);
   }
 
