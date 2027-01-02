@@ -18,7 +18,6 @@ import { createRNG, type RNG } from '../../engine/core/rng.js';
 import { createActor, type Actor } from '../../engine/sim/actor.js';
 import { acquireSkill, skillsetView } from '../../engine/sim/skillset.js';
 import { createField } from '../../game/field.js';
-import { GENERATED_ABILITY_ROSTER } from '../../game/content/ability-blueprints.js';
 import { createMapSession } from '../../game/map-session.js';
 import { createRunSession } from '../../game/run-session.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
@@ -200,11 +199,9 @@ test('ability pool: map and field share immutable catalog definitions and JSON r
   const field = createField({ includeTestSites: false });
   for (const session of [map, field]) {
     assert.deepEqual(session.defs.validateReferences(), []);
-    const expectedCatalogIds = [
-      'ember_ward',
-      'frost_bolt',
-      ...GENERATED_ABILITY_ROSTER.catalog.map((entry) => entry.id),
-    ].sort();
+    // Only approved skills are player-acquirable. Generated design blueprints and
+    // enemy/boss combat mechanics must not leak into the player offer pool.
+    const expectedCatalogIds = ['ember_ward', 'frost_bolt'].sort();
     assert.deepEqual([...session.defs.abilityCatalog.ids()].sort(), expectedCatalogIds);
   }
 
@@ -216,4 +213,26 @@ test('ability pool: map and field share immutable catalog definitions and JSON r
   assert.ok(offer);
   assert.equal(acquireSkill(restored.player, restored.defs, offer.skillId).level, offer.level);
   assert.deepEqual(skillsetView(restored.player).map((skill) => skill.id), [offer.skillId]);
+});
+
+test('ability pool: unapproved generated blueprints never enter player offers or restored inventory', () => {
+  const defs = createField({ includeTestSites: false }).defs;
+  const player = testActor();
+  const restored = {
+    ...player.components,
+    skillset: {
+      skills: {
+        hook: { level: 1, origin: 'acquired' as const, depth: 0 },
+        gravity_well: { level: 1, origin: 'acquired' as const, depth: 0 },
+        ember_ward: { level: 1, origin: 'acquired' as const, depth: 0 },
+        frost_bolt: { level: 1, origin: 'acquired' as const, depth: 0 },
+      },
+      triggerCooldowns: {},
+      synergyCrafts: 0,
+    },
+  };
+  const restoredPlayer = { ...player, components: restored };
+  const offers = generateAbilityOffers(defs, restoredPlayer, createRNG(11), { count: 10 });
+  assert.deepEqual(offers.map((offer) => offer.skillId).sort(), ['ember_ward', 'frost_bolt'],
+    'only approved, still-eligible skills are offered; stale unapproved inventory is ignored');
 });

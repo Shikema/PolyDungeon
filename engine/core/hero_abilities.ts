@@ -146,6 +146,33 @@ export interface HeroAbilityComponent {
   lastActivation?: HeroAbilityFeedbackState;
 }
 
+/** The only live rotation order in this vertical slice; never World RNG. */
+export const HERO_ELEMENT_ROTATION: readonly string[] = ['fire', 'ice', 'lightning', 'void'];
+export const HERO_ELEMENT_ROTATION_PROC_KEY = 'elementRotationIndex';
+
+/** Read a bounded rotation index; old saves without proc start at fire. */
+export function heroElementRotationIndex(
+  component: HeroAbilityComponent | undefined,
+  length: number = HERO_ELEMENT_ROTATION.length,
+): number {
+  const raw = component?.proc?.[HERO_ELEMENT_ROTATION_PROC_KEY];
+  const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.floor(raw) : 0;
+  const size = Number.isSafeInteger(length) && length > 0 ? length : HERO_ELEMENT_ROTATION.length;
+  return ((value % size) + size) % size;
+}
+
+/** Normalize only the rotation field, preserving all other serializable proc data. */
+export function normalizeHeroAbilityComponent(component: HeroAbilityComponent): void {
+  const proc = component.proc as unknown;
+  if (!proc || typeof proc !== 'object' || Array.isArray(proc)) return;
+  const raw = (proc as Record<string, unknown>)[HERO_ELEMENT_ROTATION_PROC_KEY];
+  if (raw === undefined) return;
+  const value = Number(raw);
+  component.proc![HERO_ELEMENT_ROTATION_PROC_KEY] = Number.isFinite(value)
+    ? heroElementRotationIndex({ proc: { [HERO_ELEMENT_ROTATION_PROC_KEY]: value } })
+    : 0;
+}
+
 export interface HeroAbilityFeedbackView extends HeroAbilityFeedbackState {
   /** 0 at activation, approaching 1 at the end of the feedback window. */
   progress: number;

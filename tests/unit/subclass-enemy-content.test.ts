@@ -31,7 +31,7 @@ import {
   SUBCLASS_ENEMY_ACTIVE_ABILITY_IDS,
 } from '../../game/content/subclass-enemy-content.js';
 
-test('enemy roster uses every active kit ability once without enabling player subclass combat', () => {
+test('enemy roster uses every active kit ability once with player combat scoped to the Mage slice', () => {
   const activeIds = HERO_KITS.flatMap((kit) => [kit.shortIds[0], kit.shortIds[1], kit.ultimateId]);
   assert.equal(SUBCLASS_ENEMY_ABILITIES.length, 48);
   assert.equal(new Set(SUBCLASS_ENEMY_ABILITIES.map((ability) => ability.id)).size, 48);
@@ -39,7 +39,10 @@ test('enemy roster uses every active kit ability once without enabling player su
     SUBCLASS_ENEMY_ABILITIES.map((ability) => ability.id).sort(),
     [...activeIds].sort(),
   );
-  for (const binding of HERO_ABILITY_DEFINITIONS) assert.equal(binding.combat, false);
+  const livePlayerIds = new Set(['mag_elements_bolt', 'mag_elements_nova', 'mag_elements_convergence']);
+  for (const binding of HERO_ABILITY_DEFINITIONS) {
+    assert.equal(binding.combat, livePlayerIds.has(binding.abilityId), binding.abilityId);
+  }
   for (const requirement of SUBCLASS_UNLOCK_REQUIREMENTS) {
     const expected = SUBCLASS_ENEMY_ACTIVE_ABILITY_IDS[requirement.subclassId];
     assert.deepEqual(requirement.mobs.map((mob) => mob.abilityIds[0]), [...expected]);

@@ -1,15 +1,24 @@
 # PolyDungeon — iterative class skillset drafts
 
-**Status:** **DESIGN_ONLY**, 2026-12-30.  
-This is a working draft for user review, not an approved balance pass. Its proposals are not runtime
-implementations; only the separate provisional prototype in the revision note below is wired.
+**Status:** **DESIGN_ONLY for subclass kits outside the bounded Mage vertical slice**, 2026-12-30.
+The four base automatic attacks are separate live gameplay and each now has focused automated
+verification, including attack/cooldown/kill-XP/save-load. Human manual and final balance acceptance
+remain open.
+
+This is a working draft for user review, not an approved balance pass. Its subclass proposals are not
+runtime implementations; only the separate provisional prototype and the explicitly bounded Mage slice
+below are wired.
 It supplements `PolyDungeon_CLASS_ABILITY_DESIGN.md`; the original 64-ability structure remains
 the counting rule unless the user explicitly approves a change.
 
 > **Revision note (2026-12-30):** a later provisional playtest prototype adds a
 > level-30 +1 effective tier for current-kit abilities and a themed primitive mesh. That prototype
 > does not approve the 16 ascension ideas, their unlock rules, the proposed 50-level cap, or any
-> subclass combat mechanics below. The runtime boundary remains explicit in `PolyDungeon_STATUS.md`.
+> subclass combat mechanics below outside the bounded Mage slice. The runtime boundary remains explicit in `PolyDungeon_STATUS.md`.
+>
+> **Slice boundary:** the live Mage vertical slice uses the deterministic rotation mapping in
+> `PolyDungeon_CLASS_ABILITY_DESIGN.md` section 5. The void-pull/ice-rain/lava-puddle/chain-lightning
+> mapping and the later steam-rotation variant below remain design drafts, not live player abilities.
 
 ## 1. User decisions that override earlier proposals
 
@@ -26,9 +35,10 @@ the counting rule unless the user explicitly approves a change.
 - **Base heroes have one simple automatic attack each.** The attack is unique to the base hero,
   not a collection of Q/R/U abilities. Subclass kits contain the persistent passive, two short
   automatic abilities and one long automatic ultimate. The basic attack is not counted in the 64.
-- **Четыре стихии use the explicit 1 + 2 + 1 mapping:** passive void tightening, short ice rain
-  with slow, short lava puddle with burning DoT, and ultimate chain lightning. The cyclone is the
-  void passive field and pulls enemies toward the area center, never the player.
+- **Superseded Mage mapping:** the earlier passive void tightening / ice rain / lava puddle /
+  chain-lightning proposal is retained only as design history. The bounded runtime slice instead
+  uses the deterministic fire → ice → lightning → void rotation for bolt, nova and convergence;
+  the old cyclone never pulls the player and is not live player content.
 - **Ascension ideas are drafted for review.** The user requested ideas for every subclass;
   mechanics, the unlock rule and the proposed 50-level cap remain unapproved design inputs.
 - All abilities below are automatic. There are no new ability buttons, hotkeys or production
@@ -54,6 +64,12 @@ stack into an unbounded heal. Exact values and caps remain unapproved.
 the nearest eligible enemy, hits enemies in the front arc and applies a small knockback. It has
 no lifesteal and no directional input. All Warrior subclasses use this same simple base attack;
 subclass abilities are separate and are not additional basic attacks.
+
+**Verified base-class slice (2026-12-30):** class selection, automatic targeting, front-arc/AoE
+resolution, knockback, cooldown, kill XP/progression and v2 save/load are covered by automated tests.
+Scene target pools are retained through AoE and projectile flight. Rogue, Mage and Demonologist also
+have focused base-attack regressions. This verifies only authored base attacks; Warrior subclass
+passives/abilities and numeric balance remain design-only.
 
 ## 4. Воин — subclass kit proposals
 
@@ -110,7 +126,7 @@ subclasses do not add another basic attack; their abilities are separate automat
 
 ## 7. Маг — subclass kit proposals
 
-### Четыре стихии — void pull, ice slow, fire DoT and chain lightning
+### Четыре стихии — superseded void pull / ice slow / fire DoT / chain-lightning design
 
 | Slot | ID / name | Automatic behavior |
 |---|---|---|

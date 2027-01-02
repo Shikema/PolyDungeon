@@ -3,6 +3,7 @@
 // DOM-free. Definitions are NOT stored here — only state that changes during play.
 
 import type { Actor, ActorComponents } from './actor.js';
+import { normalizeHeroAbilityComponent } from '../core/hero_abilities.js';
 import type { ProjectileInstance } from '../core/projectile.js';
 import type { RNG } from '../core/rng.js';
 import { createRNG } from '../core/rng.js';
@@ -126,7 +127,9 @@ export function serializeActor(actor: Actor): SerializedActor {
 }
 
 export function deserializeActor(snapshot: SerializedActor): Actor {
-  return cloneJson(snapshot);
+  const actor = cloneJson(snapshot);
+  if (actor.components.heroAbilities) normalizeHeroAbilityComponent(actor.components.heroAbilities);
+  return actor;
 }
 
 export interface SerializedWorld {

@@ -57,6 +57,7 @@ import {
 } from './content/subclass-unlocks.js';
 import {
   SUBCLASS_ENEMY_ABILITIES,
+  SUBCLASS_ENEMY_HAZARD_ABILITIES,
   SUBCLASS_ENEMY_PROJECTILES,
   SUBCLASS_ENEMY_STATUSES,
   SUBCLASS_ENEMY_SUMMON_ACTOR_DEFS,
@@ -71,6 +72,11 @@ import {
 } from './auto-cast.js';
 import { MAP_HERO_ABILITIES } from './content/hero-abilities.js';
 import { HERO_BASIC_ABILITIES, HERO_BASIC_PROJECTILES } from './content/hero-basic-abilities.js';
+import {
+  HERO_ELEMENT_ABILITIES,
+  HERO_ELEMENT_PROJECTILES,
+  HERO_ELEMENT_STATUSES,
+} from './content/hero-elements.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
@@ -233,9 +239,16 @@ export function respawnCanonicalMapActor(world: World, map: MapRuntime, actor: A
 
 function createMapDefinitions(): DefinitionSet {
   const defs = createDefinitionSet();
-  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES]) defs.statuses.register(status);
-  for (const ability of [...MAP_ABILITIES, ...HERO_BASIC_ABILITIES, ...SUBCLASS_ENEMY_ABILITIES]) defs.abilities.register(ability);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) defs.projectiles.register(projectile);
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES]) {
+    defs.statuses.register(status);
+  }
+  for (const ability of [...MAP_ABILITIES, ...HERO_BASIC_ABILITIES, ...SUBCLASS_ENEMY_ABILITIES, ...SUBCLASS_ENEMY_HAZARD_ABILITIES]) {
+    defs.abilities.register(ability);
+  }
+  for (const ability of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(ability);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) {
+    defs.projectiles.register(projectile);
+  }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
@@ -582,7 +595,7 @@ function autoAttack(session: MapSession): boolean {
       }
     }
     if (!target) return false;
-    const accepted = autoCastHeroBasic(autoCast, target.id);
+    const accepted = autoCastHeroBasic(autoCast, target.id, session.targets.map((candidate) => candidate.id));
     session.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }
@@ -606,11 +619,13 @@ function autoAttack(session: MapSession): boolean {
   }
   if (melee) {
     if (session.attackCooldownMs > 0) return false;
-    const accepted = autoCastSlash(autoCast, melee.id);
+    const accepted = autoCastSlash(autoCast, melee.id, session.targets.map((target) => target.id));
     session.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }
-  return session.content.rangedAutoAttack && ranged !== null ? autoCastArcBolt(autoCast, ranged.id) : false;
+  return session.content.rangedAutoAttack && ranged !== null
+    ? autoCastArcBolt(autoCast, ranged.id, session.targets.map((target) => target.id))
+    : false;
 }
 
 /** Resolve map intents through the existing combat pipeline, not a second damage path. */

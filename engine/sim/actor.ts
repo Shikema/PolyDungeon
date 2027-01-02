@@ -3,7 +3,7 @@
 // class/economy/boss-content hard-wiring. Optional capabilities arrive via components.
 
 import type { ActorDef, StatusModifiers } from '../core/definitions.js';
-import type { ActorKind, DamageType, PhaseId, Team } from '../core/types.js';
+import type { ActorKind, DamageType, Element, PhaseId, Team } from '../core/types.js';
 import type { Vec2 } from '../core/math.js';
 import type { LocomotionDef } from '../core/locomotion.js';
 import { createLocomotionDef } from '../core/locomotion.js';
@@ -45,10 +45,14 @@ export interface AbilityCastState {
   completesAtMs: number;
   /** Folded from AbilityDef so the view can show a cue without definitions. */
   animationId?: string;
+  /** Frozen elemental payload for a rotation ability started before save/load. */
+  element?: Element;
   /** Explicit target, when the ability has one. */
   targetId?: string;
   /** Captured ground target or target position at activation. */
   targetPos?: Vec2;
+  /** Scene-owned actor pool captured at activation; absent means the world pool. */
+  targetPool?: string[];
   /** Independent ally chosen for healing/cleanse/buff support at activation. */
   supportTargetId?: string;
 }

@@ -251,6 +251,67 @@ test('AoE and ground targeting affect only valid targets in the area', () => {
   assert.equal(missingPoint.accepted, false);
 });
 
+test('target pools constrain AoE and timed casts across JSON restore', () => {
+  const a = makeRuntime();
+  const second = createActor({ id: 'enemy_2', def: a.defs.actors.get('enemy'), pos: { x: 2.5, y: 0 } });
+  addActor(a.world, second);
+  const aoe = requestAbility(a.world, a.defs, a.sim.pipeline, a.player.id, {
+    abilityId: 'aoe', targetPool: [a.enemy.id],
+  });
+  assert.equal(aoe.accepted, true);
+  assert.equal(a.enemy.hp, 95);
+  assert.equal(second.hp, 100, 'AoE victims outside the captured pool are excluded');
+
+  const timed = requestAbility(a.world, a.defs, a.sim.pipeline, a.player.id, {
+    abilityId: 'heavy', targetId: a.enemy.id, targetPool: [a.enemy.id],
+  });
+  assert.equal(timed.accepted, true);
+  assert.deepEqual(timed.cast?.targetPool, [a.enemy.id]);
+  const restoredWorld = deserializeWorld(serializeWorld(a.world));
+  const restoredSim = createSimulation(restoredWorld, a.sim.pipeline);
+  assert.deepEqual(
+    restoredWorld.actors.get('player')?.components.abilities?.cast?.targetPool,
+    [a.enemy.id],
+  );
+  for (let i = 0; i < 8; i += 1) {
+    stepFixed(a.sim);
+    stepFixed(restoredSim);
+  }
+  assert.equal(a.enemy.hp, 88);
+  assert.equal(second.hp, 100);
+  assert.equal(restoredWorld.actors.get('enemy')?.hp, 88);
+  assert.equal(restoredWorld.actors.get('enemy_2')?.hp, 100);
+  assert.equal(JSON.stringify(serializeWorld(a.world)), JSON.stringify(serializeWorld(restoredWorld)));
+
+  const rejected = makeRuntime();
+  assert.equal(requestAbility(rejected.world, rejected.defs, rejected.sim.pipeline, rejected.player.id, {
+    abilityId: 'heavy', targetId: rejected.enemy.id, targetPool: [rejected.enemy.id],
+  }).accepted, true);
+  rejected.player.components.abilities!.cast!.targetPool = [];
+  for (let i = 0; i < 8; i += 1) stepFixed(rejected.sim);
+  assert.equal(rejected.enemy.hp, 100, 'a target leaving the captured pool cancels the timed hit');
+});
+
+test('self-centred AoE applies the scene pool to its victims', () => {
+  const a = makeRuntime();
+  a.defs.abilities.register({
+    id: 'self_aoe', damageType: 'physical', baseAmount: 5,
+    targeting: 'self', areaOrigin: 'caster', areaRadius: 3, autoCast: true,
+  });
+  a.defs.actors.get('hero').abilityIds!.push('self_aoe');
+  const second = createActor({ id: 'enemy_2', def: a.defs.actors.get('enemy'), pos: { x: 1.5, y: 0 } });
+  const outside = createActor({ id: 'enemy_outside', def: a.defs.actors.get('enemy'), pos: { x: 2.5, y: 0 } });
+  addActor(a.world, second);
+  addActor(a.world, outside);
+  const result = requestAbility(a.world, a.defs, a.sim.pipeline, a.player.id, {
+    abilityId: 'self_aoe', targetPool: [a.enemy.id],
+  });
+  assert.equal(result.accepted, true);
+  assert.equal(a.enemy.hp, 95);
+  assert.equal(second.hp, 100);
+  assert.equal(outside.hp, 100);
+});
+
 test('self ability applies explicit status without inventing damage', () => {
   const { sim, player, events } = makeRuntime();
   act(sim, ['self_buff']);

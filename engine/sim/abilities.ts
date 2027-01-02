@@ -17,7 +17,13 @@ import type { AbilityDef, DefinitionSet } from '../core/definitions.js';
 import type { CombatPipeline } from '../core/combat-contracts.js';
 import type { CombatResult } from '../core/results.js';
 import type { ProjectileInstance } from '../core/projectile.js';
-import { isOwnedSkillAbility, resolveSkillAbilityDef } from '../core/skillset.js';
+import { isOwnedSkillAbility } from '../core/skillset.js';
+import {
+  abilityRegistryForActor,
+  advanceHeroElementRotation,
+  heroElementRotationChoice,
+  resolveHeroAbilityDef,
+} from './hero-elements.js';
 import { damageEvent, healEvent, statusApplyEvent, statusRemoveEvent } from '../core/events.js';
 import { projectileDefinitionForAbility, spawnProjectile } from './projectiles.js';
 import { clamp, dist, type Vec2 } from '../core/math.js';
@@ -66,8 +72,10 @@ function cloneCast(cast: AbilityCastState): AbilityCastState {
     startedAtMs: cast.startedAtMs,
     completesAtMs: cast.completesAtMs,
     ...(cast.animationId !== undefined ? { animationId: cast.animationId } : {}),
+    ...(cast.element !== undefined ? { element: cast.element } : {}),
     ...(cast.targetId !== undefined ? { targetId: cast.targetId } : {}),
     ...(cast.targetPos !== undefined ? { targetPos: { ...cast.targetPos } } : {}),
+    ...(cast.targetPool !== undefined ? { targetPool: [...cast.targetPool] } : {}),
     ...(cast.supportTargetId !== undefined ? { supportTargetId: cast.supportTargetId } : {}),
   };
 }
@@ -78,6 +86,7 @@ function normalizeAction(input: AbilityActionInput): AbilityAction {
     abilityId: input.abilityId,
     ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
     ...(input.targetPos !== undefined ? { targetPos: { ...input.targetPos } } : {}),
+    ...(input.targetPool !== undefined ? { targetPool: [...input.targetPool] } : {}),
   };
 }
 
@@ -151,6 +160,10 @@ function eligible(caster: Actor, target: Actor, mode: NonNullable<AbilityDef['ta
   return true;
 }
 
+function inTargetPool(pool: readonly string[] | undefined, actor: Actor): boolean {
+  return pool === undefined || pool.includes(actor.id);
+}
+
 function finitePoint(point: Vec2 | undefined): point is Vec2 {
   return point !== undefined && Number.isFinite(point.x) && Number.isFinite(point.y);
 }
@@ -200,6 +213,7 @@ function selectPrimary(
     if (!target || !isAlive(target)) return { ok: false, reason: `target '${request.targetId}' is not alive` };
     if (target.id === caster.id) return { ok: false, reason: 'ability requires another actor as target' };
     if (!eligible(caster, target, mode)) return { ok: false, reason: 'target is not a valid enemy' };
+    if (!inTargetPool(request.targetPool, target)) return { ok: false, reason: 'target is outside the requested target pool' };
     if (!inRange(world, caster, def, target.pos, target.radius)) return { ok: false, reason: 'target is out of range' };
     if (!hasLineOfSight(world, def, caster.pos, target.pos)) return { ok: false, reason: 'line of sight is blocked' };
     return { ok: true, target, pos: { ...target.pos } };
@@ -208,7 +222,7 @@ function selectPrimary(
   let best: Actor | null = null;
   let bestDistance = Infinity;
   for (const candidate of world.actors.values()) {
-    if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
+    if (!isAlive(candidate) || !eligible(caster, candidate, mode) || !inTargetPool(request.targetPool, candidate)) continue;
     const distance = dist(caster.pos, candidate.pos);
     if (!inRange(world, caster, def, candidate.pos, candidate.radius)) continue;
     if (!hasLineOfSight(world, def, caster.pos, candidate.pos)) continue;
@@ -352,6 +366,8 @@ function castTargetsStillValid(world: World, caster: Actor, def: AbilityDef, cas
     const target = world.actors.get(cast.targetId);
     if (!target || !isAlive(target)) return false;
   }
+  const primary = cast.targetId ? world.actors.get(cast.targetId) : undefined;
+  if (primary && def.targeting !== 'self' && !inTargetPool(cast.targetPool, primary)) return false;
   if (def.range === undefined && def.requireLineOfSight !== true) return true;
   const center = cast.targetId ? world.actors.get(cast.targetId)?.pos : cast.targetPos;
   if (!center) return false;
@@ -382,14 +398,14 @@ function effectTargets(
     // separately by resolveCasterSupport.
     const targets: Actor[] = [];
     for (const candidate of world.actors.values()) {
-      if (!isAlive(candidate) || !opposing(caster, candidate)) continue;
+      if (!isAlive(candidate) || !opposing(caster, candidate) || !inTargetPool(cast.targetPool, candidate)) continue;
       if (dist(caster.pos, candidate.pos) <= radius + candidate.radius) targets.push(candidate);
     }
     return targets;
   }
 
   const primary = cast.targetId ? world.actors.get(cast.targetId) : undefined;
-  if (cast.targetId && (!primary || !isAlive(primary))) return [];
+  if (cast.targetId && (!primary || !isAlive(primary) || !inTargetPool(cast.targetPool, primary))) return [];
   const center = def.areaOrigin === 'caster'
     ? { ...caster.pos }
     : primary?.pos ?? cast.targetPos;
@@ -403,7 +419,7 @@ function effectTargets(
     let best: Actor | null = null;
     let bestDistance = Infinity;
     for (const candidate of world.actors.values()) {
-      if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
+      if (!isAlive(candidate) || !eligible(caster, candidate, mode) || !inTargetPool(cast.targetPool, candidate)) continue;
       const d = dist(center, candidate.pos);
       if (d < bestDistance) {
         best = candidate;
@@ -415,7 +431,7 @@ function effectTargets(
 
   const targets: Actor[] = [];
   for (const candidate of world.actors.values()) {
-    if (!isAlive(candidate) || !eligible(caster, candidate, mode)) continue;
+    if (!isAlive(candidate) || !eligible(caster, candidate, mode) || !inTargetPool(cast.targetPool, candidate)) continue;
     if (dist(center, candidate.pos) <= radius + candidate.radius) targets.push(candidate);
   }
   if (def.arcDeg !== undefined && def.arcDeg < 360) {
@@ -472,6 +488,8 @@ function resolveCast(
   caster: Actor,
   def: AbilityDef,
   cast: AbilityCastState,
+  includeActivationPayload = true,
+  abilityRegistry: 'hero' | 'abilities' = 'abilities',
 ): CastResolution {
   if (!castTargetsStillValid(world, caster, def, cast)) return { results: [] };
   const results: CombatResult[] = [];
@@ -544,11 +562,36 @@ function resolveCast(
     })));
   };
 
+  if (def.directSequence?.length) {
+    for (const abilityId of def.directSequence) {
+      const wave = abilityRegistry === 'hero'
+        ? defs.heroCombatAbilities.tryGet(abilityId)
+        : defs.abilities.tryGet(abilityId);
+      if (!wave) continue;
+      const resolution = resolveCast(world, defs, pipeline, caster, {
+        ...wave,
+        id: def.id,
+        directSequence: undefined,
+        autoCast: false,
+      }, cast, false, abilityRegistry);
+      results.push(...resolution.results);
+    }
+    if (includeActivationPayload) {
+      resolveSupport();
+      resolveSummons();
+      resolveSelfDamage();
+    }
+    return { results };
+  }
+
   if (def.attackType === 'projectile') {
+    // directSequence is deliberately a direct-hit sequence. Projectiles have
+    // their own later impact lifecycle and cannot be nested as instant waves.
+    if (!includeActivationPayload) return { results: [] };
     const projectileDef = projectileDefinitionForAbility(defs, def);
     if (!projectileDef || !cast.targetPos) return { results: [] };
     const targetPos = cast.targetId ? world.actors.get(cast.targetId)?.pos ?? cast.targetPos : cast.targetPos;
-    const projectile = spawnProjectile(world, projectileDef, def, caster, targetPos);
+    const projectile = spawnProjectile(world, projectileDef, def, caster, targetPos, cast.targetPool);
     // Projectile hits retain their own status/pull payload. Caster support and
     // summons still belong to the activation, not to a later projectile impact.
     resolveSupport();
@@ -607,9 +650,11 @@ function resolveCast(
       });
     }
   }
-  resolveSupport();
-  resolveSummons();
-  resolveSelfDamage();
+  if (includeActivationPayload) {
+    resolveSupport();
+    resolveSummons();
+    resolveSelfDamage();
+  }
   return { results };
 }
 
@@ -650,7 +695,9 @@ export function requestAbility(
   if (!isAlive(actor)) return rejected(actorId, abilityId, 'actor is dead');
   if (isStunned(actor)) return rejected(actorId, abilityId, 'actor is stunned');
 
-  const def = resolveSkillAbilityDef(defs, actor, abilityId);
+  const rotationChoice = heroElementRotationChoice(defs, actor, abilityId);
+  const abilityRegistry = abilityRegistryForActor(defs, actor, abilityId);
+  const def = resolveHeroAbilityDef(defs, actor, abilityId, rotationChoice?.element);
   if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
   if (def.isExecution) {
     return rejected(actorId, abilityId, 'execution requires an explicit ExecuteEvent context');
@@ -658,13 +705,15 @@ export function requestAbility(
   if (def.attackType === 'projectile' && !projectileDefinitionForAbility(defs, def)) {
     return rejected(actorId, abilityId, `unknown projectile '${def.projectileId ?? ''}'`);
   }
-  // An absent actor ability list is backward-compatible/open for generic actors;
-  // an explicitly supplied list is authoritative.
+  const heroAccess = heroAbilityAccess(defs, actor, abilityId);
+  // A hero binding is an additional allow-list boundary. In particular, the
+  // map player's static basic-attack list must not reject current class kits.
+  // Generic actors without a hero binding retain their explicit list unchanged.
   const actorDef = defs.actors.tryGet(actor.defId);
-  if (actorDef?.abilityIds && !actorDef.abilityIds.includes(abilityId) && !isOwnedSkillAbility(defs, actor, abilityId)) {
+  if (!heroAccess && actorDef?.abilityIds
+    && !actorDef.abilityIds.includes(abilityId) && !isOwnedSkillAbility(defs, actor, abilityId)) {
     return rejected(actorId, abilityId, `actor '${actorId}' cannot use '${abilityId}'`);
   }
-  const heroAccess = heroAbilityAccess(defs, actor, abilityId);
   if (heroAccess && !heroAccess.allowed) return rejected(actorId, abilityId, heroAccess.reason ?? 'hero ability is not active');
   if (actor.components.abilities?.cast) return rejected(actorId, abilityId, 'cast already in progress');
   const now = world.timeMs;
@@ -688,8 +737,10 @@ export function requestAbility(
     startedAtMs: now,
     completesAtMs: now + (def.castTimeMs ?? 0),
     ...(def.animationId !== undefined ? { animationId: def.animationId } : {}),
+    ...(rotationChoice ? { element: rotationChoice.element } : {}),
     ...(selected.target !== null ? { targetId: selected.target.id } : {}),
     targetPos: { ...selected.pos },
+    ...(normalizedRequest.targetPool !== undefined ? { targetPool: [...normalizedRequest.targetPool] } : {}),
     ...(supportTarget ? { supportTargetId: supportTarget.id } : {}),
   };
 
@@ -698,7 +749,7 @@ export function requestAbility(
   component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
   rememberEnemyAbilityCast(actor, abilityId, now);
   if ((def.castTimeMs ?? 0) <= 0) {
-    const resolution = resolveCast(world, defs, pipeline, actor, def, cast);
+    const resolution = resolveCast(world, defs, pipeline, actor, def, cast, true, abilityRegistry);
     return withHeroAbilityFeedback(defs, actor, { actorId, abilityId, accepted: true, ...resolution }, now);
   }
   component.cast = cast;
@@ -725,13 +776,15 @@ export function requestAutoCast(
 ): AbilityActivationResult {
   const abilityId = typeof input === 'string' ? input : input.abilityId;
   const actor = world.actors.get(actorId);
-  const def = actor ? resolveSkillAbilityDef(defs, actor, abilityId) : defs.abilities.tryGet(abilityId);
+  const def = actor ? resolveHeroAbilityDef(defs, actor, abilityId) : defs.abilities.tryGet(abilityId);
   if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
   const ownedAutomatic = actor !== undefined && isOwnedSkillAbility(defs, actor, abilityId);
   if (def.autoCast !== true && !ownedAutomatic) {
     return rejected(actorId, abilityId, `ability '${abilityId}' is not configured for automatic casting`);
   }
-  return requestAbility(world, defs, pipeline, actorId, input);
+  const result = requestAbility(world, defs, pipeline, actorId, input);
+  if (result.accepted && actor) advanceHeroElementRotation(actor, defs, abilityId);
+  return result;
 }
 
 /** Convenience API for simulation/adapters that already own a Simulation. */
@@ -766,10 +819,13 @@ export function tickAbilityCasts(
     if (world.timeMs + 1e-9 < cast.completesAtMs) continue;
     cancelAbilityCast(actor);
     const actorDef = world.actors.get(actor.id);
-    const def = actorDef ? resolveSkillAbilityDef(defs, actorDef, cast.abilityId) : defs.abilities.tryGet(cast.abilityId);
+    const def = actorDef
+      ? resolveHeroAbilityDef(defs, actorDef, cast.abilityId, cast.element)
+      : defs.abilities.tryGet(cast.abilityId);
     if (!def || def.isExecution) continue;
     faceCastTarget(world, actor, def, cast);
-    const resolution = resolveCast(world, defs, pipeline, actor, def, cast);
+    const abilityRegistry = actorDef ? abilityRegistryForActor(defs, actorDef, cast.abilityId) : 'abilities';
+    const resolution = resolveCast(world, defs, pipeline, actor, def, cast, true, abilityRegistry);
     resolutions.push({ actorId: actor.id, abilityId: cast.abilityId, ...resolution });
   }
   return resolutions;

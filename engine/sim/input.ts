@@ -12,6 +12,8 @@ export interface AbilityAction {
   targetId?: string;
   /** Ground target for `point` abilities, in world coordinates. */
   targetPos?: Vec2;
+  /** Optional scene-owned actor pool. When present, only these actors are eligible. */
+  targetPool?: readonly string[];
 }
 
 export type AbilityActionInput = string | AbilityAction;
