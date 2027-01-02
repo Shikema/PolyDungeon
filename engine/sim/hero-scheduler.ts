@@ -34,6 +34,7 @@ import {
   resetHeroProgressionForSubclass,
   syncHeroProgression,
 } from './hero-progression.js';
+import { resolveHeroAbilityDef } from './hero-elements.js';
 
 export type HeroScheduleStatus =
   | 'ready'
@@ -248,13 +249,18 @@ function compareBindings(a: HeroAbilityDefinition, b: HeroAbilityDefinition): nu
     || a.abilityId.localeCompare(b.abilityId);
 }
 
-function syntheticDefinition(binding: HeroAbilityDefinition, registered?: AbilityDef): AbilityDef {
-  if (registered) {
+function syntheticDefinition(
+  binding: HeroAbilityDefinition,
+  registered?: AbilityDef,
+  resolved?: AbilityDef,
+): AbilityDef {
+  const source = resolved ?? registered;
+  if (source) {
     return {
-      ...registered,
-      targeting: binding.targeting ?? registered.targeting,
-      range: binding.range ?? registered.range,
-      requireLineOfSight: binding.requireLineOfSight ?? registered.requireLineOfSight,
+      ...source,
+      targeting: binding.targeting ?? source.targeting,
+      range: binding.range ?? source.range,
+      requireLineOfSight: binding.requireLineOfSight ?? source.requireLineOfSight,
     };
   }
   return {
@@ -313,8 +319,10 @@ function planBinding(
   actor: Actor,
   binding: HeroAbilityDefinition,
 ): HeroAbilityPlanEntry {
-  const registered = defs.abilities.tryGet(binding.abilityId);
-  const def = syntheticDefinition(binding, registered);
+  const registered = binding.combat === false ? undefined
+    : defs.heroCombatAbilities.tryGet(binding.abilityId) ?? defs.abilities.tryGet(binding.abilityId);
+  const resolved = binding.combat === false ? undefined : resolveHeroAbilityDef(defs, actor, binding.abilityId);
+  const def = syntheticDefinition(binding, registered, resolved);
   const trigger = binding.trigger ?? { when: def.targeting === 'self' ? 'always' : 'targetInRange' };
   const selected = resolvePlanTarget(world, actor, def, trigger);
   const input = planInput(def, selected);

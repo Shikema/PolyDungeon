@@ -11,6 +11,9 @@ import {
   type MapSession,
 } from '../../game/map-session.js';
 import { applyHeroClassToSession } from '../../game/hero-session.js';
+import { createField, stepField } from '../../game/field.js';
+import { heroBasicAbilityId } from '../../game/auto-cast.js';
+import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { HERO_BASIC_ABILITIES } from '../../game/content/hero-basic-abilities.js';
 import type { HeroClassId } from '../../engine/core/hero_abilities.js';
 
@@ -68,6 +71,231 @@ test('warrior cleave hits the front arc and knocks back, while rogue resolves tw
   const rogue = heroWithTarget('rogue');
   stepMapSession(rogue.session, []);
   assert.equal(rogue.target.hp, 172, 'two 14-damage direct hits resolve through the combat pipeline');
+});
+
+test('Warrior cleave hits every valid front target, knocks back, does not heal, and restores cooldown/class on load', () => {
+  const { session, target: nearest } = heroWithTarget('warrior', 1.4);
+  nearest.maxHp = 200;
+  nearest.hp = 200;
+  const player = session.player;
+  player.hp = player.maxHp - 10;
+
+  const addTarget = (id: string, x: number): Actor => {
+    const def = {
+      id: `${id}_def`, kind: 'enemy' as const, team: 'enemy' as const,
+      maxHp: 200, radius: 0.2, speed: 0,
+    };
+    session.defs.actors.register(def);
+    const actor = createActor({ id, def, pos: { x, y: 0 } });
+    addCanonicalMapActor(session.main.world, session.main.map, actor);
+    registerMapTarget(session, actor);
+    return actor;
+  };
+  const second = addTarget('war-front-second', 2.0);
+  const rear = addTarget('war-rear', -1.8);
+
+  stepMapSession(session, []);
+  assert.deepEqual(
+    (session.world.knockbacks ?? []).map((knockback) => knockback.targetId).sort(),
+    [nearest.id, second.id].sort(),
+  );
+  assert.equal(nearest.hp, 170);
+  assert.equal(second.hp, 170);
+  assert.equal(rear.hp, 200, 'an enemy behind the hero is outside the front arc');
+  assert.equal(player.hp, player.maxHp - 10, 'basic cleave has no lifesteal');
+  assert.ok(session.attackCooldownMs > 0);
+  const hpAfterCleave = nearest.hp;
+  stepMapSession(session, []);
+  assert.equal(nearest.hp, hpAfterCleave, 'the basic-attack cooldown prevents an immediate second hit');
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'warrior');
+  assert.equal(restored.attackCooldownMs, session.attackCooldownMs);
+  assert.equal(heroBasicAbilityId(restored.player), 'war_basic_cleave');
+});
+
+test('Warrior automatic cleave does not damage actors outside the map target pool', () => {
+  const { session, target } = heroWithTarget('warrior');
+  const def = {
+    id: 'unregistered_enemy_def', kind: 'enemy' as const, team: 'enemy' as const,
+    maxHp: 200, radius: 0.2, speed: 0,
+  };
+  session.defs.actors.register(def);
+  const outsidePool = createActor({ id: 'unregistered_enemy', def, pos: { x: 1.8, y: 0 } });
+  addCanonicalMapActor(session.main.world, session.main.map, outsidePool);
+
+  stepMapSession(session, []);
+  assert.equal(target.hp, 170);
+  assert.equal(outsidePool.hp, 200, 'AoE resolution uses the same scene pool as target selection');
+});
+
+test('target pool filters automatic primary selection and rejects explicit outside targets', () => {
+  const { session, target } = heroWithTarget('warrior', 2);
+  const def = {
+    id: 'closer_outside_pool_def', kind: 'enemy' as const, team: 'enemy' as const,
+    maxHp: 200, radius: 0.2, speed: 0,
+  };
+  session.defs.actors.register(def);
+  const outsidePool = createActor({ id: 'closer_outside_pool', def, pos: { x: 1, y: 0 } });
+  addCanonicalMapActor(session.main.world, session.main.map, outsidePool);
+
+  const selected = requestAutoCast(session.world, session.defs, session.pipe, session.player.id, {
+    abilityId: 'war_basic_cleave', targetPool: [target.id],
+  });
+  assert.equal(selected.accepted, true);
+  assert.equal(target.hp, 170);
+  assert.equal(outsidePool.hp, 200, 'the closer out-of-pool actor is not selected');
+
+  session.player.components.abilities!.cooldowns = {};
+  const rejected = requestAutoCast(session.world, session.defs, session.pipe, session.player.id, {
+    abilityId: 'war_basic_cleave', targetId: outsidePool.id, targetPool: [target.id],
+  });
+  assert.equal(rejected.accepted, false);
+  assert.match(rejected.reason ?? '', /target pool/);
+});
+
+test('Warrior cleave leaves a dormant field boss untouched while hitting the eligible dummy', () => {
+  const field = createField();
+  applyHeroClassToSession(field as unknown as MapSession, 'warrior');
+  const dummy = field.targets.find((actor) => actor !== field.boss)!;
+  field.player.pos = { x: 0, y: 0 };
+  dummy.pos = { x: 1.5, y: 0 };
+  dummy.speed = 0;
+  field.boss.pos = { x: 1.8, y: 0.4 };
+
+  stepField(field, []);
+  assert.equal(field.fight.armed, false);
+  assert.equal(dummy.hp, 30);
+  assert.equal(field.boss.hp, field.boss.maxHp);
+});
+
+test('Warrior cleave kills feed base-class progression and survive save/load', () => {
+  const { session, target } = heroWithTarget('warrior');
+  target.hp = 30;
+  stepMapSession(session, []);
+  assert.equal(target.hp, 0);
+  assert.equal(target.alive, false);
+  const progression = session.player.components.heroProgression;
+  assert.equal(progression?.heroClass, 'warrior');
+  assert.equal(progression?.level, 2);
+  assert.equal(progression?.xp, 1);
+  assert.deepEqual(progression?.pendingStatChoices, []);
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'warrior');
+  assert.equal(restored.player.components.heroProgression?.level, 2);
+  assert.equal(restored.player.components.heroProgression?.xp, 1);
+  assert.equal(heroBasicAbilityId(restored.player), 'war_basic_cleave');
+});
+
+test('Rogue automatic dual slash preserves two-hit damage, cooldown and save/load', () => {
+  const { session, target } = heroWithTarget('rogue');
+  stepMapSession(session, []);
+  assert.equal(target.hp, 172, 'two 14-damage hits resolve through the automatic attack');
+  assert.equal(session.player.components.heroAbilities?.lastActivation?.abilityId, 'rog_basic_dual_slash');
+  assert.ok(session.attackCooldownMs > 0);
+  const hpAfterSlash = target.hp;
+  stepMapSession(session, []);
+  assert.equal(target.hp, hpAfterSlash, 'the rogue cooldown prevents an immediate second volley');
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  const restoredTarget = restored.targets.find((actor) => actor.id === target.id)!;
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'rogue');
+  assert.equal(restored.attackCooldownMs, session.attackCooldownMs);
+  assert.equal(heroBasicAbilityId(restored.player), 'rog_basic_dual_slash');
+  assert.equal(restoredTarget.hp, hpAfterSlash);
+});
+
+test('Rogue dual slash kills feed base-class progression and survive save/load', () => {
+  const { session, target } = heroWithTarget('rogue');
+  target.hp = 28;
+  stepMapSession(session, []);
+  assert.equal(target.hp, 0);
+  assert.equal(target.alive, false);
+  assert.equal(session.player.components.heroProgression?.level, 2);
+  assert.equal(session.player.components.heroProgression?.xp, 1);
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'rogue');
+  assert.equal(restored.player.components.heroProgression?.level, 2);
+  assert.equal(restored.player.components.heroProgression?.xp, 1);
+  assert.equal(heroBasicAbilityId(restored.player), 'rog_basic_dual_slash');
+});
+
+test('Demonologist automatic claw preserves cursed damage, no status/lifesteal, cooldown and save/load', () => {
+  const { session, target } = heroWithTarget('demonologist');
+  const playerHp = session.player.hp;
+  stepMapSession(session, []);
+  assert.equal(target.hp, 176);
+  assert.equal(HERO_BASIC_ABILITIES.find((ability) => ability.id === 'dem_basic_demon_claw')?.damageType, 'cursed');
+  assert.equal(target.components.statuses?.length ?? 0, 0, 'the base claw does not apply a status');
+  assert.equal(session.player.hp, playerHp, 'the base claw has no lifesteal');
+  assert.equal(session.player.components.heroAbilities?.lastActivation?.abilityId, 'dem_basic_demon_claw');
+  assert.ok(session.attackCooldownMs > 0);
+  const hpAfterClaw = target.hp;
+  stepMapSession(session, []);
+  assert.equal(target.hp, hpAfterClaw, 'the demonologist cooldown prevents an immediate second claw');
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  const restoredTarget = restored.targets.find((actor) => actor.id === target.id)!;
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'demonologist');
+  assert.equal(restored.attackCooldownMs, session.attackCooldownMs);
+  assert.equal(heroBasicAbilityId(restored.player), 'dem_basic_demon_claw');
+  assert.equal(restoredTarget.hp, hpAfterClaw);
+});
+
+test('Demonologist claw kills feed base-class progression and survive save/load', () => {
+  const { session, target } = heroWithTarget('demonologist');
+  target.hp = 24;
+  stepMapSession(session, []);
+  assert.equal(target.hp, 0);
+  assert.equal(target.alive, false);
+  assert.equal(session.player.components.heroProgression?.level, 2);
+  assert.equal(session.player.components.heroProgression?.xp, 1);
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'demonologist');
+  assert.equal(restored.player.components.heroProgression?.level, 2);
+  assert.equal(restored.player.components.heroProgression?.xp, 1);
+  assert.equal(heroBasicAbilityId(restored.player), 'dem_basic_demon_claw');
+});
+
+test('automatic projectiles retain the scene target pool while travelling', () => {
+  const { session, target } = heroWithTarget('mage', 5);
+  const def = {
+    id: 'projectile_outside_pool_def', kind: 'enemy' as const, team: 'enemy' as const,
+    maxHp: 200, radius: 0.2, speed: 0,
+  };
+  session.defs.actors.register(def);
+  const outsidePool = createActor({ id: 'projectile_outside_pool', def, pos: { x: 2, y: 0 } });
+  addCanonicalMapActor(session.main.world, session.main.map, outsidePool);
+
+  stepMapSession(session, []);
+  assert.deepEqual(session.world.projectiles?.[0]?.targetPool, [target.id]);
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  const restoredTarget = restored.targets.find((actor) => actor.id === target.id)!;
+  const restoredOutside = restored.world.actors.get(outsidePool.id)!;
+  assert.deepEqual(restored.world.projectiles?.[0]?.targetPool, [target.id]);
+
+  for (let step = 0; step < 23; step += 1) stepMapSession(restored, []);
+  assert.equal(restoredTarget.hp, 184, 'the eligible target is eventually hit after restore');
+  assert.equal(restoredOutside.hp, 200, 'an actor outside the pool cannot intercept the shot');
+});
+
+test('Mage basic bolt kills feed base-class progression and survive save/load', () => {
+  const { session, target } = heroWithTarget('mage', 5);
+  target.hp = 16;
+  for (let step = 0; step < 30 && target.alive; step += 1) stepMapSession(session, []);
+  assert.equal(target.hp, 0);
+  assert.equal(target.alive, false);
+  assert.equal(session.player.components.heroProgression?.level, 2);
+  assert.equal(session.player.components.heroProgression?.xp, 1);
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.equal(restored.player.components.heroAbilities?.heroClass, 'mage');
+  assert.equal(restored.player.components.heroProgression?.level, 2);
+  assert.equal(restored.player.components.heroProgression?.xp, 1);
+  assert.equal(heroBasicAbilityId(restored.player), 'mag_basic_arcane_bolt');
 });
 
 test('a hero cannot use another class basic attack through the actor allow-list', () => {

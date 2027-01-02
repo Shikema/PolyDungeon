@@ -294,6 +294,21 @@ export interface AbilityDef {
   summonCap?: number;
   /** Optional buffs applied to actors created by `summon`. */
   summonStatusIds?: string[];
+  /**
+   * Optional deterministic hero rotation. When `rotationVariants` is present its
+   * entries correspond to fire, ice, lightning and void, in that order. The base
+   * ability id remains the ownership/cooldown/access identity; only its combat
+   * payload changes. An advance-only rotation (for example a fixed four-wave
+   * ultimate) may omit the variant list.
+   */
+  rotation?: 'four-elements';
+  rotationVariants?: readonly string[];
+  /**
+   * Optional fixed sequence of direct-hit ability definitions. Each referenced
+   * definition is resolved through the same combat-event pipeline, in array order.
+   * This is content data, not a player input sequence or a new control.
+   */
+  directSequence?: readonly string[];
 }
 
 const ABILITY_TARGET_MODES: readonly AbilityTargetMode[] = ['self', 'nearestEnemy', 'nearest', 'point'];
@@ -467,6 +482,19 @@ export function validateAbilityDef(def: unknown): string[] {
         errs.push(...validateSummonCap(spec.summonCap, `summon[${index}].summonCap`));
       });
     }
+  }
+  if (d.rotation !== undefined && d.rotation !== 'four-elements') {
+    errs.push("rotation must be 'four-elements' when present");
+  }
+  for (const key of ['rotationVariants', 'directSequence'] as const) {
+    const value = d[key];
+    if (value !== undefined && (!Array.isArray(value) || value.length === 0
+      || value.some((id) => typeof id !== 'string' || id.length === 0))) {
+      errs.push(`${key} must be a non-empty array of ability ids when present`);
+    }
+  }
+  if (d.rotation === 'four-elements' && Array.isArray(d.rotationVariants) && d.rotationVariants.length !== 4) {
+    errs.push('four-elements rotationVariants must contain exactly four ability ids');
   }
   return errs;
 }
@@ -1414,6 +1442,8 @@ export function validateBossPatternDef(def: unknown): string[] {
 export interface DefinitionSet {
   statuses: Registry<StatusDef>;
   abilities: Registry<AbilityDef>;
+  /** Player hero combat definitions, separate from enemy adaptations with the same kit ids. */
+  heroCombatAbilities: Registry<AbilityDef>;
   /** Immutable projectile motion/collision definitions, separate from abilities. */
   projectiles: Registry<ProjectileDef>;
   /** Owned-skill level data and authored synergy recipes. */
@@ -1441,6 +1471,7 @@ const wrap = (fn: (def: unknown) => string[]) =>
 export function createDefinitionSet(): DefinitionSet {
   const statuses = new Registry<StatusDef>(wrap(validateStatusDef));
   const abilities = new Registry<AbilityDef>(wrap(validateAbilityDef));
+  const heroCombatAbilities = new Registry<AbilityDef>(wrap(validateAbilityDef));
   const projectiles = new Registry<ProjectileDef>(wrap(validateProjectileDef));
   const skills = new Registry<SkillProgressionDef>(wrap(validateSkillProgressionDef));
   const synergies = new Registry<SkillSynergyDef>(wrap(validateSkillSynergyDef));
@@ -1452,6 +1483,7 @@ export function createDefinitionSet(): DefinitionSet {
   return {
     statuses,
     abilities,
+    heroCombatAbilities,
     projectiles,
     skills,
     synergies,
@@ -1472,7 +1504,8 @@ export function createDefinitionSet(): DefinitionSet {
           if (!binding || typeof binding.abilityId !== 'string') continue;
           // Metadata-only kits deliberately have no combat AbilityDef yet. Legacy
           // bindings and combat-enabled bindings must resolve one.
-          if (binding.combat !== false && !abilities.has(binding.abilityId)) {
+          if (binding.combat !== false
+            && !this.heroCombatAbilities.has(binding.abilityId) && !abilities.has(binding.abilityId)) {
             errs.push(`hero binding '${binding.heroId}' references missing ability '${binding.abilityId}'`);
           }
           if (binding.kitId) {
@@ -1519,33 +1552,43 @@ export function createDefinitionSet(): DefinitionSet {
         if (!kit) errs.push(`actor '${actor.id}' references missing hero kit '${actor.hero.subclassId}'`);
         else if (kit.hero !== actor.hero.heroClass) errs.push(`actor '${actor.id}' hero class does not match kit '${kit.id}'`);
       }
-      // ability → statuses (target, caster, cleanse, consume, and summon buffs)
-      errs.push(
-        ...abilities.checkRefs(
-          (a) => [
-            ...(a.appliesStatusIds ?? []),
-            ...(a.selfStatusIds ?? []),
-            ...(a.cleanseStatusIds ?? []),
-            ...(a.removeStatusIds ?? []),
-            ...(a.summonStatusIds ?? []),
-          ],
-          statuses as unknown as Registry<{ id: string }>,
-        ),
-      );
-      // ability → summoned actor definitions
-      errs.push(
-        ...abilities.checkRefs(
-          (a) => (a.summon ?? []).map((spec) => spec.defId),
-          actors as unknown as Registry<{ id: string }>,
-        ),
-      );
-      // ability → projectile motion/collision definition
-      errs.push(
-        ...abilities.checkRefs(
-          (a) => (a.attackType === 'projectile' && a.projectileId ? [a.projectileId] : []),
-          projectiles as unknown as Registry<{ id: string }>,
-        ),
-      );
+      for (const registry of [abilities, this.heroCombatAbilities]) {
+        // ability → statuses (target, caster, cleanse, consume, and summon buffs)
+        errs.push(
+          ...registry.checkRefs(
+            (a) => [
+              ...(a.appliesStatusIds ?? []),
+              ...(a.selfStatusIds ?? []),
+              ...(a.cleanseStatusIds ?? []),
+              ...(a.removeStatusIds ?? []),
+              ...(a.summonStatusIds ?? []),
+            ],
+            statuses as unknown as Registry<{ id: string }>,
+          ),
+        );
+        // ability → summoned actor definitions
+        errs.push(
+          ...registry.checkRefs(
+            (a) => (a.summon ?? []).map((spec) => spec.defId),
+            actors as unknown as Registry<{ id: string }>,
+          ),
+        );
+        // ability → projectile motion/collision definition
+        errs.push(
+          ...registry.checkRefs(
+            (a) => (a.attackType === 'projectile' && a.projectileId ? [a.projectileId] : []),
+            projectiles as unknown as Registry<{ id: string }>,
+          ),
+        );
+        // Rotation and fixed direct-hit sequences are internal ability references,
+        // not entries in the player acquisition catalog.
+        errs.push(
+          ...registry.checkRefs(
+            (a) => [...(a.rotationVariants ?? []), ...(a.directSequence ?? [])],
+            registry as unknown as Registry<{ id: string }>,
+          ),
+        );
+      }
       // owned skill → ability; synergy inputs/results → owned skills and ability
       errs.push(
         ...skills.checkRefs((s) => (s.abilityId ? [s.abilityId] : []), abilities as unknown as Registry<{ id: string }>),

@@ -73,24 +73,26 @@ export function syncSlashAutoCastCooldown(ctx: AutoCastContext): number {
  * pool rules (dormant boss, summons, scene targets); this function owns cooldown
  * and the common ability/combat pipeline.
  */
-export function autoCastSlash(ctx: AutoCastContext, targetId: string): boolean {
+export function autoCastSlash(ctx: AutoCastContext, targetId: string, targetPool?: readonly string[]): boolean {
   const remaining = syncSlashAutoCastCooldown(ctx);
   if (remaining > 0) return false;
 
   const result = requestAutoCast(ctx.world, ctx.defs, ctx.pipe, ctx.player.id, {
     abilityId: SLASH_ID,
     targetId,
+    ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
   });
   ctx.attackCooldownMs = abilityCooldownRemaining(ctx.player, SLASH_ID, ctx.world.timeMs);
   return result.accepted;
 }
 
 /** Automatic ranged attack uses its own absolute runtime cooldown, never a UI action. */
-export function autoCastArcBolt(ctx: AutoCastContext, targetId: string): boolean {
+export function autoCastArcBolt(ctx: AutoCastContext, targetId: string, targetPool?: readonly string[]): boolean {
   if (abilityCooldownRemaining(ctx.player, ARC_BOLT_ID, ctx.world.timeMs) > 0) return false;
   const result = requestAutoCast(ctx.world, ctx.defs, ctx.pipe, ctx.player.id, {
     abilityId: ARC_BOLT_ID,
     targetId,
+    ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
   });
   return result.accepted;
 }
@@ -105,7 +107,7 @@ export function heroBasicAbilityId(player: Actor): string | undefined {
  * Automatic class-specific basic attack. Runtime absolute cooldowns are authoritative;
  * the legacy remaining-time mirror is updated only for save/HUD compatibility.
  */
-export function autoCastHeroBasic(ctx: AutoCastContext, targetId: string): boolean {
+export function autoCastHeroBasic(ctx: AutoCastContext, targetId: string, targetPool?: readonly string[]): boolean {
   const abilityId = heroBasicAbilityId(ctx.player);
   if (!abilityId) return false;
   const remaining = syncAutoCastCooldown(ctx, abilityId);
@@ -113,6 +115,7 @@ export function autoCastHeroBasic(ctx: AutoCastContext, targetId: string): boole
   const result = requestAutoCast(ctx.world, ctx.defs, ctx.pipe, ctx.player.id, {
     abilityId,
     targetId,
+    ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
   });
   ctx.attackCooldownMs = abilityCooldownRemaining(ctx.player, abilityId, ctx.world.timeMs);
   return result.accepted;

@@ -32,6 +32,11 @@ import {
 } from './auto-cast.js';
 import { FIELD_HERO_ABILITIES } from './content/hero-abilities.js';
 import { HERO_BASIC_ABILITIES, HERO_BASIC_PROJECTILES } from './content/hero-basic-abilities.js';
+import {
+  HERO_ELEMENT_ABILITIES,
+  HERO_ELEMENT_PROJECTILES,
+  HERO_ELEMENT_STATUSES,
+} from './content/hero-elements.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import {
   FIELD_ARENA,
@@ -114,9 +119,12 @@ export function createField(options: FieldOptions = {}): FieldSession {
   const elite = options.elite === true;
   const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
-  for (const s of FIELD_STATUSES) defs.statuses.register(s);
+  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES]) defs.statuses.register(s);
   for (const a of [...FIELD_ABILITIES, ...HERO_BASIC_ABILITIES]) defs.abilities.register(a);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES]) defs.projectiles.register(projectile);
+  for (const a of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(a);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES]) {
+    defs.projectiles.register(projectile);
+  }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
@@ -268,6 +276,7 @@ function autoAttack(s: FieldSession): boolean {
       if (a) pool.push(a);
     }
   }
+  const targetPool = pool.filter((candidate) => candidate !== s.boss || s.fight.armed);
   const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
     distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
 
@@ -278,8 +287,9 @@ function autoAttack(s: FieldSession): boolean {
     const range = ranged ? FIELD_PLAYER_RANGED_RANGE : FIELD_PLAYER_ATTACK_RANGE;
     let target: Actor | null = null;
     let targetDistance = Infinity;
-    for (const candidate of pool) {
-      if (!isAlive(candidate) || (candidate === s.boss && !s.fight.armed)) continue;
+    const candidates = targetPool;
+    for (const candidate of candidates) {
+      if (!isAlive(candidate)) continue;
       const distance = dist(s.player.pos, candidate.pos);
       if (distance <= range + s.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
         target = candidate;
@@ -287,7 +297,7 @@ function autoAttack(s: FieldSession): boolean {
       }
     }
     if (!target) return false;
-    const accepted = autoCastHeroBasic(autoCast, target.id);
+    const accepted = autoCastHeroBasic(autoCast, target.id, candidates.map((candidate) => candidate.id));
     s.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }
@@ -312,11 +322,13 @@ function autoAttack(s: FieldSession): boolean {
   }
   if (melee) {
     if (s.attackCooldownMs > 0) return false;
-    const accepted = autoCastSlash(autoCast, melee.id);
+    const accepted = autoCastSlash(autoCast, melee.id, targetPool.map((candidate) => candidate.id));
     s.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }
-  return s.rangedAutoAttack && ranged !== null ? autoCastArcBolt(autoCast, ranged.id) : false;
+  return s.rangedAutoAttack && ranged !== null
+    ? autoCastArcBolt(autoCast, ranged.id, targetPool.map((candidate) => candidate.id))
+    : false;
 }
 
 /** Trigger: entering the court arms the fight; leaving it resets the boss (leash). */

@@ -33,6 +33,7 @@ export function spawnProjectile(
   ability: AbilityDef,
   source: Actor,
   targetPos: Vec2,
+  targetPool?: readonly string[],
 ): ProjectileInstance {
   const dx = targetPos.x - source.pos.x;
   const dy = targetPos.y - source.pos.y;
@@ -63,6 +64,7 @@ export function spawnProjectile(
     pierce: def.pierce === true,
     collideWithObstacles: def.collideWithObstacles !== false,
     hitIds: [],
+    ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
   };
   if (!world.projectiles) world.projectiles = [];
   world.projectiles.push(instance);
@@ -273,6 +275,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
     hits.length = 0;
     for (const actor of candidates(broadphase, world, projectile.pos, end, projectile.radius, candidateBuffer)) {
       if (actor.id === projectile.sourceId || projectile.hitIds.includes(actor.id)) continue;
+      if (projectile.targetPool !== undefined && !projectile.targetPool.includes(actor.id)) continue;
       if (!isAlive(actor) || !canHit(projectile.sourceTeam, actor)) continue;
       const t = sweptCircleCircle(projectile.pos, end, projectile.radius, actor.pos, actor.radius);
       if (t !== null) hits.push({ actor, t });

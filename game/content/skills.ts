@@ -108,11 +108,13 @@ export const SKILL_PROGRESSIONS: SkillProgressionDef[] = [
 ];
 
 /**
- * Global offer catalog for authored and generated, directly acquirable skills.
+ * Global offer catalog for directly acquirable skills.
  * Synergy-only results deliberately stay out of this pool: their existing authored
  * recipes are not converted into automatic rewards or all-pairs combinations.
- * Generated blueprints contribute catalog metadata and authored prerequisites, not
- * automatic recipes. Levels/effects remain in SKILL_PROGRESSIONS.
+ *
+ * Only user-approved abilities may appear here. The generated blueprint roster is
+ * design content, not an approved acquisition pool, so it is deliberately NOT
+ * spread into this catalog. Class-bound progression is a separate runtime slice.
  */
 export const SKILL_CATALOG: AbilityCatalogDef[] = [
   {
@@ -139,7 +141,6 @@ export const SKILL_CATALOG: AbilityCatalogDef[] = [
     maxLevel: 3,
     prerequisites: [],
   },
-  ...GENERATED_ABILITY_ROSTER.catalog,
 ];
 
 export const SKILL_SYNERGIES: SkillSynergyDef[] = [

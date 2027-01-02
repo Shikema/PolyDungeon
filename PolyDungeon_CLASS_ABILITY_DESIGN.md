@@ -1,16 +1,28 @@
 # PolyDungeon — 64 automatic class abilities
 
-**Status:** **DESIGN_ONLY** for the 64 subclass abilities, 2026-12-30.
+**Status:** **DESIGN_ONLY** for the 64 subclass abilities, except the bounded Mage vertical
+slice noted below, 2026-12-30.
 
 This document is a design brief for the later subclass runtime milestone. It does not add
-classes, class-bound acquisition, rewards, currencies, controls, or live subclass content.
+classes, class-bound acquisition, rewards, currencies, controls, or live subclass content
+beyond that explicitly bounded slice.
 The separate general owned-skill room-clear offer slice is documented in `PolyDungeon_STATUS.md`;
-it does not enable player subclass combat.
+it does not acquire or enable additional player subclass combat beyond the bounded Mage slice.
 
 > **Revision note (2026-12-30):** user feedback supersedes parts of this proposal: no teleport on
 > Assassin, no unbounded lifesteal/projectile synergy, and boss-only stun immunity/untargetable
 > phase. See `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` for the iterative redesign. Other kits remain
-> proposals until reviewed; this document is still DESIGN_ONLY.
+> proposals until reviewed; this document is still DESIGN_ONLY outside the bounded Mage slice.
+
+> **Bounded runtime exception (2026-12-30):** the selected **Маг → Четыре стихии** slice
+> implements only `mag_elements_rotation`, `mag_elements_bolt`, `mag_elements_nova` and
+> `mag_elements_convergence` from section 5, with save/load and automatic casting. The
+> alternative void-pull/ice-rain/lava-puddle/chain-lightning and steam variants in the
+> iterative draft remain DESIGN_ONLY and are not live player content.
+
+> **Separate base-attack verification (2026-12-30):** all four authored base automatic attacks now
+> have focused gameplay regressions, including attack/cooldown/kill-XP/save-load, scene target pools
+> and persisted projectile pools. These regressions do not add subclass abilities or approve balance.
 
 ## 1. Agreed structure
 
@@ -238,6 +250,7 @@ milestone needs, in bounded increments:
    multishot/returning projectiles, blink/charge, and automatic procs.
 5. Balance and abuse review before any class-bound production acquisition or reward hook.
 
-A reasonable first vertical slice after this design is **Маг → Четыре стихии**: it can demonstrate
+The bounded first vertical slice is **Маг → Четыре стихии**: it demonstrates
 passive persistence, deterministic elemental rotation, two automatic short abilities, one automatic
-ultimate, and save/load without introducing player ability controls.
+ultimate, and save/load without introducing player ability controls. The other 60 subclass abilities
+remain metadata-only; no class-bound reward or acquisition hook is enabled.

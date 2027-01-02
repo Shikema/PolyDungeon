@@ -146,8 +146,9 @@ test('ability generator: map and field register every generated reference withou
   }
   const session = createMapSession();
   const offers = generateAbilityOffers(session.defs, session.player, createRNG(42));
-  assert.equal(offers.length, 3, 'the generated roster now supplies a real three-choice offer pool');
-  assert.equal(new Set(offers.map((offer) => offer.skillId)).size, 3);
+  assert.equal(offers.length, 2, 'only the two approved skills supply player offers');
+  assert.equal(new Set(offers.map((offer) => offer.skillId)).size, 2);
+  assert.ok(offers.every((offer) => !['hook', 'gravity_well', 'anchor_chains', 'iron_bastion', 'windstep', 'void_pact'].includes(offer.skillId)));
 });
 
 test('ability generator: explicit acquisition, passive effects and JSON restore use generated definitions', () => {

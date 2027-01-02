@@ -23,6 +23,13 @@ import {
   HERO_KITS,
 } from '../../game/content/hero-kits.js';
 import { HERO_BASIC_ABILITIES, HERO_BASIC_PROJECTILES } from '../../game/content/hero-basic-abilities.js';
+import {
+  HERO_ELEMENT_ABILITIES,
+  HERO_ELEMENT_PROJECTILES,
+  HERO_ELEMENT_STATUSES,
+} from '../../game/content/hero-elements.js';
+import { MAP_COMBAT_STATUSES } from '../../game/content/map.js';
+import { SUBCLASS_ENEMY_STATUSES } from '../../game/content/subclass-enemy-content.js';
 
 function makeRuntime(): {
   defs: DefinitionSet;
@@ -34,8 +41,12 @@ function makeRuntime(): {
   const defs = createDefinitionSet();
   defs.heroKits = HERO_KITS;
   defs.heroAbilities = HERO_ALL_ABILITY_DEFINITIONS;
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES]) {
+    defs.statuses.register(status);
+  }
   for (const ability of HERO_BASIC_ABILITIES) defs.abilities.register(ability);
-  for (const projectile of HERO_BASIC_PROJECTILES) defs.projectiles.register(projectile);
+  for (const ability of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(ability);
+  for (const projectile of [...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES]) defs.projectiles.register(projectile);
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
   defs.actors.register({ id: 'enemy', kind: 'enemy', team: 'enemy', maxHp: 100, radius: 1, speed: 0 });
   assert.deepEqual(defs.validateReferences(), []);
@@ -83,8 +94,11 @@ test('hero roster contains exactly 16 kits and 64 unique subclass abilities', ()
       assert.equal(bindings.filter((ability) => ability.slot === 'ultimate').length, 1);
     }
   }
-  // This core pass is deliberately metadata-only: no hidden balance or no-op casts.
-  assert.ok(HERO_ABILITY_DEFINITIONS.every((ability) => ability.combat === false));
+  // Only the bounded Mage active kit is live; every other subclass remains metadata-only.
+  assert.deepEqual(
+    HERO_ABILITY_DEFINITIONS.filter((ability) => ability.combat === true).map((ability) => ability.abilityId).sort(),
+    ['mag_elements_bolt', 'mag_elements_convergence', 'mag_elements_nova'].sort(),
+  );
   assert.ok(HERO_ABILITY_DEFINITIONS.every((ability) => !('baseAmount' in ability) && !('cooldownMs' in ability)));
 });
 
@@ -101,10 +115,14 @@ test('user-corrected kit details remain explicit in the roster', () => {
   assert.equal(byId.get('dem_arch_hellstorm')?.details?.hellishStepRadiusIncrease, false);
   assert.equal(byId.get('rog_assassin_smoke_bomb')?.details?.teleport, false);
   assert.equal(byId.get('rog_assassin_smoke_bomb')?.details?.untargetable, true);
-  assert.ok(byId.has('mag_elements_ice_rain'));
-  assert.ok(byId.has('mag_elements_lava_puddle'));
-  assert.ok(byId.has('mag_elements_chain_lightning'));
-  assert.ok(byId.has('mag_elements_void_pull'));
+  assert.ok(byId.has('mag_elements_rotation'));
+  assert.ok(byId.has('mag_elements_bolt'));
+  assert.ok(byId.has('mag_elements_nova'));
+  assert.ok(byId.has('mag_elements_convergence'));
+  assert.ok(!byId.has('mag_elements_ice_rain'));
+  assert.ok(!byId.has('mag_elements_lava_puddle'));
+  assert.ok(!byId.has('mag_elements_chain_lightning'));
+  assert.ok(!byId.has('mag_elements_void_pull'));
   assert.ok(byId.has('mag_light_resonance'));
   assert.ok(!byId.has('mag_light_aegis'));
 });

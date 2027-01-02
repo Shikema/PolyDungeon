@@ -477,6 +477,98 @@ try {
   }, undefined, { timeout: 5000 });
   ok(true, 'restored automatic projectile continues to damage its target');
 
+  await page.evaluate(() => {
+    const pd = window.__pd;
+    pd.start({ classId: 'mage', subclassId: 'mag_elements', mode: 'test', seed: 2 });
+    const session = pd.session;
+    const progression = session.player.components.heroProgression;
+    progression.level = 2;
+    progression.kitStartLevel = 1;
+    progression.xp = 1;
+    progression.abilityLevels = {
+      mag_elements_rotation: 1,
+      mag_elements_bolt: 1,
+    };
+    session.player.components.heroAbilities.proc = { elementRotationIndex: 0 };
+    session.player.components.abilities = { cooldowns: {} };
+    session.player.pos = { x: 0, y: 0, z: 0 };
+    session.player.hp = session.player.maxHp = 100_000;
+    session.world.obstacles = [];
+    session.world.projectiles = [];
+    const enemies = [...session.world.actors.values()].filter((actor) => actor.team === 'enemy');
+    enemies.forEach((enemy, index) => {
+      enemy.pos = { x: 8 + index * 0.35, y: 0, z: 0 };
+      enemy.hp = enemy.maxHp = 100_000;
+      enemy.speed = 0;
+      if (enemy.components.ai) enemy.components.ai = undefined;
+      if (enemy.components.enemyAI) enemy.components.enemyAI = undefined;
+    });
+  });
+  const mageShots = [];
+  for (const [index, element] of ['fire', 'ice', 'lightning', 'void'].entries()) {
+    await page.waitForFunction((wanted) => {
+      const session = window.__pd.session;
+      return session.world.projectiles?.some((projectile) =>
+        projectile.abilityId === 'mag_elements_bolt' && projectile.element === wanted);
+    }, element, { timeout: 5000 });
+    mageShots.push(await page.evaluate(() => {
+      const session = window.__pd.session;
+      const projectile = [...(session.world.projectiles ?? [])]
+        .filter((candidate) => candidate.abilityId === 'mag_elements_bolt').at(-1);
+      return {
+        element: projectile?.element,
+        statuses: projectile?.appliesStatusIds ?? [],
+        rotation: session.player.components.heroAbilities?.proc?.elementRotationIndex,
+      };
+    }));
+    if (index < 3) {
+      await page.evaluate(() => {
+        const session = window.__pd.session;
+        session.world.projectiles = [];
+        session.player.components.abilities.cooldowns.mag_elements_bolt = 0;
+      });
+    }
+  }
+  ok(mageShots.map((shot) => shot.element).join(',') === 'fire,ice,lightning,void'
+    && mageShots.every((shot, index) => shot.rotation === (index + 1) % 4)
+    && JSON.stringify(mageShots.map((shot) => shot.statuses)) === JSON.stringify([
+      ['burning'], ['chilled'], ['mag_elements_lightning'], ['cursed'],
+    ]),
+  'Mage browser casts fire → ice → lightning → void through automatic bolt');
+
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    session.world.projectiles = [];
+    session.player.components.abilities.cooldowns.mag_elements_bolt = 0;
+  });
+  await page.waitForFunction(() => {
+    const session = window.__pd.session;
+    return session.player.components.heroAbilities?.proc?.elementRotationIndex === 1
+      && session.world.projectiles?.some((projectile) =>
+        projectile.abilityId === 'mag_elements_bolt' && projectile.element === 'fire');
+  }, undefined, { timeout: 5000 });
+  const mageSaveLoad = await page.evaluate(() => {
+    const pd = window.__pd;
+    const before = pd.session.player.components.heroAbilities?.proc?.elementRotationIndex;
+    pd.save();
+    pd.restart();
+    pd.load();
+    const session = pd.session;
+    return {
+      before,
+      after: session.player.components.heroAbilities?.proc?.elementRotationIndex,
+      subclass: session.player.components.heroAbilities?.subclassId,
+      boltLevel: session.player.components.heroProgression?.abilityLevels.mag_elements_bolt,
+      projectiles: session.world.projectiles
+        ?.filter((projectile) => projectile.abilityId === 'mag_elements_bolt')
+        .map((projectile) => projectile.element) ?? [],
+    };
+  });
+  ok(mageSaveLoad.before === 1 && mageSaveLoad.after === 1
+    && mageSaveLoad.subclass === 'mag_elements' && mageSaveLoad.boltLevel === 1
+    && mageSaveLoad.projectiles.includes('fire'),
+  'Mage rotation and in-flight bolt survive v2 save/load');
+
   const legacyReset = await page.evaluate(() => {
     localStorage.removeItem('polydungeon.session.v2');
     localStorage.setItem('polydungeon.session.v1', JSON.stringify({ version: 1, scenes: {} }));
@@ -623,10 +715,10 @@ try {
       room: pd.session.run?.currentRoomId,
     };
   });
-  ok(rewardUi.status === 'pending' && rewardUi.count === 3
-    && rewardUi.ids.length === 3 && rewardUi.ids.every((id, index) => id === rewardUi.savedIds[index])
+  ok(rewardUi.status === 'pending' && rewardUi.count === 2
+    && rewardUi.ids.length === 2 && rewardUi.ids.every((id, index) => id === rewardUi.savedIds[index])
     && rewardUi.blocked === false && rewardUi.room,
-  'room-clear HUD shows three seeded reward choices and blocks the door until acquisition');
+  'room-clear HUD shows two approved seeded reward choices and blocks the door until acquisition');
 
   const pendingRewardRestore = await page.evaluate(() => {
     const pd = window.__pd;
@@ -641,7 +733,7 @@ try {
     };
   });
   await page.waitForFunction(() => document.getElementById('room-reward')?.hidden === false);
-  ok(pendingRewardRestore.same && pendingRewardRestore.status === 'pending' && pendingRewardRestore.count === 3,
+  ok(pendingRewardRestore.same && pendingRewardRestore.status === 'pending' && pendingRewardRestore.count === 2,
     'v2 save/load restores the pending room offers without rerolling them');
 
   const rewardClaim = await page.evaluate(() => {
@@ -822,6 +914,52 @@ try {
     && secondDelete.profile.achievements?.includes('browser-achievement')
     && secondDelete.profile.unlockedSubclassIds?.includes('war_guard'),
   'delete requires two confirmations and preserves achievements and unlocked subclasses');
+
+  await page.evaluate(() => window.__pd.start({ classId: 'warrior', mode: 'test', seed: 42 }));
+  await openDebug(page);
+  await debugClick(page, 'Summon Dummy');
+  const warriorSetup = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+    if (!dummy) return { found: false };
+    for (const target of session.targets) {
+      if (target !== dummy) target.pos = { x: 40, y: 40, z: 0 };
+    }
+    session.aiControllers.delete(dummy.id);
+    dummy.components.ai = undefined;
+    dummy.pos = { x: 1.5, y: 0, z: 0 };
+    dummy.speed = 0;
+    dummy.hp = 100_000;
+    dummy.maxHp = 100_000;
+    session.player.pos = { x: 0, y: 0, z: 0 };
+    session.player.hp = 100_000;
+    session.player.maxHp = 100_000;
+    session.attackCooldownMs = 0;
+    if (session.player.components.abilities) session.player.components.abilities.cooldowns = {};
+    return { found: true };
+  });
+  await page.waitForFunction(() => {
+    const session = window.__pd.session;
+    const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+    const cooldown = session.player.components.abilities?.cooldowns?.war_basic_cleave ?? 0;
+    return !!dummy && dummy.hp < 100_000
+      && (session.world.knockbacks ?? []).some((knockback) => knockback.targetId === dummy.id)
+      && cooldown > session.world.timeMs;
+  }, undefined, { timeout: 5000 });
+  const warriorAttack = await page.evaluate(() => {
+    const session = window.__pd.session;
+    const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+    return {
+      classId: session.player.components.heroAbilities?.heroClass ?? null,
+      abilityId: session.player.components.heroAbilities?.lastActivation?.abilityId ?? null,
+      damaged: !!dummy && dummy.hp < 100_000,
+      knockedBack: !!dummy && (session.world.knockbacks ?? []).some((knockback) => knockback.targetId === dummy.id),
+      cooldownActive: (session.player.components.abilities?.cooldowns?.war_basic_cleave ?? 0) > session.world.timeMs,
+    };
+  });
+  ok(warriorSetup.found && warriorAttack.classId === 'warrior' && warriorAttack.abilityId === 'war_basic_cleave'
+    && warriorAttack.damaged && warriorAttack.knockedBack && warriorAttack.cooldownActive,
+  'Warrior browser cleave damages and knocks back through automatic cooldown');
   ok(errors.length === 0, `no page/console errors after run transitions${errors.length ? ` (${errors.join(' | ')})` : ''}`);
 
   await browser.close();

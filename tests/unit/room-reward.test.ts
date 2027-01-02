@@ -27,7 +27,7 @@ function clearAndSync(session: MapSession) {
   return syncRoomReward(session);
 }
 
-test('ordinary release clear creates three deterministic offers without consuming RNG or inventory', () => {
+test('ordinary release clear creates deterministic offers from approved skills without consuming RNG or inventory', () => {
   const first = createReleaseRunSession(42);
   const second = createReleaseRunSession(42);
   const worldState = first.world.rng.getState();
@@ -36,8 +36,8 @@ test('ordinary release clear creates three deterministic offers without consumin
   const secondReward = clearAndSync(second);
 
   assert.equal(firstReward?.status, 'pending');
-  assert.equal(firstReward?.offers.length, 3);
-  assert.equal(new Set(firstReward?.offers.map((offer) => offer.skillId)).size, 3);
+  assert.equal(firstReward?.offers.length, 2, 'only the two approved catalog entries are offered');
+  assert.equal(new Set(firstReward?.offers.map((offer) => offer.skillId)).size, 2);
   assert.deepEqual(firstReward, secondReward);
   assert.equal(first.world.rng.getState(), worldState);
   assert.equal(first.run!.rngState, layoutState);
@@ -76,7 +76,7 @@ test('choosing one offer acquires exactly one level and cannot be claimed twice'
   const nextReward = syncRoomReward(session);
   assert.equal(nextReward?.status, 'pending', 'a later ordinary mob room gets its own reward');
   assert.notEqual(nextReward?.roomId, reward.roomId);
-  assert.equal(nextReward?.offers.length, 3);
+  assert.equal(nextReward?.offers.length, 2);
 });
 
 test('pending and claimed rewards survive v2 save/load with the same choices and inventory', () => {

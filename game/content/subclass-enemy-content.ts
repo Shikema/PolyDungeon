@@ -1,8 +1,9 @@
 // Combat-ready enemy adaptations of the authored subclass kits.
 //
-// The player-facing bindings in hero-kits.ts remain metadata-only (`combat: false`).
-// These definitions are registered only for enemy actors that explicitly opt into
-// `ai.profile: 'abilities'`. IDs are derived from HERO_KITS so an enemy can never
+// Player bindings in hero-kits.ts remain metadata-only except for the explicitly
+// bounded Mage rotation slice. These definitions are registered only for enemy actors
+// that explicitly opt into `ai.profile: 'abilities'`, in a separate registry from the
+// player combat definitions. IDs are derived from HERO_KITS so an enemy can never
 // silently borrow another subclass's ability. Numeric values are provisional enemy
 // playtest data, not approval of player subclass balance or mechanics.
 
@@ -216,6 +217,27 @@ const KIT_CONTENT: readonly KitContent[] = [
 ];
 
 export const SUBCLASS_ENEMY_ABILITIES: readonly AbilityDef[] = KIT_CONTENT.flatMap((content) => content.abilities);
+// The lava hazard predates the player rotation kit and keeps its own enemy-only
+// pulse definition. It is not one of the 48 active kit abilities and is never a
+// player acquisition or hero binding.
+export const SUBCLASS_ENEMY_HAZARD_ABILITIES: readonly AbilityDef[] = [
+  {
+    id: 'mag_elements_lava_puddle',
+    damageType: 'magical',
+    element: 'fire',
+    baseAmount: 8,
+    attackType: 'instant',
+    targeting: 'point',
+    range: 10,
+    areaRadius: 3,
+    areaOrigin: 'target',
+    appliesStatusIds: ['burning'],
+    cooldownMs: 2600,
+    castTimeMs: 350,
+    autoCast: true,
+    animationId: 'enemy_mag_elements_lava_puddle',
+  },
+];
 export const SUBCLASS_ENEMY_PROJECTILES: readonly ProjectileDef[] = KIT_CONTENT.flatMap((content) => content.projectiles);
 
 /** Additional statuses used only by these enemy adaptations; shared statuses stay in map.ts. */

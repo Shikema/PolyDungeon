@@ -1,8 +1,9 @@
 // Subclass kit roster for the hero_abilities core.
-// There are intentionally no damage amounts or cooldown numbers for subclass abilities here.
-// `combat: false` keeps every subclass ability out of the combat pipeline until its
-// mechanic and balance are separately approved. The four broad-class basic attacks are
-// separate live AbilityDefs in hero-basic-abilities.ts and are not included in the
+// There are intentionally no damage amounts or cooldown numbers on the bindings here.
+// `combat: false` keeps unimplemented subclass abilities out of the combat pipeline.
+// The bounded Mage -> Четыре стихии slice is the explicit exception: its three active
+// bindings use the separate hero-combat registry in hero-elements.ts. The four
+// broad-class basic attacks are separate live AbilityDefs and are not included in the
 // 64-subclass-ability count.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
@@ -28,6 +29,14 @@ interface AbilityDraft {
 
 const kitList: HeroKitDefinition[] = [];
 const abilityList: HeroAbilityDefinition[] = [];
+
+// The bounded Mage vertical slice is the only subclass roster with live combat
+// definitions. All other subclass bindings remain explicitly metadata-only.
+const LIVE_SUBCLASS_ABILITY_IDS = new Set([
+  'mag_elements_bolt',
+  'mag_elements_nova',
+  'mag_elements_convergence',
+]);
 
 function d(
   id: string,
@@ -70,7 +79,7 @@ function defineKit(
     trigger: draft.trigger,
     targeting: draft.targeting,
     priority: draft.priority,
-    combat: false,
+    combat: LIVE_SUBCLASS_ABILITY_IDS.has(draft.id),
     ...(draft.details ? { details: draft.details } : {}),
   });
   const bindings = [passive, ...short, ultimate].map(bind);
@@ -228,20 +237,22 @@ defineKit('rog_archer', 'rogue', 'Лучник',
 // ---------------------------------------------------------------------------
 
 defineKit('mag_elements', 'mage', 'Четыре стихии',
-  d('mag_elements_void_pull', 'Пустотная стяжка', 'passive', 'void_cyclone_pull_area_center', always, {
-    cycloneTargetsPlayer: false, procCap: 'explicit',
+  d('mag_elements_rotation', 'Ротация стихий', 'passive', 'deterministic_element_rotation', always, {
+    order: ['fire', 'ice', 'lightning', 'void'], usesWorldRng: false,
   }),
   [
-    d('mag_elements_ice_rain', 'Ледяной дождь', 'short', 'ice_rain_chilled', inRange, {
-      element: 'ice', statusId: 'chilled',
-    }, 'point'),
-    d('mag_elements_lava_puddle', 'Лавовая лужа', 'short', 'lava_puddle_burning_dot', inRange, {
-      element: 'fire', statusId: 'burning',
-    }, 'point'),
+    d('mag_elements_bolt', 'Стихийный снаряд', 'short', 'elemental_projectile', inRange, {
+      elementRotation: true,
+    }, 'nearestEnemy', 10),
+    d('mag_elements_nova', 'Стихийная нова', 'short', 'elemental_area_nova', group(2), {
+      elementRotation: true,
+    }, 'point', 11),
   ],
-  d('mag_elements_chain_lightning', 'Цепная молния', 'ultimate', 'deterministic_chain_lightning_falloff', group(2), {
-    element: 'lightning', teleport: false, lifesteal: false,
-  }),
+  d('mag_elements_convergence', 'Схождение стихий', 'ultimate', 'four_elemental_waves', {
+    anyOf: [group(2), hpBelow(0.25)],
+  }, {
+    order: ['fire', 'ice', 'lightning', 'void'], teleport: false, lifesteal: false,
+  }, 'point', 30),
 );
 
 defineKit('mag_light', 'mage', 'Света',

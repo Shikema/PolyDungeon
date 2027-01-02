@@ -53,6 +53,8 @@ export interface ProjectileInstance {
   collideWithObstacles: boolean;
   /** Actors already hit by a piercing shot; prevents duplicate hits on later steps. */
   hitIds: string[];
+  /** Optional scene-owned actor pool captured at spawn; absent means the world pool. */
+  targetPool?: string[];
 }
 
 function finitePositive(value: unknown): value is number {
