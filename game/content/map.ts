@@ -236,6 +236,10 @@ export const MAP_CHUNK_COLS = 20;
 export const MAP_CHUNK_ROWS = 20;
 export const RUN_ROOM_CHUNK_COLS = 9;
 export const RUN_ROOM_CHUNK_ROWS = 9;
+/** Run rooms are half the previous run-room layout's linear dimensions, not just its view. */
+export const RUN_ROOM_SCALE = 0.5;
+export const RUN_ROOM_CHUNK_SIZE = MAP_CHUNK_SIZE * RUN_ROOM_SCALE;
+export const RUN_ROOM_CELL_SIZE = MAP_CELL_SIZE * RUN_ROOM_SCALE;
 
 interface ChunkMapLayout {
   cols?: number;
@@ -243,6 +247,8 @@ interface ChunkMapLayout {
   minX?: number;
   minY?: number;
   id?: string;
+  chunkSize?: number;
+  cellSize?: number;
   waterChunk?: { cx: number; cy: number; cellX: number; cellY: number };
 }
 
@@ -255,19 +261,21 @@ function makeChunkMapDefinition(includeWaterPit = true, layout: ChunkMapLayout =
   const rows = layout.rows ?? MAP_CHUNK_ROWS;
   const minX = layout.minX ?? -80;
   const minY = layout.minY ?? -80;
+  const chunkSize = layout.chunkSize ?? MAP_CHUNK_SIZE;
+  const cellSize = layout.cellSize ?? chunkSize / MAP_CELLS_PER_CHUNK;
   const waterChunk = layout.waterChunk ?? { cx: 10, cy: 10, cellX: 0, cellY: 0 };
   const segments: MapSegmentDef[] = [];
   for (let cy = 0; cy < rows; cy++) {
     for (let cx = 0; cx < cols; cx++) {
       for (let cellY = 0; cellY < MAP_CELLS_PER_CHUNK; cellY++) {
         for (let cellX = 0; cellX < MAP_CELLS_PER_CHUNK; cellX++) {
-          const x = minX + cx * MAP_CHUNK_SIZE + cellX * MAP_CELL_SIZE;
-          const y = minY + cy * MAP_CHUNK_SIZE + cellY * MAP_CELL_SIZE;
+          const x = minX + cx * chunkSize + cellX * cellSize;
+          const y = minY + cy * chunkSize + cellY * cellSize;
           const water = includeWaterPit && cx === waterChunk.cx && cy === waterChunk.cy
             && cellX === waterChunk.cellX && cellY === waterChunk.cellY;
           segments.push({
             id: water ? 'test_water_pit' : `cell_${cx}_${cy}_${cellX}_${cellY}`,
-            rect: rect(x, y, x + MAP_CELL_SIZE, y + MAP_CELL_SIZE),
+            rect: rect(x, y, x + cellSize, y + cellSize),
             elevation: 0,
             ...(water ? {
               kind: 'pit' as const,
@@ -281,9 +289,9 @@ function makeChunkMapDefinition(includeWaterPit = true, layout: ChunkMapLayout =
   }
   return {
     id: layout.id ?? 'polydungeon_2_5d_chunks',
-    bounds: rect(minX, minY, minX + cols * MAP_CHUNK_SIZE, minY + rows * MAP_CHUNK_SIZE),
-    cellSize: MAP_CELL_SIZE,
-    chunkSize: MAP_CHUNK_SIZE,
+    bounds: rect(minX, minY, minX + cols * chunkSize, minY + rows * chunkSize),
+    cellSize,
+    chunkSize,
     cellsPerChunk: MAP_CELLS_PER_CHUNK,
     physics: {
       gravity: 20,
@@ -300,12 +308,15 @@ function makeChunkMapDefinition(includeWaterPit = true, layout: ChunkMapLayout =
 export const MAP_DEFINITION: MapDefinition = makeChunkMapDefinition();
 
 // Nine chunks per edge keep encounters and doors close without changing the
-// canonical test-range grid. The central authored coordinates and pit stay put.
+// canonical test-range grid. Run-room geometry is half the previous 72×72 room:
+// 9 chunks of 4 units and 4 cells of 1 unit per chunk.
 const RUN_ROOM_LAYOUT: ChunkMapLayout = {
   cols: RUN_ROOM_CHUNK_COLS,
   rows: RUN_ROOM_CHUNK_ROWS,
-  minX: -36,
-  minY: -36,
+  minX: -(RUN_ROOM_CHUNK_COLS * RUN_ROOM_CHUNK_SIZE) / 2,
+  minY: -(RUN_ROOM_CHUNK_ROWS * RUN_ROOM_CHUNK_SIZE) / 2,
+  chunkSize: RUN_ROOM_CHUNK_SIZE,
+  cellSize: RUN_ROOM_CELL_SIZE,
   waterChunk: { cx: 4, cy: 4, cellX: 2, cellY: 2 },
 };
 
@@ -321,7 +332,7 @@ export const SEEDED_ROOM_MAP_DEFINITION: MapDefinition = makeChunkMapDefinition(
 });
 
 /** Cell-centred, clear of the authored pit and the southern cover obstacle. */
-export const RUN_ROOM_SPAWN: Vec2 = { x: 1, y: -5 };
+export const RUN_ROOM_SPAWN: Vec2 = { x: 1 * RUN_ROOM_SCALE, y: -5 * RUN_ROOM_SCALE };
 export const MAP_SPAWN: Vec2 = { x: -25, y: 19 };
 
 export const MAP_ZONES: MapGameplayZoneDef[] = [
@@ -395,3 +406,18 @@ export const MAP_TELEPORTS: MapTeleportTarget[] = [
   { label: 'Boss arena', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, arenaId: 'boss' },
   { label: 'Elite arena', x: BOSS_ARENA_SPAWN.x, y: BOSS_ARENA_SPAWN.y, arenaId: 'elite' },
 ];
+
+/** Debug targets for the half-size run room; the canonical test range stays unchanged. */
+export function getRunRoomTeleports(): MapTeleportTarget[] {
+  return MAP_TELEPORTS.map((target) => {
+    if (target.arenaId) return { ...target };
+    if (target.label === 'Test range spawn') {
+      return { ...target, x: RUN_ROOM_SPAWN.x, y: RUN_ROOM_SPAWN.y };
+    }
+    if (target.label === 'Water pit edge') {
+      // Keep the player's body clear of the 1×1 pit, not merely its centre.
+      return { ...target, x: -0.75, y: 0.5 };
+    }
+    return { ...target, x: target.x * RUN_ROOM_SCALE, y: target.y * RUN_ROOM_SCALE };
+  });
+}

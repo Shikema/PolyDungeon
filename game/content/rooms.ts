@@ -17,9 +17,13 @@ import {
   MAP_OBSTACLES,
   MAP_ZONES,
   RUN_ROOM_MAP_DEFINITION,
+  RUN_ROOM_SCALE,
   RUN_ROOM_SPAWN,
   SEEDED_ROOM_MAP_DEFINITION,
+  type MapArea,
   type MapContent,
+  type MapGameplayZoneDef,
+  type MapLabelDef,
 } from './map.js';
 
 export type RoomPresetKind = 'tutorial' | 'mob' | 'merchant' | 'boss' | 'elite' | 'combined';
@@ -85,9 +89,9 @@ export function roomTransitionChoices(current: RoomPreset): readonly RoomPreset[
     && isRoomTransitionAllowed(current.kind, preset.kind));
 }
 
-export function makeRunDoors(bounds: MapRect): RunDoor[] {
-  const depth = 4;
-  const half = 6;
+export function makeRunDoors(bounds: MapRect, scale = 1): RunDoor[] {
+  const depth = 4 * scale;
+  const half = 6 * scale;
   const cx = (bounds.minX + bounds.maxX) / 2;
   const cy = (bounds.minY + bounds.maxY) / 2;
   const directions: Array<{ direction: RunDoorDirection; rect: MapRect }> = [
@@ -153,6 +157,41 @@ export function runDoorEntrySpawn(
   }
 }
 
+function scaleRunRoomArea(area: MapArea): MapArea {
+  if (area.shape === 'circle') {
+    return { ...area, x: area.x * RUN_ROOM_SCALE, y: area.y * RUN_ROOM_SCALE, radius: area.radius * RUN_ROOM_SCALE };
+  }
+  return {
+    ...area,
+    x: area.x * RUN_ROOM_SCALE,
+    y: area.y * RUN_ROOM_SCALE,
+    w: area.w * RUN_ROOM_SCALE,
+    h: area.h * RUN_ROOM_SCALE,
+  };
+}
+
+function scaleRunRoomZones(zones: MapGameplayZoneDef[]): MapGameplayZoneDef[] {
+  return zones.map((zone) => ({ ...zone, area: scaleRunRoomArea(zone.area) }));
+}
+
+function scaleRunRoomLabels(labels: MapLabelDef[]): MapLabelDef[] {
+  return labels.map((label) => ({
+    ...label,
+    pos: { x: label.pos.x * RUN_ROOM_SCALE, y: label.pos.y * RUN_ROOM_SCALE },
+    ...(label.size !== undefined ? { size: label.size * RUN_ROOM_SCALE } : {}),
+  }));
+}
+
+function scaleRunRoomObstacles(obstacles: MapContent['obstacles']): MapContent['obstacles'] {
+  return obstacles.map((obstacle) => ({
+    ...obstacle,
+    minX: obstacle.minX * RUN_ROOM_SCALE,
+    minY: obstacle.minY * RUN_ROOM_SCALE,
+    maxX: obstacle.maxX * RUN_ROOM_SCALE,
+    maxY: obstacle.maxY * RUN_ROOM_SCALE,
+  }));
+}
+
 /**
  * In test mode, the initial tutorial retains its authored presentation on the
  * compact run grid. Later rooms deliberately do not inherit its labels, gameplay
@@ -165,18 +204,18 @@ export function roomContent(preset: RoomPreset, roomId: string, mode: 'test' | '
   return {
     definition: tutorial ? RUN_ROOM_MAP_DEFINITION : SEEDED_ROOM_MAP_DEFINITION,
     spawn: { ...RUN_ROOM_SPAWN },
-    zones: tutorial ? MAP_ZONES.map((zone) => ({ ...zone })) : [],
+    zones: tutorial ? scaleRunRoomZones(MAP_ZONES) : [],
     labels: [
-      ...(tutorial ? MAP_LABELS.map((label) => ({ ...label })) : []),
+      ...(tutorial ? scaleRunRoomLabels(MAP_LABELS) : []),
       {
         id: `room_title_${roomId}`,
         text: `${preset.title} · ${roomId}`,
-        pos: { x: 0, y: -22 },
+        pos: { x: 0, y: -22 * RUN_ROOM_SCALE },
         color: '#fbbf24',
-        size: 0.75,
+        size: 0.75 * RUN_ROOM_SCALE,
       },
     ],
-    obstacles: tutorial ? MAP_OBSTACLES.map((obstacle) => ({ ...obstacle })) : [],
+    obstacles: tutorial ? scaleRunRoomObstacles(MAP_OBSTACLES) : [],
     rangedAutoAttack: MAP_CONTENT.rangedAutoAttack,
     debugSummons: MAP_CONTENT.debugSummons,
     actorDefs: ROOM_ACTOR_DEFS,
@@ -220,7 +259,12 @@ export function unlockRequirementForRoom(roomNumber: number): SubclassUnlockRequ
 }
 
 function formationSpec(defId: string, index: number, target = true): RoomActorSpec {
-  return { defId, pos: { ...FORMATION[index % FORMATION.length] }, ...(target ? {} : { target: false }) };
+  const pos = FORMATION[index % FORMATION.length];
+  return {
+    defId,
+    pos: { x: pos.x * RUN_ROOM_SCALE, y: pos.y * RUN_ROOM_SCALE },
+    ...(target ? {} : { target: false }),
+  };
 }
 
 /** Roll actor count/type/formation with the run's separate layout RNG. */
@@ -261,9 +305,14 @@ function releaseFormationSpec(defId: string, index: number, hpMultiplier: number
   const columns = 10;
   const column = index % columns;
   const row = Math.floor(index / columns);
+  // A central aisle keeps every actor body clear of the pit at [0, 1] × [0, 1].
+  // The 2.2-unit spacing also prevents overlaps for the largest boss/mob radii;
+  // the extra row accommodates the merchant in a combined 100-enemy encounter.
+  const lanes = [-12, -9.8, -7.6, -5.4, -3.2, 3.2, 5.4, 7.6, 9.8, 12];
+  const rowLanes = [...lanes, 14.2];
   return {
     defId,
-    pos: { x: 4 + column * 2.4, y: 4 + row * 2.4 },
+    pos: { x: lanes[column], y: rowLanes[row] ?? 14.2 + (row - 10) * 2.2 },
     hpMultiplier,
     ...(target ? {} : { target: false }),
   };

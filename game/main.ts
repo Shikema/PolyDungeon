@@ -24,7 +24,7 @@ import type { ViewState } from './view-state.js';
 import type { InputCommand } from '../engine/sim/input.js';
 import { statusApplyEvent, statusRemoveEvent, damageEvent } from '../engine/core/events.js';
 import { sanitizeTimeScale, scaleElapsedTime } from './simulation-clock.js';
-import { MAP_TELEPORTS } from './content/map.js';
+import { getRunRoomTeleports, MAP_TELEPORTS } from './content/map.js';
 import { MANUAL_DEBUG_ACTOR_BUTTONS } from './content/manual.js';
 import { summonMapDebugActor } from './map-debug.js';
 import { clearMapDeformation, raiseMapDeformation } from './map-manual-deformation.js';
@@ -522,7 +522,14 @@ function main(): void {
   // Debug menu
   // ---------------------------------------------------------------------------
 
-  const teleports: TeleportTarget[] = MAP_TELEPORTS.map((target) => ({ ...target }));
+  const canonicalTeleports: TeleportTarget[] = MAP_TELEPORTS.map((target) => ({ ...target }));
+  function currentTeleports(): TeleportTarget[] {
+    // The debug menu is created once, while the active session can later become a
+    // run room or a canonical map. Resolve coordinates when the menu is queried.
+    // A stress room returns to `normalSession`, so use that session's coordinates.
+    const targetSession = session.stress ? normalSession ?? session : session;
+    return targetSession.run ? getRunRoomTeleports() : canonicalTeleports;
+  }
 
   const debug = createDebugMenu({
     restart,
@@ -563,7 +570,7 @@ function main(): void {
       }
       teleportMapSession(session, { x, y });
     },
-    getTeleports: () => teleports,
+    getTeleports: () => currentTeleports(),
     getAi: () => {
       const controller = activePatternController();
       if (!controller) return undefined;

@@ -296,9 +296,20 @@ try {
     chunks: window.__pd.session.chunkTerrain?.manager.chunks.size ?? 0,
     cells: window.__pd.session.map.segments.size,
     visible: window.__pd.getView().terrain?.length ?? 0,
+    bounds: window.__pd.session.map.definition.bounds,
+    chunkSize: window.__pd.session.map.definition.chunkSize,
+    cellSize: window.__pd.session.map.definition.cellSize,
+    pit: window.__pd.session.map.segments.get('test_water_pit')?.rect,
+    spawn: window.__pd.session.content.spawn,
   }));
-  ok(chunkBoot.chunks === 81 && chunkBoot.cells === 1296 && chunkBoot.visible > 0,
-    'browser boots a 9×9 run room with 1,296 canonical cells and a visible terrain batch');
+  ok(chunkBoot.chunks === 81 && chunkBoot.cells === 1296 && chunkBoot.visible > 0
+    && chunkBoot.bounds.minX === -18 && chunkBoot.bounds.minY === -18
+    && chunkBoot.bounds.maxX === 18 && chunkBoot.bounds.maxY === 18
+    && chunkBoot.chunkSize === 4 && chunkBoot.cellSize === 1
+    && chunkBoot.pit?.minX === 0 && chunkBoot.pit?.minY === 0
+    && chunkBoot.pit?.maxX === 1 && chunkBoot.pit?.maxY === 1
+    && chunkBoot.spawn.x === 0.5 && chunkBoot.spawn.y === -2.5,
+  'browser boots the half-size 9×9 run room with canonical cells, pit, and spawn');
 
   const coverageBefore = await page.evaluate(() => {
     const pd = window.__pd;

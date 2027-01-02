@@ -321,7 +321,12 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   // ---- Teleport ----
   const tpSec = section('Teleport (player)');
   for (const target of opts.getTeleports()) {
-    btn(tpSec, target.label, () => opts.teleportTo(target.x, target.y, target.sceneId, target.arenaId));
+    btn(tpSec, target.label, () => {
+      // Targets are session-aware; keep the existing buttons valid after a run,
+      // map load, or stress-room transition changes the active coordinate space.
+      const current = opts.getTeleports().find((candidate) => candidate.label === target.label) ?? target;
+      opts.teleportTo(current.x, current.y, current.sceneId, current.arenaId);
+    });
   }
 
   // ---- Tests ----
