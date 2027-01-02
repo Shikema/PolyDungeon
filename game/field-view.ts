@@ -11,6 +11,7 @@ import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
 import { applyHeroAbilityFeedback } from './hero-ability-view.js';
 import { heroAscensionVisualParts } from './content/hero-classes.js';
+import { playerHudModel } from './player-hud.js';
 import { skillsetView } from '../engine/sim/skillset.js';
 import type { ZoneShape, BossPatternDef } from '../engine/core/definitions.js';
 import type { FieldSession } from './field.js';
@@ -380,8 +381,19 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
   const focusRect = s.fight.armed
     ? { x: BOSS_COURT.center.x, y: BOSS_COURT.center.y, w: BOSS_COURT.w + m * 2, h: BOSS_COURT.h + m * 2 }
     : undefined;
+  const playerHud = playerHudModel(s, {
+    bounds: FIELD_ARENA,
+    scene: 'arena',
+    objective: !s.boss.alive
+      ? 'Arena clear'
+      : s.fight.armed
+        ? `Defeat the ${s.boss.kind === 'elite' ? 'elite' : 'boss'}`
+        : `Enter the ${s.boss.kind === 'elite' ? 'elite' : 'boss'} court`,
+  });
   return {
     ...(noFlashing ? { noFlashing: true, flashing: 'no-flashing' as const } : {}),
+    playerPanel: playerHud.panel,
+    minimap: playerHud.minimap,
     arena: { w: FIELD_ARENA.maxX - FIELD_ARENA.minX, h: FIELD_ARENA.maxY - FIELD_ARENA.minY },
     focus: { x: s.player.pos.x, y: s.player.pos.y },
     focusRect,

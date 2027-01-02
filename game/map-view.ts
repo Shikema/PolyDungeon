@@ -14,6 +14,7 @@ import { projectileViews } from './projectile-view.js';
 import { applyHeroAbilityFeedback } from './hero-ability-view.js';
 import { heroAscensionVisualParts } from './content/hero-classes.js';
 import { heroHudLines } from './hero-session.js';
+import { playerHudModel } from './player-hud.js';
 import { fieldView, toViewZone } from './field-view.js';
 import { activeMapArena, hasLivingMapEnemies, type MapSession } from './map-session.js';
 import { chunkCellAt, loadedChunkCells } from '../engine/sim/chunks.js';
@@ -370,8 +371,15 @@ export function mapSessionView(session: MapSession, options: ViewPresentationOpt
     ['Zone', zoneNote],
   ];
   if (aiLine) lines.push(['AI', aiLine]);
+  const playerHud = playerHudModel(session, {
+    bounds,
+    scene: session.run ? 'room' : 'map',
+    ...(session.run ? { run: session.run } : {}),
+  });
   return {
     ...(noFlashing ? { noFlashing: true, flashing: 'no-flashing' as const } : {}),
+    playerPanel: playerHud.panel,
+    minimap: playerHud.minimap,
     arena: { w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY },
     focus: { x: session.player.pos.x, y: session.player.pos.y },
     timeMs: session.world.timeMs,

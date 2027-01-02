@@ -199,11 +199,87 @@
         .setting-row { font-size: 10px; }
         .setting-row select, .setting-row input { padding: 4px; }
       }
+      /* Canonical player HUD: presentation only, with no gameplay controls. */
+      .player-hud {
+        position: fixed; top: 48px; right: 8px; z-index: 25;
+        display: grid; gap: 8px; width: min(230px, calc(100vw - 16px));
+        pointer-events: none; color: #e5e7eb;
+      }
+      .minimap-panel, .player-panel {
+        min-width: 0; padding: 8px; border: 1px solid #334155; border-radius: 10px;
+        background: rgba(8, 15, 28, .88); box-shadow: 0 5px 18px #0005;
+      }
+      #minimap-canvas { display: block; width: 100%; height: auto; max-height: 180px; }
+      .minimap-objective { margin-top: 5px; color: #fcd34d; font-size: 11px; line-height: 1.25; overflow-wrap: anywhere; }
+      .player-panel-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; color: #fbbf24; font-size: 11px; font-weight: 800; }
+      .player-hp-row { display: grid; gap: 4px; margin-top: 6px; font-size: 11px; }
+      .player-hp-track { height: 6px; overflow: hidden; border-radius: 4px; background: #334155; }
+      #player-hp-fill { height: 100%; width: 0; background: #22c55e; }
+      .player-stats { margin-top: 6px; color: #cbd5e1; font-size: 10px; line-height: 1.3; overflow-wrap: anywhere; }
+      .player-status-icons, .player-cooldowns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+      .status-icon { display: inline-grid; gap: 1px; max-width: 100%; padding: 3px 5px; border: 1px solid #475569; border-radius: 5px; background: #1e293b; color: #e2e8f0; font-size: 9px; line-height: 1.1; }
+      .status-icon b { font-size: 9px; overflow-wrap: anywhere; }
+      .status-icon small, .cooldown-item small { display: block; color: #94a3b8; font-size: 8px; white-space: nowrap; }
+      .cooldown-item { width: 52px; min-width: 0; text-align: center; }
+      .cooldown-ring {
+        --cooldown-deg: 360deg; position: relative; display: grid; place-items: center;
+        width: 42px; height: 42px; margin: 0 auto; border-radius: 50%;
+        background: conic-gradient(#fbbf24 var(--cooldown-deg), #334155 0);
+      }
+      .cooldown-ring::before { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: #0f172a; }
+      .cooldown-ring span { position: relative; z-index: 1; max-width: 36px; overflow: hidden; color: #e2e8f0; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+      .cooldown-item.ready .cooldown-ring { background: #166534; }
+      .cooldown-item.ready .cooldown-ring span { color: #dcfce7; }
+      /* Keep the manual stat choice clear of the new right-hand player panel. */
+      .stat-choice { top: auto; bottom: 64px; }
+      @media (max-width: 600px) {
+        .hud { max-width: calc(100vw - 170px); }
+        .player-hud { top: 46px; right: 6px; width: min(154px, calc(100vw - 12px)); gap: 5px; }
+        .minimap-panel, .player-panel { padding: 6px; }
+        #minimap-canvas { max-height: 110px; }
+        .player-panel-title, .player-hp-row { font-size: 9px; }
+        .player-stats { font-size: 9px; }
+        .cooldown-item { width: 40px; }
+        .cooldown-ring { width: 34px; height: 34px; }
+        .cooldown-ring::before { inset: 3px; }
+        .cooldown-ring span { max-width: 29px; font-size: 7px; }
+        .status-icon { padding: 2px 3px; font-size: 8px; }
+        .status-icon b, .status-icon small { font-size: 7px; }
+        /* The new panel owns player/combat readouts on narrow screens; keep the
+           legacy title without letting its duplicate rows sit under the minimap. */
+        .hud-line[data-hud-key="Player HP"],
+        .hud-line[data-hud-key="Уровень"],
+        .hud-line[data-hud-key="XP"],
+        .hud-line[data-hud-key="Класс"],
+        .hud-line[data-hud-key="Атака / защита / скорость"],
+        .hud-line[data-hud-key="Statuses"],
+        .hud-line[data-hud-key="Skills"],
+        .hud-line[data-hud-key="AI"],
+        .hud-line[data-hud-key="Stress"],
+        .hud-line[data-hud-key="Boss"],
+        .hud-line[data-hud-key="Elite"] { display: none; }
+      }
     </style>
   </head>
   <body>
     <canvas id="game"></canvas>
     <div class="hud"></div>
+    <div id="player-hud" class="player-hud" hidden>
+      <section class="minimap-panel" aria-label="Minimap">
+        <canvas id="minimap-canvas" width="180" height="180" role="img" aria-label="Live minimap"></canvas>
+        <div id="minimap-objective" class="minimap-objective"></div>
+      </section>
+      <section id="player-panel" class="player-panel" aria-label="Player information">
+        <div class="player-panel-title"><span id="player-class"></span><span id="player-level"></span></div>
+        <div id="player-status-icons" class="player-status-icons" aria-label="Active statuses"></div>
+        <div class="player-hp-row">
+          <span id="player-hp-text"></span>
+          <div class="player-hp-track" aria-hidden="true"><div id="player-hp-fill"></div></div>
+        </div>
+        <div id="player-stats" class="player-stats"></div>
+        <div id="player-cooldowns" class="player-cooldowns" aria-label="Ability and dodge cooldowns"></div>
+      </section>
+    </div>
     <div id="msg"></div>
     <div id="overlay"></div>
     <div class="hint" id="hint">WASD / arrows — move · R — restart · ` — debug / save / load</div>

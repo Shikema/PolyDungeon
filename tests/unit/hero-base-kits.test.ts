@@ -177,6 +177,27 @@ test('subclass basic attacks do not inherit base-only Iron Front state', () => {
     'the subclass cleave keeps its normal damage and does not proc the old base buff');
 });
 
+test('Warrior Motion refunds basic cooldown only while moving', () => {
+  const moving = hero('warrior', 1);
+  moving.player.vel = { x: 1, y: 0 };
+  moving.player.components.abilities!.cooldowns.war_basic_cleave = 1000;
+  moving.attackCooldownMs = 1000;
+  tickHeroAbilities(moving.world, moving.defs, moving.pipe, undefined, 1000);
+  assert.equal(moving.player.components.abilities?.cooldowns?.war_basic_cleave, 900);
+  const autoCast = {
+    world: moving.world, defs: moving.defs, pipe: moving.pipe,
+    player: moving.player, attackCooldownMs: moving.attackCooldownMs,
+  };
+  autoCastHeroBasic(autoCast, 'unused-target', []);
+  assert.equal(autoCast.attackCooldownMs, 900, 'the legacy mirror keeps the runtime refund');
+
+  const stationary = hero('warrior', 1);
+  stationary.player.vel = { x: 0, y: 0 };
+  stationary.player.components.abilities!.cooldowns.war_basic_cleave = 1000;
+  tickHeroAbilities(stationary.world, stationary.defs, stationary.pipe, undefined, 1000);
+  assert.equal(stationary.player.components.abilities?.cooldowns?.war_basic_cleave, 1000);
+});
+
 test('Rogue combo caps, grants one finisher hit, then resets', () => {
   const session = hero('rogue', 2);
   const target = enemy(session, 'combo', 1.5);
