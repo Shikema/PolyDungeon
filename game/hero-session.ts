@@ -20,6 +20,7 @@ import {
   recomputeHeroStats,
 } from '../engine/sim/hero-progression.js';
 import { changeHeroSubclass, type HeroClassChangeResult } from '../engine/sim/hero-scheduler.js';
+import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import { HERO_KITS } from './content/hero-kits.js';
 import { heroClassInfo, heroKitsForClass } from './content/hero-classes.js';
 
@@ -44,7 +45,10 @@ export function applyHeroClassToSession(
     throw new Error(`kit '${subclassId}' does not belong to '${heroClass}'`);
   }
   const previousHero = session.player.components.heroAbilities;
-  if (options.reset !== false) delete session.player.components.heroProgression;
+  if (options.reset !== false) {
+    delete session.player.components.heroProgression;
+    resetHeroEncounterState(session.player);
+  }
   const nextHero = createHeroAbilityComponent({
     heroClass,
     ...(kit ? { subclassId: kit.id } : {}),

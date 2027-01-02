@@ -19,6 +19,7 @@ import { cancelAbilityCast } from '../engine/sim/abilities.js';
 import { clearKnockbacks, clearPulls } from '../engine/sim/pulls.js';
 import { clearProjectiles } from '../engine/sim/projectiles.js';
 import { ensureSummonRegistry } from '../engine/sim/summons.js';
+import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import {
   addCanonicalMapActor,
   createMapSession,
@@ -305,6 +306,7 @@ function adoptRoomSession(
   player.vel = { x: 0, y: 0 };
   cancelDodge(player);
   cancelAbilityCast(player);
+  resetHeroEncounterState(player);
   player.invulnerable = false;
   addCanonicalMapActor(next.world, next.map, player);
   const nextMapPlayer = next.map.actors.get(player.id);

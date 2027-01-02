@@ -1,24 +1,26 @@
 # PolyDungeon — iterative class skillset drafts
 
-**Status:** **DESIGN_ONLY for subclass kits outside the bounded Mage vertical slice**, 2026-12-30.
+**Status:** **DESIGN_ONLY for subclass kits outside the bounded Mage and Warrior vertical slices**, 2026-12-30.
 The four base automatic attacks are separate live gameplay and each now has focused automated
 verification, including attack/cooldown/kill-XP/save-load. Human manual and final balance acceptance
 remain open.
 
 This is a working draft for user review, not an approved balance pass. Its subclass proposals are not
-runtime implementations; only the separate provisional prototype and the explicitly bounded Mage slice
-below are wired.
+runtime implementations; only the separate provisional prototype and the explicitly bounded Mage and
+Warrior slices below are wired.
 It supplements `PolyDungeon_CLASS_ABILITY_DESIGN.md`; the original 64-ability structure remains
 the counting rule unless the user explicitly approves a change.
 
 > **Revision note (2026-12-30):** a later provisional playtest prototype adds a
 > level-30 +1 effective tier for current-kit abilities and a themed primitive mesh. That prototype
 > does not approve the 16 ascension ideas, their unlock rules, the proposed 50-level cap, or any
-> subclass combat mechanics below outside the bounded Mage slice. The runtime boundary remains explicit in `PolyDungeon_STATUS.md`.
+> subclass combat mechanics below outside the bounded Mage and Warrior slices. The runtime boundary remains explicit in `PolyDungeon_STATUS.md`.
 >
 > **Slice boundary:** the live Mage vertical slice uses the deterministic rotation mapping in
-> `PolyDungeon_CLASS_ABILITY_DESIGN.md` section 5. The void-pull/ice-rain/lava-puddle/chain-lightning
-> mapping and the later steam-rotation variant below remain design drafts, not live player abilities.
+> `PolyDungeon_CLASS_ABILITY_DESIGN.md` section 5. The four provisional Warrior playtest kits are
+> separate runtime exceptions documented in `PolyDungeon_STATUS.md`; their balance is not final.
+> The void-pull/ice-rain/lava-puddle/chain-lightning mapping and the later steam-rotation variant
+> below remain design drafts, not live player abilities.
 
 ## 1. User decisions that override earlier proposals
 

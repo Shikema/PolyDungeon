@@ -1,7 +1,7 @@
 // Combat-ready enemy adaptations of the authored subclass kits.
 //
 // Player bindings in hero-kits.ts remain metadata-only except for the explicitly
-// bounded Mage rotation slice. These definitions are registered only for enemy actors
+// bounded Mage rotation and Warrior slices. These definitions are registered only for enemy actors
 // that explicitly opt into `ai.profile: 'abilities'`, in a separate registry from the
 // player combat definitions. IDs are derived from HERO_KITS so an enemy can never
 // silently borrow another subclass's ability. Numeric values are provisional enemy

@@ -31,6 +31,13 @@ import { INACTIVE_PROPOSAL } from './config.js';
 import { damageDealtMultiplier, damageTakenMultiplier } from './status.js';
 import { nextPhase, phaseIndex } from './types.js';
 import { isDodgeInvulnerable } from '../sim/dodge.js';
+import {
+  collectHeroPassiveProcEvents,
+  heroPassiveDamageDealtMultiplier,
+  heroPassiveDamageTakenMultiplier,
+  heroHealingSpent,
+  setHeroHealingSpent,
+} from '../sim/hero-passives.js';
 
 // ---------------------------------------------------------------------------
 // Internal helpers
@@ -59,6 +66,8 @@ function previewDamage(
     element?: DamageEvent['element'];
     amount: number;
     abilityId?: string;
+    projectileId?: string;
+    projectileDistance?: number;
     baseType?: DamageEvent['baseType'];
     tick?: number;
     source: DamageResult['source'];
@@ -82,6 +91,13 @@ function previewDamage(
     if (dealtMult !== 1 || takenMult !== 1) {
       requested = requested * dealtMult * takenMult;
     }
+    // Persistent hero passives are pure multipliers, folded before arena and
+    // mitigation just like other outgoing/incoming modifiers.
+    if (src) requested *= heroPassiveDamageDealtMultiplier(src, deps.definitions, {
+      ...(p.projectileId !== undefined ? { projectileId: p.projectileId } : {}),
+      ...(p.projectileDistance !== undefined ? { projectileDistance: p.projectileDistance } : {}),
+    });
+    requested *= heroPassiveDamageTakenMultiplier(target, deps.definitions);
     // Arena/element multiplier dep (pure; e.g. elemental surge). Guarded to a
     // sane positive finite value so a bad dep cannot zero/NaN the hit.
     if (deps.damageMultiplier) {
@@ -196,6 +212,8 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
           element: event.element,
           amount: event.amount,
           abilityId: event.abilityId,
+          projectileId: event.projectileId,
+          projectileDistance: event.projectileDistance,
           baseType: event.baseType,
           source: 'damage',
         },
@@ -310,9 +328,27 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       const target = findActor(world, e.targetId);
       if (!target) return { kind: 'noop', reason: `no target '${e.targetId}'` };
       if (!isAlive(target)) return { kind: 'noop', reason: 'target is dead' };
-      const requested = Math.max(0, e.amount);
+      const capKey = e.healingCapKey ?? e.abilityId ?? e.sourceId;
+      const source = findActor(world, e.sourceId);
+      const spent = e.healingCap !== undefined && capKey !== undefined
+        ? heroHealingSpent(source, capKey)
+        : 0;
+      const capRemaining = e.healingCap === undefined
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, e.healingCap - spent);
+      const requested = Math.min(Math.max(0, e.amount), capRemaining);
       const healed = Math.min(requested, Math.max(0, target.maxHp - target.hp));
-      return { kind: 'heal', sourceId: e.sourceId, targetId: e.targetId, requested, healed, ...(e.abilityId !== undefined ? { abilityId: e.abilityId } : {}) };
+      return {
+        kind: 'heal',
+        sourceId: e.sourceId,
+        targetId: e.targetId,
+        requested,
+        healed,
+        ...(e.abilityId !== undefined ? { abilityId: e.abilityId } : {}),
+        ...(e.healingCap !== undefined && capKey !== undefined
+          ? { healingCapKey: capKey, healingCapSpent: spent + healed }
+          : {}),
+      };
     }
 
     case 'statusApply': {
@@ -329,6 +365,12 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
         return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: `unknown status '${event.statusId}'`, sourceId: event.sourceId, abilityId: event.abilityId, attribution };
       }
       const stacks = event.stacks ?? 1;
+      // Bosses resist authored control only, not every harmful status (burns,
+      // curses and other explicit DoTs remain legal). Keep this at the status
+      // definition rather than an actor-wide immunity flag.
+      if (def.bossImmune && target.kind === 'boss') {
+        return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'boss is immune to this control', sourceId: event.sourceId, abilityId: event.abilityId, attribution };
+      }
       if (!Number.isInteger(stacks) || stacks < 1) {
         return { kind: 'statusApply', targetId: event.targetId, statusId: event.statusId, applied: false, reason: 'stacks must be a positive integer', sourceId: event.sourceId, abilityId: event.abilityId, attribution };
       }
@@ -377,6 +419,7 @@ export function preview(event: CombatEvent, world: World, deps: CombatPipelineDe
       if (def.perStack) res.perStack = true;
       if (def.stacking) res.stacking = def.stacking;
       if (def.stunAtStacks !== undefined) res.stunAtStacks = def.stunAtStacks;
+      if (def.taunt !== undefined) res.taunt = def.taunt;
       // Freeze-into-stun: this application would reach the threshold → consume later
       // in apply() and apply the freeze status through the same result path.
       if (def.stunAtStacks !== undefined && def.freezeStatusId) {
@@ -500,6 +543,10 @@ export function apply(result: CombatResult, world: World): void {
       const target = findActor(world, result.targetId);
       if (!target || !isAlive(target) || result.healed <= 0) return;
       target.hp = Math.min(target.maxHp, target.hp + result.healed);
+      if (result.healingCapKey !== undefined && result.healingCapSpent !== undefined) {
+        const source = findActor(world, result.sourceId);
+        if (source) setHeroHealingSpent(source, result.healingCapKey, result.healingCapSpent);
+      }
       return;
     }
 
@@ -529,6 +576,10 @@ export function apply(result: CombatResult, world: World): void {
         if (result.modifiers) existing.modifiers = { ...result.modifiers };
         if (result.perStack) existing.perStack = true;
         if (result.stunAtStacks !== undefined) existing.stunAtStacks = result.stunAtStacks;
+        if (result.taunt !== undefined) {
+          existing.taunt = result.taunt;
+          if (result.taunt) existing.sourceId = result.sourceId;
+        }
       } else {
         // Replace an expired record rather than adding to its old stack count. This
         // also resets DoT progress: a new application is a new status instance.
@@ -546,6 +597,7 @@ export function apply(result: CombatResult, world: World): void {
           modifiers: result.modifiers ? { ...result.modifiers } : undefined,
           perStack: result.perStack,
           stunAtStacks: result.stunAtStacks,
+          taunt: result.taunt,
         };
         const expiredIndex = statuses.findIndex((s) => s.statusId === result.statusId);
         if (expiredIndex >= 0) statuses[expiredIndex] = fresh;
@@ -630,12 +682,28 @@ export function resolveEvent(world: World, event: CombatEvent, deps: CombatPipel
 }
 
 export function createCombatPipeline(deps: CombatPipelineDeps): CombatPipeline {
-  return {
+  const pipeline: CombatPipeline = {
     preview: (event, world) => preview(event, world, deps),
     apply: (result, world) => apply(result, world),
-    resolveEvent: (world, event) => resolveEvent(world, event, deps),
+    resolveEvent: (world, event) => {
+      const result = resolveEvent(world, event, deps);
+      // Passive procs are post-apply orchestration, never hidden mutations in
+      // preview(). Feed them back through the public pipeline so attribution,
+      // immunity, status reactions and kill observers remain consistent.
+      if (event.kind === 'damage' && result.kind === 'damage' && result.dealt > 0 && deps.definitions) {
+        const source = findActor(world, event.sourceId);
+        const target = findActor(world, event.targetId);
+        if (source && target) {
+          for (const procEvent of collectHeroPassiveProcEvents(source, target, event, deps.definitions)) {
+            pipeline.resolveEvent(world, procEvent);
+          }
+        }
+      }
+      return result;
+    },
     definitions: deps.definitions,
   };
+  return pipeline;
 }
 
 // ---------------------------------------------------------------------------

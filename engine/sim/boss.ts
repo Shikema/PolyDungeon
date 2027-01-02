@@ -31,6 +31,7 @@ import { clearPerception } from './perception.js';
 import { clearFlowField } from './flowfield.js';
 import { invalidateActorGrid, pruneExpiredObstacles, segmentBlocked, spawnWallSegment } from './collision.js';
 import { clearEncounterAdds, countEncounterAdds } from './encounter.js';
+import { tauntedLivingPlayer } from './targeting.js';
 
 export type BossAttackStage = 'telegraph' | 'active' | 'recovery';
 
@@ -511,18 +512,30 @@ function hitElapsed(beat: PatternBeat, elapsedInActive: number): number {
  * and the playfield bounds around the origin. Deterministic per world RNG.
  * Returns zones relative to `origin` (no aim rotation), or null.
  */
-export function resolveSafeSpawn(world: World, origin: Vec2, beat: PatternBeat): ZoneShape[] | null {
+export function resolveSafeSpawn(
+  world: World,
+  origin: Vec2,
+  beat: PatternBeat,
+  boss?: Actor,
+): ZoneShape[] | null {
   const rule: SafeSpawnRule | undefined = beat.safeSpawn;
   if (!rule) return null;
   let px = origin.x;
   let py = origin.y;
   let foundPlayer = false;
-  for (const actor of world.actors.values()) {
-    if (!actor.alive || actor.team !== 'player') continue;
-    px = actor.pos.x;
-    py = actor.pos.y;
+  const pursuit = boss ? tauntedLivingPlayer(world, boss) : null;
+  if (pursuit) {
+    px = pursuit.pos.x;
+    py = pursuit.pos.y;
     foundPlayer = true;
-    break;
+  } else {
+    for (const actor of world.actors.values()) {
+      if (!actor.alive || actor.team !== 'player') continue;
+      px = actor.pos.x;
+      py = actor.pos.y;
+      foundPlayer = true;
+      break;
+    }
   }
   if (!foundPlayer) return null;
 
@@ -629,7 +642,11 @@ export function resolveSafeSpawn(world: World, origin: Vec2, beat: PatternBeat):
 }
 
 /** Aim angle (degrees) from an origin toward the first living player-team actor. */
-function aimAtFirstPlayer(world: World, origin: Vec2): number {
+function aimAtFirstPlayer(world: World, origin: Vec2, boss?: Actor): number {
+  const pursuit = boss ? tauntedLivingPlayer(world, boss) : null;
+  if (pursuit) {
+    return (Math.atan2(pursuit.pos.y - origin.y, pursuit.pos.x - origin.x) * 180) / Math.PI;
+  }
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
     return (Math.atan2(actor.pos.y - origin.y, actor.pos.x - origin.x) * 180) / Math.PI;
@@ -639,6 +656,11 @@ function aimAtFirstPlayer(world: World, origin: Vec2): number {
 
 /** Keep a boss's visible/gameplay facing on its hero even while it is rooted. */
 function faceFirstPlayer(world: World, boss: Actor): void {
+  const pursuit = tauntedLivingPlayer(world, boss);
+  if (pursuit) {
+    faceActor(boss, pursuit);
+    return;
+  }
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
     faceActor(boss, actor);
@@ -995,7 +1017,7 @@ function installCastState(
     ticksDone: 0,
     spawnedSafe: null,
     activeMsRolled: null,
-    aimDeg: pattern.aimAtPlayer ? aimAtFirstPlayer(world, origin) : 0,
+    aimDeg: pattern.aimAtPlayer ? aimAtFirstPlayer(world, origin, boss) : 0,
     stageIndex: 0,
   };
   if (slot === 'main') controller.attack = state;
@@ -1104,13 +1126,13 @@ function advanceAttack(
       beat.aimTrackLockMs !== undefined &&
       state.stageElapsedMs < beat.telegraphMs - beat.aimTrackLockMs
     ) {
-      state.aimDeg = aimAtFirstPlayer(world, state.origin);
+      state.aimDeg = aimAtFirstPlayer(world, state.origin, boss);
     }
 
     // Beat entry: resolve the random safe spawn once (first tick of the telegraph)
     // and roll the active-window duration (randomActiveMs → uniform [min, max]).
     if (state.stage === 'telegraph' && state.spawnedSafe === null) {
-      state.spawnedSafe = resolveSafeSpawn(world, state.origin, beat) ?? [];
+      state.spawnedSafe = resolveSafeSpawn(world, state.origin, beat, boss) ?? [];
       state.activeMsRolled =
         beat.randomActiveMs !== undefined
           ? world.rng.range(beat.randomActiveMs.min, beat.randomActiveMs.max)

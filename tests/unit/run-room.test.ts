@@ -426,3 +426,34 @@ test('run fixed step: door transition occurs on the canonical fixed-step path', 
   assert.notEqual(session.run!.currentRoomId, `room_42_0_tutorial`);
   assert.ok(session.world.timeMs >= FIXED_STEP_MS);
 });
+
+test('run room spawn: canonical targets replace the old scene pool without stale actors', () => {
+  const session = createRunSession(42);
+  const oldTargets = [...session.targets];
+  step(session);
+  assert.deepEqual(
+    new Set(session.sim.heroTargetPool ?? []),
+    new Set(oldTargets.map((actor) => actor.id)),
+    'the initial room pool is exactly its registered canonical targets',
+  );
+
+  defeatRunEnemies(session);
+  const transition = chooseRunDoor(session, 'right');
+  assert.equal(transition.ok, true, transition.reason);
+  const nextTargets = [...session.targets];
+  assert.ok(nextTargets.length > 0, 'the next room materializes combat targets');
+  assert.ok(nextTargets.every((actor) => session.world.actors.get(actor.id) === actor));
+  assert.ok(nextTargets.every((actor) => session.map.actors.has(actor.id)));
+  assert.equal(
+    oldTargets.some((actor) => nextTargets.some((next) => next === actor)),
+    false,
+    'old room bodies are not reused',
+  );
+
+  step(session);
+  assert.deepEqual(
+    new Set(session.sim.heroTargetPool ?? []),
+    new Set(nextTargets.map((actor) => actor.id)),
+    'the next room pool contains new spawns and no stale canonical actor',
+  );
+});

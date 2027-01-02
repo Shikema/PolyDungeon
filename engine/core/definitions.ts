@@ -103,6 +103,10 @@ export interface StatusDef {
   freezeStatusId?: string;
   /** Data-driven combos between statuses applied by different ability sources. */
   reactions?: StatusReactionDef[];
+  /** Optional explicit immunity for boss actors (used by authored control abilities). */
+  bossImmune?: boolean;
+  /** Optional pursuit taunt: the source becomes the preferred player target. */
+  taunt?: boolean;
 }
 
 export function validateStatusDef(def: unknown): string[] {
@@ -133,6 +137,12 @@ export function validateStatusDef(def: unknown): string[] {
   }
   if (d.freezeStatusId !== undefined && (typeof d.freezeStatusId !== 'string' || d.freezeStatusId.length === 0)) {
     errs.push('freezeStatusId must be a non-empty string when present');
+  }
+  if (d.bossImmune !== undefined && typeof d.bossImmune !== 'boolean') {
+    errs.push('bossImmune must be boolean when present');
+  }
+  if (d.taunt !== undefined && typeof d.taunt !== 'boolean') {
+    errs.push('taunt must be boolean when present');
   }
   if (d.stunAtStacks !== undefined && d.freezeStatusId === undefined) {
     errs.push('freezeStatusId is required when stunAtStacks is set');
@@ -218,6 +228,24 @@ export function validateStatusDef(def: unknown): string[] {
 
 /** How the ability runtime chooses its primary target. */
 export type AbilityTargetMode = 'self' | 'nearestEnemy' | 'nearest' | 'point';
+
+/** Data-only persistent hero passive rule. It never creates an activation button. */
+export type HeroPassiveRule =
+  | { kind: 'lowHpDamage'; maxBonus: number }
+  | { kind: 'stationaryDamageReduction'; maxReduction: number }
+  | {
+      kind: 'thirdHitHolyProc';
+      every: number;
+      amount: number;
+      selfStatusId: string;
+      maxProcs?: number;
+    }
+  | {
+      kind: 'distanceProjectileDamage';
+      startDistance: number;
+      fullBonusDistance: number;
+      maxBonus: number;
+    };
 
 export interface AbilityDef {
   id: string;
@@ -309,6 +337,16 @@ export interface AbilityDef {
    * This is content data, not a player input sequence or a new control.
    */
   directSequence?: readonly string[];
+  /** Persistent hero passive data; bindings remain non-activatable passives. */
+  heroPassive?: HeroPassiveRule;
+  /** A projectile returns along its captured line after reaching the target. */
+  returningProjectile?: { speedMult?: number };
+  /** Optional per-encounter healing budget, measured in actual HP restored. */
+  healingCap?: number;
+  /** Cleanse every active debuff, rather than only an explicit id allow-list. */
+  cleanseDebuffs?: boolean;
+  /** Cleanse active movement-blocking statuses (full speed multiplier zero). */
+  cleanseMovementBlock?: boolean;
 }
 
 const ABILITY_TARGET_MODES: readonly AbilityTargetMode[] = ['self', 'nearestEnemy', 'nearest', 'point'];
@@ -495,6 +533,55 @@ export function validateAbilityDef(def: unknown): string[] {
   }
   if (d.rotation === 'four-elements' && Array.isArray(d.rotationVariants) && d.rotationVariants.length !== 4) {
     errs.push('four-elements rotationVariants must contain exactly four ability ids');
+  }
+  if (d.heroPassive !== undefined) {
+    const passive = d.heroPassive as Record<string, unknown>;
+    if (typeof passive !== 'object' || passive === null || Array.isArray(passive)) {
+      errs.push('heroPassive must be an object when present');
+    } else {
+      const kind = passive.kind;
+      if (!['lowHpDamage', 'stationaryDamageReduction', 'thirdHitHolyProc', 'distanceProjectileDamage'].includes(String(kind))) {
+        errs.push('heroPassive.kind is invalid');
+      }
+      for (const key of ['maxBonus', 'maxReduction', 'startDistance', 'fullBonusDistance'] as const) {
+        if (passive[key] !== undefined && (typeof passive[key] !== 'number' || !Number.isFinite(passive[key] as number) || (passive[key] as number) < 0)) {
+          errs.push(`heroPassive.${key} must be a finite number >= 0`);
+        }
+      }
+      if (kind === 'lowHpDamage' && (typeof passive.maxBonus !== 'number' || !Number.isFinite(passive.maxBonus) || passive.maxBonus < 0)) {
+        errs.push('lowHpDamage requires maxBonus >= 0');
+      }
+      if (kind === 'stationaryDamageReduction' && (typeof passive.maxReduction !== 'number' || !Number.isFinite(passive.maxReduction) || passive.maxReduction < 0 || passive.maxReduction > 1)) {
+        errs.push('stationaryDamageReduction requires maxReduction in 0..1');
+      }
+      if (kind === 'thirdHitHolyProc') {
+        if (!Number.isSafeInteger(passive.every) || (passive.every as number) < 1) errs.push('thirdHitHolyProc.every must be a positive integer');
+        if (typeof passive.amount !== 'number' || !Number.isFinite(passive.amount) || passive.amount < 0) errs.push('thirdHitHolyProc.amount must be >= 0');
+        if (typeof passive.selfStatusId !== 'string' || passive.selfStatusId.length === 0) errs.push('thirdHitHolyProc.selfStatusId is required');
+        if (passive.maxProcs !== undefined && (!Number.isSafeInteger(passive.maxProcs) || (passive.maxProcs as number) < 0)) errs.push('thirdHitHolyProc.maxProcs must be a non-negative integer');
+      }
+      if (kind === 'distanceProjectileDamage') {
+        for (const key of ['startDistance', 'fullBonusDistance', 'maxBonus'] as const) {
+          if (typeof passive[key] !== 'number' || !Number.isFinite(passive[key] as number) || (passive[key] as number) < 0) errs.push(`distanceProjectileDamage.${key} must be >= 0`);
+        }
+        if (typeof passive.fullBonusDistance === 'number' && typeof passive.startDistance === 'number'
+          && passive.fullBonusDistance < passive.startDistance) errs.push('distanceProjectileDamage.fullBonusDistance must be >= startDistance');
+      }
+    }
+  }
+  if (d.returningProjectile !== undefined) {
+    const returning = d.returningProjectile as Record<string, unknown>;
+    if (attackType !== 'projectile' || typeof returning !== 'object' || returning === null || Array.isArray(returning)) {
+      errs.push('returningProjectile requires projectile attackType and an object value');
+    } else if (returning.speedMult !== undefined && (typeof returning.speedMult !== 'number' || !Number.isFinite(returning.speedMult) || (returning.speedMult as number) <= 0)) {
+      errs.push('returningProjectile.speedMult must be > 0');
+    }
+  }
+  if (d.healingCap !== undefined && (typeof d.healingCap !== 'number' || !Number.isFinite(d.healingCap) || d.healingCap < 0)) {
+    errs.push('healingCap must be a finite number >= 0');
+  }
+  for (const key of ['cleanseDebuffs', 'cleanseMovementBlock'] as const) {
+    if (d[key] !== undefined && typeof d[key] !== 'boolean') errs.push(`${key} must be boolean when present`);
   }
   return errs;
 }
@@ -1562,6 +1649,7 @@ export function createDefinitionSet(): DefinitionSet {
               ...(a.cleanseStatusIds ?? []),
               ...(a.removeStatusIds ?? []),
               ...(a.summonStatusIds ?? []),
+              ...(a.heroPassive?.kind === 'thirdHitHolyProc' ? [a.heroPassive.selfStatusId] : []),
             ],
             statuses as unknown as Registry<{ id: string }>,
           ),

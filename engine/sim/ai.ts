@@ -32,6 +32,7 @@ import { dist } from '../core/math.js';
 import { speedMultiplier } from '../core/status.js';
 import { segmentBlocked } from './collision.js';
 import { isDodgeActive } from './dodge.js';
+import { tauntedLivingPlayer } from './targeting.js';
 
 // ---------------------------------------------------------------------------
 // Profiles & memory
@@ -243,8 +244,10 @@ export function buildAiSituation(
   let playerCasting = false;
   let playerMoving = false;
   let playerHpFraction: number | undefined;
+  const pursuit = caster ? tauntedLivingPlayer(world, caster) : null;
   for (const actor of world.actors.values()) {
     if (!actor.alive || actor.team !== 'player') continue;
+    if (pursuit && actor.id !== pursuit.id) continue;
     playerDist = dist(actor.pos, origin);
     losBlocked = segmentBlocked(world.obstacles, origin, actor.pos, 0);
     playerDisabled = speedMultiplier(actor) === 0;

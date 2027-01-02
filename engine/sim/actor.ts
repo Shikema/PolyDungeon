@@ -36,6 +36,8 @@ export interface StatusInstance {
   perStack?: boolean;
   /** Freeze threshold folded from the definition (N stacks → stun). */
   stunAtStacks?: number;
+  /** Optional pursuit-taunt marker folded from the status definition. */
+  taunt?: boolean;
 }
 
 /** Serializable, absolute-time state for one in-progress ability cast. */

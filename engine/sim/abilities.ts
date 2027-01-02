@@ -29,6 +29,7 @@ import { projectileDefinitionForAbility, spawnProjectile } from './projectiles.j
 import { clamp, dist, type Vec2 } from '../core/math.js';
 import { isStunned } from '../core/status.js';
 import { segmentBlocked } from './collision.js';
+import { isPursuitTarget } from './targeting.js';
 import { applyPull, applyKnockback } from './pulls.js';
 import type { AbilityAction, AbilityActionInput } from './input.js';
 import type { Simulation } from './simulation.js';
@@ -221,17 +222,23 @@ function selectPrimary(
 
   let best: Actor | null = null;
   let bestDistance = Infinity;
+  let bestIsPursuit = false;
   for (const candidate of world.actors.values()) {
     if (!isAlive(candidate) || !eligible(caster, candidate, mode) || !inTargetPool(request.targetPool, candidate)) continue;
     const distance = dist(caster.pos, candidate.pos);
     if (!inRange(world, caster, def, candidate.pos, candidate.radius)) continue;
     if (!hasLineOfSight(world, def, caster.pos, candidate.pos)) continue;
+    const pursuit = caster.team === 'enemy' && isPursuitTarget(caster, candidate);
     if (
-      distance < bestDistance - 1e-9 ||
-      (Math.abs(distance - bestDistance) <= 1e-9 && best !== null && candidate.id < best.id)
+      (pursuit && !bestIsPursuit) ||
+      (pursuit === bestIsPursuit && (
+        distance < bestDistance - 1e-9 ||
+        (Math.abs(distance - bestDistance) <= 1e-9 && best !== null && candidate.id < best.id)
+      ))
     ) {
       best = candidate;
       bestDistance = distance;
+      bestIsPursuit = pursuit;
     }
   }
   if (!best) return { ok: false, reason: 'no valid target in range' };
@@ -253,10 +260,14 @@ export function automaticAbilityTarget(
   caster: Actor,
   def: AbilityDef,
   targetPos?: Vec2,
+  targetPool?: readonly string[],
+  targetId?: string,
 ): AutomaticAbilityTarget | undefined {
   const selected = selectPrimary(world, caster, def, {
     abilityId: def.id,
+    ...(targetId !== undefined ? { targetId } : {}),
     ...(targetPos ? { targetPos: { ...targetPos } } : {}),
+    ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
   });
   if (!selected.ok) return undefined;
   return { target: selected.target, pos: { ...selected.pos } };
@@ -512,7 +523,20 @@ function resolveCast(
       })));
       results.push(...resolveStatusReactions(world, defs, pipeline, supportTarget.id, statusId, caster.id, def.id));
     }
-    for (const statusId of def.cleanseStatusIds ?? []) {
+    const cleanseIds = new Set(def.cleanseStatusIds ?? []);
+    if (def.cleanseDebuffs || def.cleanseMovementBlock) {
+      const debuffKinds = new Set(['poison', 'curse', 'burn', 'slow', 'stun']);
+      for (const status of supportTarget.components.statuses ?? []) {
+        if (status.remainingMs <= 0) continue;
+        const statusDef = defs.statuses.tryGet(status.statusId);
+        const movementBlock = statusDef?.modifiers?.speedMult === 0 || statusDef?.kind === 'stun';
+        const debuff = statusDef !== undefined && debuffKinds.has(statusDef.kind);
+        if ((def.cleanseMovementBlock && movementBlock) || (def.cleanseDebuffs && debuff)) {
+          cleanseIds.add(status.statusId);
+        }
+      }
+    }
+    for (const statusId of cleanseIds) {
       results.push(pipeline.resolveEvent(world, statusRemoveEvent({
         sourceId: caster.id,
         targetId: supportTarget.id,
@@ -525,6 +549,7 @@ function resolveCast(
         targetId: supportTarget.id,
         amount: def.healAmount!,
         abilityId: def.id,
+        ...(def.healingCap !== undefined ? { healingCap: def.healingCap, healingCapKey: def.id } : {}),
       })));
     }
   };
@@ -693,12 +718,13 @@ export function requestAbility(
   const actor = world.actors.get(actorId);
   if (!actor) return rejected(actorId, abilityId, `actor '${actorId}' is missing`);
   if (!isAlive(actor)) return rejected(actorId, abilityId, 'actor is dead');
-  if (isStunned(actor)) return rejected(actorId, abilityId, 'actor is stunned');
 
   const rotationChoice = heroElementRotationChoice(defs, actor, abilityId);
   const abilityRegistry = abilityRegistryForActor(defs, actor, abilityId);
   const def = resolveHeroAbilityDef(defs, actor, abilityId, rotationChoice?.element);
   if (!def) return rejected(actorId, abilityId, `unknown ability '${abilityId}'`);
+  const selfCleanse = def.targeting === 'self' && (def.cleanseMovementBlock === true || def.cleanseDebuffs === true);
+  if (isStunned(actor) && !selfCleanse) return rejected(actorId, abilityId, 'actor is stunned');
   if (def.isExecution) {
     return rejected(actorId, abilityId, 'execution requires an explicit ExecuteEvent context');
   }
