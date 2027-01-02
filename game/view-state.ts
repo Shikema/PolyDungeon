@@ -4,6 +4,7 @@
 
 import type { ZoneShape } from '../engine/core/definitions.js';
 import type { EnemyPartDef } from '../engine/core/assembly.js';
+import type { MinimapView, PlayerPanelView } from './player-hud.js';
 
 export interface ViewTerrainCell {
   id: string;
@@ -158,6 +159,9 @@ export interface ViewState {
   terrain?: ViewTerrainCell[];
   walls: ViewWall[];
   labels?: ViewLabel[];
+  /** Canonical player information panel and live minimap, when supplied by a session view. */
+  playerPanel?: PlayerPanelView;
+  minimap?: MinimapView;
   hud: { title: string; lines: Array<[string, string]>; msg: string };
 }
 

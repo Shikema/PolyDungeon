@@ -158,6 +158,55 @@ try {
     classId: 'warrior', mode: 'test', seed: 42,
   }));
   ok(started === true, 'browser starts gameplay after an explicit base-class selection');
+  const playerHud = await page.evaluate(() => {
+    const view = window.__pd?.getView();
+    const root = document.getElementById('player-hud');
+    const canvas = document.getElementById('minimap-canvas');
+    return {
+      visible: root?.hidden === false,
+      className: document.getElementById('player-class')?.textContent ?? '',
+      hp: document.getElementById('player-hp-text')?.textContent ?? '',
+      cooldownItems: document.querySelectorAll('#player-cooldowns .cooldown-item').length,
+      expectedCooldowns: view?.playerPanel?.cooldowns.length ?? 0,
+      minimapEnemies: view?.minimap?.enemies.length ?? 0,
+      objective: document.getElementById('minimap-objective')?.textContent ?? '',
+      canvasWidth: canvas?.width ?? 0,
+    };
+  });
+  ok(playerHud.visible && playerHud.className.includes('Воин') && playerHud.hp.includes('/')
+    && playerHud.cooldownItems === playerHud.expectedCooldowns && playerHud.cooldownItems >= 2
+    && playerHud.minimapEnemies > 0 && playerHud.objective.length > 0 && playerHud.canvasWidth > 0,
+  'player panel, minimap and ability/dodge radial controls render from canonical view data');
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.waitForFunction(() => window.innerWidth === 320);
+  const narrowHud = await page.evaluate(() => {
+    const root = document.getElementById('player-hud')?.getBoundingClientRect();
+    const minimap = document.querySelector('.minimap-panel')?.getBoundingClientRect();
+    const debug = [...document.querySelectorAll('button')]
+      .find((button) => button.textContent?.includes('DEBUG'))?.getBoundingClientRect();
+    const overlaps = !!minimap && !!debug && !(debug.right <= minimap.left || debug.left >= minimap.right
+      || debug.bottom <= minimap.top || debug.top >= minimap.bottom);
+    const legacyOverlap = !!minimap && [...document.querySelectorAll('.hud-line')].some((line) => {
+      if (getComputedStyle(line).display === 'none') return false;
+      const rect = line.getBoundingClientRect();
+      return !(rect.right <= minimap.left || rect.left >= minimap.right
+        || rect.bottom <= minimap.top || rect.top >= minimap.bottom);
+    });
+    return {
+      documentWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      rootRight: root?.right ?? 0,
+      debugOverlap: overlaps,
+      legacyOverlap,
+    };
+  });
+  ok(narrowHud.documentWidth <= narrowHud.innerWidth && narrowHud.rootRight <= narrowHud.innerWidth
+    && !narrowHud.debugOverlap && !narrowHud.legacyOverlap,
+  'player HUD and minimap fit a narrow viewport without overflow or HUD overlap');
+  await page.setViewportSize({ width: 420, height: 860 });
+  await page.waitForFunction(() => window.innerWidth === 420);
+
   const noFlashingView = await page.evaluate(() => {
     window.__pd?.setSettings({ flashing: 'no-flashing' });
     const view = window.__pd?.getView();
@@ -283,6 +332,17 @@ try {
   // started even if this evaluation happens after that window has elapsed.
   ok(dodge.x > beforeSpace && dodge.cooldown > 0,
     'Space performs a movement-direction map dodge with cooldown');
+  const dodgeRadial = await page.evaluate(() => {
+    const item = document.querySelector('#player-cooldowns [data-ability-id="dodge"]');
+    const ring = item?.querySelector('.cooldown-ring');
+    return {
+      found: !!item,
+      degrees: ring instanceof HTMLElement ? ring.style.getPropertyValue('--cooldown-deg') : '',
+      text: item?.textContent ?? '',
+    };
+  });
+  ok(dodgeRadial.found && dodgeRadial.degrees.length > 0 && dodgeRadial.text.includes('s'),
+    'dodge cooldown uses a canonical radial progress indicator');
 
   await debugClick(page, 'Pause / resume');
   const pausedAt = await page.evaluate(() => window.__pd.session.world.timeMs);
@@ -296,6 +356,16 @@ try {
   const chilled = await page.evaluate(() => window.__pd.session.player.components.statuses
     ?.some((status) => status.statusId === 'chilled') ?? false);
   ok(chilled, 'map status zone applies chill through the live session');
+  const statusHud = await page.evaluate(() => ({
+    icons: [...document.querySelectorAll('#player-status-icons .status-icon')].map((icon) => ({
+      id: icon.getAttribute('data-status-id'),
+      text: icon.textContent ?? '',
+    })),
+    aboveHp: document.getElementById('player-status-icons')?.nextElementSibling
+      ?.classList.contains('player-hp-row') ?? false,
+  }));
+  ok(statusHud.aboveHp && statusHud.icons.some((icon) => icon.id === 'chilled' && icon.text.includes('×') && icon.text.includes('s')),
+    'player status icons show canonical stacks and remaining duration above the HP bar');
 
   await debugClick(page, 'Summon Dummy');
   const summoned = await page.evaluate(() => {
@@ -369,10 +439,13 @@ try {
       kind: session.arenas.get('boss')?.boss.kind,
       pits: window.__pd.getView().zones.filter((zone) => zone.color === 'pit').length,
       playerPresent: session.world.actors.has('player'),
+      playerPanel: !!window.__pd.getView().playerPanel,
+      minimap: !!window.__pd.getView().minimap,
     };
   });
-  ok(boss.active === 'boss' && boss.kind === 'boss' && boss.playerPresent,
-    'boss arena remains live through the direct arena transition');
+  ok(boss.active === 'boss' && boss.kind === 'boss' && boss.playerPresent
+    && boss.playerPanel && boss.minimap,
+  'boss arena remains live through the direct arena transition with the player HUD');
   ok(boss.pits === 0, 'boss arena has no legacy visual pits');
   await page.evaluate(() => window.__pd.leaveArena());
   const returned = await page.evaluate(() => ({
@@ -393,10 +466,13 @@ try {
       phase: field?.boss.phase ?? null,
       phaseLess: field?.ctl.phaseLess,
       pits: window.__pd.getView().zones.filter((zone) => zone.color === 'pit').length,
+      playerPanel: !!window.__pd.getView().playerPanel,
+      minimap: !!window.__pd.getView().minimap,
     };
   });
-  ok(elite.active === 'elite' && elite.kind === 'elite' && elite.phase === null && elite.phaseLess,
-    'elite arena retains phase-less boss/elite gameplay');
+  ok(elite.active === 'elite' && elite.kind === 'elite' && elite.phase === null && elite.phaseLess
+    && elite.playerPanel && elite.minimap,
+  'elite arena retains phase-less boss/elite gameplay and player HUD');
   ok(elite.pits === 0, 'elite arena has no legacy visual pits');
   await page.evaluate(() => window.__pd.leaveArena());
 
@@ -406,9 +482,15 @@ try {
     pd.save();
     pd.restart();
     pd.load();
-    return { hp: pd.session.player.hp, version: JSON.parse(localStorage.getItem('polydungeon.session.v2')).version };
+    return {
+      hp: pd.session.player.hp,
+      panelHp: pd.getView().playerPanel?.hp,
+      minimap: !!pd.getView().minimap,
+      version: JSON.parse(localStorage.getItem('polydungeon.session.v2')).version,
+    };
   });
-  ok(saveLoad.hp === 73 && saveLoad.version === 2, 'v2 localStorage save/load restores player state');
+  ok(saveLoad.hp === 73 && saveLoad.panelHp === 73 && saveLoad.minimap && saveLoad.version === 2,
+    'v2 localStorage save/load restores player state and player HUD');
 
   const arenaSaveLoad = await page.evaluate(() => {
     const pd = window.__pd;
@@ -427,11 +509,14 @@ try {
       forced: restoredField?.ctl.forceNextPattern,
       canonicalPlayer: restored.world.actors.get('player') === restored.player,
       pits: pd.getView().zones.filter((zone) => zone.color === 'pit').length,
+      playerPanel: !!pd.getView().playerPanel,
+      minimap: !!pd.getView().minimap,
     };
   });
   ok(arenaSaveLoad.active === 'boss' && arenaSaveLoad.hp === 777 && arenaSaveLoad.forced === 'slam'
-    && arenaSaveLoad.canonicalPlayer && arenaSaveLoad.pits === 0,
-  'v2 save/load restores an active arena, boss controller state and canonical player');
+    && arenaSaveLoad.canonicalPlayer && arenaSaveLoad.pits === 0
+    && arenaSaveLoad.playerPanel && arenaSaveLoad.minimap,
+  'v2 save/load restores an active arena, boss controller state, canonical player and player HUD');
   await page.evaluate(() => window.__pd.leaveArena());
 
   await page.evaluate(() => window.__pd.start({
@@ -713,11 +798,12 @@ try {
       savedIds: reward?.offers.map((offer) => offer.catalogId) ?? [],
       blocked: pd.chooseDoor('right'),
       room: pd.session.run?.currentRoomId,
+      minimapDoorsLocked: pd.getView().minimap?.doors.every((door) => door.locked) ?? false,
     };
   });
   ok(rewardUi.status === 'pending' && rewardUi.count === 2
     && rewardUi.ids.length === 2 && rewardUi.ids.every((id, index) => id === rewardUi.savedIds[index])
-    && rewardUi.blocked === false && rewardUi.room,
+    && rewardUi.blocked === false && rewardUi.room && rewardUi.minimapDoorsLocked,
   'room-clear HUD shows two approved seeded reward choices and blocks the door until acquisition');
 
   const pendingRewardRestore = await page.evaluate(() => {

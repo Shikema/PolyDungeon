@@ -1,6 +1,8 @@
 // Session-level hero selection and progression adapters. No DOM in this module.
 
 import type { MapSession } from './map-session.js';
+import type { Actor } from '../engine/sim/actor.js';
+import type { DefinitionSet } from '../engine/core/definitions.js';
 import type { HeroClassId } from '../engine/core/hero_abilities.js';
 import { createHeroAbilityComponent, heroBaseKitForClass, heroKitById } from '../engine/core/hero_abilities.js';
 import {
@@ -27,6 +29,12 @@ import { heroClassInfo, heroKitsForClass } from './content/hero-classes.js';
 export interface ApplyHeroClassOptions {
   /** Reset an existing run's progression when starting a genuinely new class/run. */
   reset?: boolean;
+}
+
+/** Structural session subset shared by map and retained field hero views. */
+export interface HeroProgressionSource {
+  player: Actor;
+  defs: DefinitionSet;
 }
 
 /**
@@ -112,7 +120,7 @@ export interface HeroProgressionView {
 }
 
 /** Serializable read model used by the HUD, menu reference and browser diagnostics. */
-export function heroProgressionView(session: MapSession, ascensionName?: string): HeroProgressionView | undefined {
+export function heroProgressionView(session: HeroProgressionSource, ascensionName?: string): HeroProgressionView | undefined {
   const component = session.player.components.heroProgression;
   const hero = session.player.components.heroAbilities;
   if (!component || !hero?.heroClass) return undefined;
@@ -155,7 +163,7 @@ export function heroProgressionView(session: MapSession, ascensionName?: string)
 }
 
 /** Compact HUD rows; the existing renderer remains the sole view-model source. */
-export function heroHudLines(session: MapSession): Array<[string, string]> {
+export function heroHudLines(session: HeroProgressionSource): Array<[string, string]> {
   const view = heroProgressionView(session);
   if (!view) return [];
   const xp = view.level >= view.maxLevel

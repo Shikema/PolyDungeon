@@ -55,6 +55,7 @@ import {
   type GameSettings,
 } from './settings.js';
 import { createBrowserFeedback } from './feedback.js';
+import { createPlayerHudUI } from './player-hud-ui.js';
 
 const SAVE_KEY = 'polydungeon.session.v2';
 const LEGACY_SAVE_KEY = 'polydungeon.session.v1';
@@ -247,6 +248,7 @@ function main(): void {
   const hudRoot = document.querySelector('.hud');
   const hudMsg = document.getElementById('msg');
   const overlay = document.getElementById('overlay');
+  const playerHud = createPlayerHudUI();
   let lastHud = '';
 
   function hasSave(): boolean {
@@ -390,6 +392,7 @@ function main(): void {
   }
 
   function applyView(view: ViewState): void {
+    playerHud.update(view);
     if (hudRoot) {
       const signature = view.hud.title + '|' + view.hud.lines.map((line) => line.join('=')).join('|');
       if (signature !== lastHud) {
