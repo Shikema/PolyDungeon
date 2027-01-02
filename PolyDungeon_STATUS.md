@@ -381,7 +381,7 @@ profiles, normalization старых saves и общие boss/elite controller p
 продуктовый vertical slice**. Не перескакивать на loot/currency economy, Deep AI или новый UI до завершения
 предыдущего этапа.
 
-### 0. ТЕКУЩАЯ ЗАДАЧА — обязательный player HUD/UI vertical slice
+### 0. Player HUD/UI vertical slice и visual-only replacement старого HUD
 
 **Предыдущий этап (2026-12-30):** для каждого базового класса зафиксирован отдельный полный
 набор **1 passive + 2 short automatic abilities + 1 ultimate** в
@@ -405,6 +405,14 @@ player HP bar. Presentation читает canonical session/view data и не м�
 **Состояние: PARTIAL / LIVE (automated + browser smoke; final visual/manual acceptance open).**
 Map, run room и retained arena подключены; unit и browser проверки проходят. Финальная визуальная
 и ручная acceptance HUD не объявляется завершённой только потому, что tests зелёные.
+
+**Текущий increment — visual-only replacement старого HUD:** по прикреплённому screenshot текущий
+player HUD заменён сеткой «панель героя слева, миникарта справа; пассивки и DPS ниже». Legacy
+`.hud` скрыт только когда новый panel активен. Canonical automatic combat и input не изменены;
+старые summon/auto-toggle/dodge/system/debug controls, hotkeys и второй input system не добавлены.
+Показываются только реальные owned/live passives; metadata-only bindings исключены. DPS остаётся
+`—` с пояснением, пока канонического damage-history tracker нет. Скриншоты replacement layout
+осмотрены на 320, 360, 390, 420 и 1024 px; ручная acceptance пользователем отдельно не подтверждена.
 
 ### 1. ЗАВЕРШЕНО — глубокий GitHub audit
 
@@ -475,6 +483,8 @@ visual/manual acceptance and numeric balance remain explicit and open.
   metadata/design only, and enemy adaptations do not enable them.
 - **P3 future milestones:** Deep AI core, skeleton AI/full rigs/external models/vertical flight, and
   audio/PWA/offline/full mobile shell/settings/codex. Native/APK packaging remains outside scope.
+- **Отдельная очередь meshes — PLANNED / не начата:** сначала meshes для всех hero classes и abilities,
+  затем enemies, elites и bosses. Это отдельная работа, не часть visual-only HUD replacement.
 
 Completed integration foundations — live map, basic/recursive AI, canonical persistence/assembly and
 room/arena flows — are recorded in section 4 and are not repeated as current backlog.
@@ -549,7 +559,19 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
 
 ## 8. Текущая проверка
 
-На момент обновления документа:
+### Финальная проверка visual-only HUD replacement (2026-12-30)
+
+- `npm test` — **616/616** unit tests passed.
+- `npm run test:browser` — **68/68** browser smoke checks passed with Playwright Chromium.
+- `npm run typecheck` и `git diff --check` — passed.
+- `npm run build` — passed (`release/polydungeon.html`, **1,111,326 bytes**; ignored artifact).
+- Final screenshots inspected at **320, 360, 390, 420 and 1024 px**. At 320/360 px the HUD root is
+  **181 px** high and `scrollWidth == innerWidth`; no horizontal overflow was found. The replacement
+  preserves canonical input/automatic combat and adds no old gameplay/debug controls.
+
+### Предыдущий snapshot
+
+На момент предыдущего обновления документа:
 
 - `npm test` — **612/612** unit tests passed. Coverage includes the separate four base-class 1+2+1 kits,
   their automatic reactions/cooldowns/cast control/projectile interception and base-only progression, plus all four
@@ -595,6 +617,11 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
 Записи ниже — исторические снимки increments; актуальные статусы, границы и открытые пункты
 находятся в разделах 3–8.
 
+- **2026-12-30 — visual-only replacement старого HUD:** заменён текущий player HUD сеткой из
+  attached screenshot (hero/minimap, passives/DPS); legacy HUD скрыт только при активном new panel.
+  Canonical automatic combat/input не изменены, старые controls и второй input system не восстановлены,
+  unsupported DPS отображается как `—`. Проверки: **616/616 unit**, **68/68 browser smoke**, typecheck,
+  production build (**1,111,326 bytes**) и `git diff --check`; mobile/desktop screenshots осмотрены.
 - **2026-12-30 — mandatory player HUD/UI vertical slice:** добавлены DOM-free canonical view model
   `game/player-hud.ts` и browser adapter `game/player-hud-ui.ts`; minimap, player panel, radial ability/dodge
   cooldowns и status icons above HP подключены к map, run room и retained arena. Metadata-only subclass

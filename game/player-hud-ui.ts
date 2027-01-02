@@ -112,9 +112,11 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
   const canvas = document.getElementById('minimap-canvas') as HTMLCanvasElement | null;
   const statusRoot = document.getElementById('player-status-icons');
   const cooldownRoot = document.getElementById('player-cooldowns');
+  const passivesRoot = document.getElementById('player-passives');
   const hpFill = document.getElementById('player-hp-fill');
   let statusSignature = '';
   let cooldownSignature = '';
+  let passiveSignature = '';
   const statusParts = new Map<string, { icon: HTMLElement; meta: HTMLElement }>();
   const cooldownParts = new Map<string, { ring: HTMLElement; meta: HTMLElement; item: HTMLElement }>();
 
@@ -122,8 +124,10 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
     update(view: ViewState): void {
       const panel = view.playerPanel;
       const map = view.minimap;
+      const active = Boolean(panel && map);
+      document.body.classList.toggle('player-hud-active', active);
       if (!root) return;
-      root.hidden = !panel || !map;
+      root.hidden = !active;
       if (!panel || !map) return;
       root.classList.toggle('no-flashing', view.noFlashing === true || view.flashing === 'no-flashing');
 
@@ -136,8 +140,25 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
         : 'LV —');
       text(document, 'player-hp-text', `${Math.ceil(panel.hp)} / ${Math.ceil(panel.maxHp)}`);
       text(document, 'player-stats', `ATK ${panel.stats.attack} · DEF ${panel.stats.defense} · SPD ${panel.stats.speed.toFixed(2)}`);
+      text(document, 'player-dps', panel.dps === undefined ? '—' : `${Math.round(panel.dps * 10) / 10}/s`);
       text(document, 'minimap-objective', map.objective);
       if (hpFill) hpFill.style.width = `${panel.hpRatio * 100}%`;
+
+      const nextPassiveSignature = panel.passives.map((passive) => `${passive.id}:${passive.label}:${passive.level}`).join('|');
+      if (passivesRoot && nextPassiveSignature !== passiveSignature) {
+        passiveSignature = nextPassiveSignature;
+        passivesRoot.replaceChildren(...panel.passives.map((passive) => {
+          const item = document.createElement('span');
+          item.className = 'passive-item';
+          item.dataset.passiveId = passive.id;
+          const label = document.createElement('b');
+          label.textContent = passive.label;
+          const level = document.createElement('small');
+          level.textContent = `×${passive.level}`;
+          item.append(label, level);
+          return item;
+        }));
+      }
 
       const nextStatusSignature = panel.statuses.map((status) => `${status.id}:${status.stacks}`).join('|');
       if (statusRoot && nextStatusSignature !== statusSignature) {

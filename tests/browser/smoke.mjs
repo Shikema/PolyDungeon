@@ -178,6 +178,22 @@ try {
     && playerHud.minimapEnemies > 0 && playerHud.objective.length > 0 && playerHud.canvasWidth > 0,
   'player panel, minimap and ability/dodge radial controls render from canonical view data');
 
+  const oldHudLayout = await page.evaluate(() => {
+    const hero = document.getElementById('player-panel')?.getBoundingClientRect();
+    const minimap = document.querySelector('.minimap-panel')?.getBoundingClientRect();
+    return {
+      heroLeft: hero?.left ?? 0,
+      minimapLeft: minimap?.left ?? 0,
+      passives: document.querySelectorAll('#player-passives .passive-item').length,
+      dps: document.getElementById('player-dps')?.textContent ?? '',
+      buttons: document.querySelectorAll('#player-hud button').length,
+      legacyDisplay: getComputedStyle(document.querySelector('.hud')).display,
+    };
+  });
+  ok(oldHudLayout.heroLeft < oldHudLayout.minimapLeft && oldHudLayout.passives > 0
+    && oldHudLayout.dps === '—' && oldHudLayout.buttons === 0 && oldHudLayout.legacyDisplay === 'none',
+  'old-HUD-inspired panels replace the legacy HUD without adding gameplay buttons');
+
   await page.setViewportSize({ width: 320, height: 568 });
   await page.waitForFunction(() => window.innerWidth === 320);
   const narrowHud = await page.evaluate(() => {
