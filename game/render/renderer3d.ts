@@ -10,7 +10,8 @@
 
 import * as THREE from 'three';
 import type { ZoneShape } from '../../engine/core/definitions.js';
-import type { EnemyPartShape } from '../../engine/core/assembly.js';
+import type { EnemyPartShape, EnemyProceduralMesh } from '../../engine/core/assembly.js';
+import { createProceduralMeshGeometry } from './procedural-mesh.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
 import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from '../view-state.js';
@@ -507,15 +508,26 @@ export function createRenderer3D(
   cubeMesh.frustumCulled = false;
   scene.add(cubeMesh);
 
-  const partGeometries: Record<EnemyPartShape, THREE.BufferGeometry> = {
+  type PartGeometryKey = EnemyPartShape | EnemyProceduralMesh;
+  const partGeometries: Record<PartGeometryKey, THREE.BufferGeometry> = {
     box: new THREE.BoxGeometry(1, 1, 1),
     sphere: new THREE.SphereGeometry(0.5, 16, 12),
     cylinder: new THREE.CylinderGeometry(0.5, 0.5, 1, 16),
     cone: new THREE.ConeGeometry(0.5, 1, 16),
+    capsule: createProceduralMeshGeometry('capsule'),
+    faceted: createProceduralMeshGeometry('faceted'),
+    wing: createProceduralMeshGeometry('wing'),
+    shell: createProceduralMeshGeometry('shell'),
+    shard: createProceduralMeshGeometry('shard'),
   };
   interface PartPool { mesh: THREE.InstancedMesh; capacity: number }
-  const partPools = new Map<EnemyPartShape, PartPool>();
-  const partShapes: readonly EnemyPartShape[] = ['box', 'sphere', 'cylinder', 'cone'];
+  const partPools = new Map<PartGeometryKey, PartPool>();
+  const partGeometryKeys: readonly PartGeometryKey[] = [
+    'box', 'sphere', 'cylinder', 'cone', 'capsule', 'faceted', 'wing', 'shell', 'shard',
+  ];
+  function emptyPartGeometryCounts(): Record<PartGeometryKey, number> {
+    return { box: 0, sphere: 0, cylinder: 0, cone: 0, capsule: 0, faceted: 0, wing: 0, shell: 0, shard: 0 };
+  }
 
   function configureInstancedMesh(mesh: THREE.InstancedMesh): void {
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -535,22 +547,22 @@ export function createRenderer3D(
     scene.add(cubeMesh);
   }
 
-  function ensurePartCapacity(shape: EnemyPartShape, n: number): void {
+  function ensurePartCapacity(key: PartGeometryKey, n: number): void {
     if (n <= 0) return;
-    let pool = partPools.get(shape);
+    let pool = partPools.get(key);
     if (!pool) {
       let initialCapacity = 16;
       while (initialCapacity < n) initialCapacity *= 2;
-      const mesh = new THREE.InstancedMesh(partGeometries[shape], cubeMat, initialCapacity);
+      const mesh = new THREE.InstancedMesh(partGeometries[key], cubeMat, initialCapacity);
       configureInstancedMesh(mesh);
       pool = { mesh, capacity: initialCapacity };
-      partPools.set(shape, pool);
+      partPools.set(key, pool);
       scene.add(mesh);
       return;
     }
     if (n <= pool.capacity) return;
     while (pool.capacity < n) pool.capacity *= 2;
-    const next = new THREE.InstancedMesh(partGeometries[shape], cubeMat, pool.capacity);
+    const next = new THREE.InstancedMesh(partGeometries[key], cubeMat, pool.capacity);
     configureInstancedMesh(next);
     scene.remove(pool.mesh);
     pool.mesh.dispose();
@@ -978,13 +990,13 @@ export function createRenderer3D(
     }
 
     // ---- Actors ----
-    const partCounts: Record<EnemyPartShape, number> = { box: 0, sphere: 0, cylinder: 0, cone: 0 };
+    const partCounts = emptyPartGeometryCounts();
     for (const actor of view.actors) {
-      for (const part of actor.parts ?? []) partCounts[part.shape]++;
+      for (const part of actor.parts ?? []) partCounts[part.proceduralMesh ?? part.shape]++;
     }
-    for (const shape of partShapes) ensurePartCapacity(shape, partCounts[shape]);
+    for (const key of partGeometryKeys) ensurePartCapacity(key, partCounts[key]);
     ensureCapacity(Math.max(1, view.actors.length));
-    const partIndices: Record<EnemyPartShape, number> = { box: 0, sphere: 0, cylinder: 0, cone: 0 };
+    const partIndices = emptyPartGeometryCounts();
     let i = 0;
     for (const a of view.actors) {
       // Dead enemies are simulation history, not permanent map clutter. Keep a dead
@@ -995,8 +1007,8 @@ export function createRenderer3D(
       const verticalScale = a.alive ? 1 + pulse * 0.18 : 0.12;
       if (a.parts && a.parts.length > 0) {
         for (const part of a.parts) {
-          const shape = part.shape;
-          const index = partIndices[shape]++;
+          const geometryKey = part.proceduralMesh ?? part.shape;
+          const index = partIndices[geometryKey]++;
           tmpPosition.set(
             a.x + part.offset.x * planarScale,
             (a.z ?? 0) + part.offset.z * verticalScale,
@@ -1005,7 +1017,7 @@ export function createRenderer3D(
           tmpQuaternion.setFromAxisAngle(upAxis, -((part.rotationYDeg ?? 0) * Math.PI) / 180);
           tmpScale.set(part.size.x * planarScale, part.size.z * verticalScale, part.size.y * planarScale);
           tmpMatrix.compose(tmpPosition, tmpQuaternion, tmpScale);
-          const mesh = partPools.get(shape)!.mesh;
+          const mesh = partPools.get(geometryKey)!.mesh;
           mesh.setMatrixAt(index, tmpMatrix);
           mesh.setColorAt(index, tmpColor.setHex(a.alive ? part.color : 0x475569));
         }
@@ -1024,10 +1036,10 @@ export function createRenderer3D(
     cubeMesh.count = i;
     cubeMesh.instanceMatrix.needsUpdate = true;
     if (cubeMesh.instanceColor) cubeMesh.instanceColor.needsUpdate = true;
-    for (const shape of partShapes) {
-      const pool = partPools.get(shape);
+    for (const key of partGeometryKeys) {
+      const pool = partPools.get(key);
       if (!pool) continue;
-      pool.mesh.count = partIndices[shape];
+      pool.mesh.count = partIndices[key];
       pool.mesh.instanceMatrix.needsUpdate = true;
       if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
     }

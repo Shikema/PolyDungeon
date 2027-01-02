@@ -84,7 +84,7 @@ profiles, normalization старых saves и общие boss/elite controller p
 | Recursive `followUp.next` | **LIVE** | authored `hook → cleave → quake` content in the retained field and debug `warden`; continuation is armed only after the preceding `viaChain` cast |
 | Deep AI / group coordination / adaptive AI | **PLANNED** | no implementation |
 | Ground/fly locomotion component | **ENGINE_ONLY** | runtime exists; current map content does not activate it |
-| Primitive assemblies and procedural view poses | **LIVE** | presentation in map/debug content; this is not skeleton AI |
+| Primitive assemblies and procedural view poses | **LIVE** | presentation in map/debug content; four skeleton-backed enemies (Biped, Quadruped, Flyer, Crawler) use optional procedural Three.js mesh geometry with primitive Canvas2D fallback; this is not skeleton AI or external model rigging |
 | Canvas2D renderer | **ALTERNATE** | adapter exists; main runtime always uses Three.js |
 | Chunk/cell terrain | **LIVE** | canonical 400 chunks × 16 independent cells (6,400 cells), plus 9×9 run rooms (81 chunks / 1,296 cells); canonical elevation/pit/liquid state, timed raise/lower, loaded-chunk rendering, keyboard/debug commands and v2 persistence |
 | Session JSON persistence | **LIVE** | explicit map terrain/chunk ownership/loading, canonical actors, retained arenas, map/AI controllers, boss controller and simulation state; projectile/skillset state and compact view metadata are restored deterministically; primitive assemblies stay definition/view-only |
@@ -381,7 +381,7 @@ profiles, normalization старых saves и общие boss/elite controller p
 продуктовый vertical slice**. Не перескакивать на loot/currency economy, Deep AI или новый UI до завершения
 предыдущего этапа.
 
-### 0. Player HUD/UI vertical slice и visual-only replacement старого HUD
+### 0. Player HUD/UI и procedural enemy mesh increments
 
 **Предыдущий этап (2026-12-30):** для каждого базового класса зафиксирован отдельный полный
 набор **1 passive + 2 short automatic abilities + 1 ultimate** в
@@ -413,6 +413,12 @@ player HUD заменён сеткой «панель героя слева, м�
 Показываются только реальные owned/live passives; metadata-only bindings исключены. DPS остаётся
 `—` с пояснением, пока канонического damage-history tracker нет. Скриншоты replacement layout
 осмотрены на 320, 360, 390, 420 и 1024 px; ручная acceptance пользователем отдельно не подтверждена.
+
+**Текущий mesh increment (user-approved scope):** по решению пользователя enemies first — четыре
+уже написанные skeleton hierarchy (Biped, Quadruped, Flyer, Crawler) получают procedural Three.js
+mesh geometry через optional data-only `proceduralMesh` metadata. Primitive shapes остаются fallback,
+а Canonical actor state, sockets, facing, procedural animation и gameplay не изменены. Sentinel и
+остальные enemy assemblies не включены в этот bounded increment.
 
 ### 1. ЗАВЕРШЕНО — глубокий GitHub audit
 
@@ -483,8 +489,10 @@ visual/manual acceptance and numeric balance remain explicit and open.
   metadata/design only, and enemy adaptations do not enable them.
 - **P3 future milestones:** Deep AI core, skeleton AI/full rigs/external models/vertical flight, and
   audio/PWA/offline/full mobile shell/settings/codex. Native/APK packaging remains outside scope.
-- **Отдельная очередь meshes — PLANNED / не начата:** сначала meshes для всех hero classes и abilities,
-  затем enemies, elites и bosses. Это отдельная работа, не часть visual-only HUD replacement.
+- **Отдельная очередь meshes — PARTIAL / LIVE для четырёх skeleton enemies:** по explicit user decision
+  текущий increment начинается с enemies: Biped, Quadruped, Flyer и Crawler имеют procedural Three.js
+  mesh. Meshes для всех hero classes и abilities, остальных enemies, elites и bosses ещё не начаты;
+  external model rigging remains a separate future milestone.
 
 Completed integration foundations — live map, basic/recursive AI, canonical persistence/assembly and
 room/arena flows — are recorded in section 4 and are not repeated as current backlog.
@@ -559,7 +567,18 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
 
 ## 8. Текущая проверка
 
-### Финальная проверка visual-only HUD replacement (2026-12-30)
+### Procedural enemy mesh increment (2026-12-30)
+
+- `npm test` — **619/619** unit tests passed, including procedural geometry, metadata validation,
+  cloning/JSON safety and all four skeleton content integrations.
+- `npm run test:browser` — **68/68** browser smoke checks passed with Playwright Chromium.
+- `npm run typecheck` и `git diff --check` — passed.
+- `npm run build` — passed (`release/polydungeon.html`, **1,123,783 bytes**; ignored artifact).
+- Temporary Playwright visual probes summoned all four skeleton enemies; screenshots were inspected
+  at `/tmp/polydungeon-enemy-meshes-row2.png` and `/tmp/polydungeon-enemy-meshes-clean2.png`.
+  No page/console errors occurred. These are procedural presentation meshes, not final external rigs.
+
+### Предыдущий snapshot — visual-only HUD replacement (2026-12-30)
 
 - `npm test` — **616/616** unit tests passed.
 - `npm run test:browser` — **68/68** browser smoke checks passed with Playwright Chromium.
@@ -569,7 +588,7 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
   **181 px** high and `scrollWidth == innerWidth`; no horizontal overflow was found. The replacement
   preserves canonical input/automatic combat and adds no old gameplay/debug controls.
 
-### Предыдущий snapshot
+### Ещё более ранний snapshot
 
 На момент предыдущего обновления документа:
 
@@ -617,6 +636,12 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
 Записи ниже — исторические снимки increments; актуальные статусы, границы и открытые пункты
 находятся в разделах 3–8.
 
+- **2026-12-30 — procedural enemy meshes для четырёх skeleton actors:** добавлены renderer-neutral
+  `proceduralMesh` metadata и cached Three.js geometry (`capsule`, `faceted`, `wing`, `shell`, `shard`)
+  для Biped, Quadruped, Flyer и Crawler; primitive shapes сохранены как Canvas2D/old-data fallback.
+  Gameplay, sockets, facing и procedural animation не изменены. Проверки: **619/619 unit**,
+  **68/68 browser smoke**, typecheck, production build (**1,123,783 bytes**) и `git diff --check`;
+  visual probes с summoned enemies прошли без page/console errors.
 - **2026-12-30 — visual-only replacement старого HUD:** заменён текущий player HUD сеткой из
   attached screenshot (hero/minimap, passives/DPS); legacy HUD скрыт только при активном new panel.
   Canonical automatic combat/input не изменены, старые controls и второй input system не восстановлены,
