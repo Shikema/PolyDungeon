@@ -8,9 +8,10 @@ import { activeAttacks, beatSpinElapsed, patternBeats } from '../engine/sim/boss
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { skillsetView } from '../engine/sim/skillset.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { readableActorFallbackParts } from './actor-visuals.js';
 import { applyEnemyViewPresentation } from './enemy-view.js';
 import { groundZoneView } from './ground-zone-view.js';
-import { actorStatusMetadata, formatHp } from './actor-label.js';
+import { actorDisplayName, actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
 import { applyHeroAbilityFeedback } from './hero-ability-view.js';
 import { heroAscensionVisualParts } from './content/hero-classes.js';
@@ -269,6 +270,11 @@ function actorViews(session: MapSession, noFlashing = false): { actors: ViewActo
         session.aiControllers.get(actor.id)?.aiProfile,
       ) ?? {}),
     };
+    view.displayName = actor.id === session.player.id
+      ? 'HERO'
+      : actor.kind === 'boss' || actor.kind === 'elite'
+        ? actor.defId.replace(/^field_/, '').replace(/_/g, ' ').toUpperCase()
+        : actorDisplayName(actor);
     applyEnemyViewPresentation(view, actor, session.defs, {
       controller: session.aiControllers.get(actor.id),
       armed: true,
@@ -285,8 +291,21 @@ function actorViews(session: MapSession, noFlashing = false): { actors: ViewActo
       cast: view.patternCast ?? view.cast,
       noFlashing,
     });
+    const fallbackParts = parts ? undefined : readableActorFallbackParts(
+      actor,
+      view,
+      noFlashing ? 0 : session.world.timeMs,
+      noFlashing,
+    );
     const ascensionParts = heroAscensionVisualParts(actor);
-    if (parts || ascensionParts) view.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
+    if (parts) view.parts = [...parts, ...(ascensionParts ?? [])];
+    else if (fallbackParts || ascensionParts) {
+      const completeParts = [...(fallbackParts ?? []), ...(ascensionParts ?? [])];
+      view.modelParts = completeParts;
+      // Legacy consumers still expect the ascension overlay in parts. Include the
+      // fallback body too, so choosing parts never reduces the readable model.
+      if (ascensionParts) view.parts = [...completeParts];
+    }
     if (noFlashing) {
       delete view.heroFeedback;
       view.pulse = 0;

@@ -5,7 +5,7 @@
 
 import type { EnemyPartDef } from '../../engine/core/assembly.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
-import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
+import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing, viewActorModelParts } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
 import { visibleEnemyAbilityCues, type EnemyAbilityCue } from '../enemy-presentation.js';
 import { enemyAnimationPhase, enemyWholeActorMotion } from '../procedural-animation.js';
@@ -360,8 +360,9 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
         y: wy(actor.y + (whole?.offset.y ?? 0)) - elevation - (whole?.offset.z ?? 0) * scale * 0.24 - radius,
       };
     }
-    if (actor.parts && actor.parts.length > 0) {
-      const top = Math.min(...actor.parts.map((part) => {
+    const modelParts = viewActorModelParts(actor);
+    if (modelParts) {
+      const top = Math.min(...modelParts.map((part) => {
         const depth = part.size.y * scale * planarScale;
         const centerY = wy(actor.y + part.offset.y * planarScale)
           - ((actor.z ?? 0) + part.offset.z) * scale * 0.24;
@@ -689,8 +690,9 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       const whole = a.alive && (a.motion || cast)
         ? enemyWholeActorMotion(a.motion, cast, view.timeMs, noFlashing, enemyAnimationPhase(a.id))
         : undefined;
-      if (a.parts && a.parts.length > 0) {
-        const parts = [...a.parts].sort((left, right) => left.offset.z - right.offset.z);
+      const modelParts = viewActorModelParts(a);
+      if (modelParts) {
+        const parts = [...modelParts].sort((left, right) => left.offset.z - right.offset.z);
         for (const part of parts) drawAssemblyPart(a, part, planarScale);
         continue;
       }

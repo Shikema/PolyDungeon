@@ -83,8 +83,10 @@ function showNotice(text: string, kind: 'error' | 'info' = 'error'): void {
     el = document.createElement('div');
     el.id = 'err';
     el.style.cssText =
-      'position:fixed;left:8px;right:8px;bottom:64px;z-index:99;padding:10px 12px;border-radius:8px;' +
-      'font:12px/1.4 monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none;';
+      'position:fixed;left:50%;bottom:78px;transform:translateX(-50%);z-index:99;' +
+      'width:max-content;max-width:min(560px,82vw);padding:6px 10px;border-radius:7px;' +
+      'font:11px/1.35 monospace;white-space:pre-wrap;word-break:break-word;pointer-events:none;' +
+      'box-shadow:0 3px 14px #0008;';
     document.body.appendChild(el);
   }
   // A diagnostic is not a modal. In particular, it must not become the target of

@@ -9,7 +9,7 @@ export const CAMERA_DISTANCE_STEP = 0.05;
 /** Portrait/fit scale used for chunk coverage; the renderer keeps its existing fit policy. */
 export function cameraFitScale(aspect: number): number {
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? Math.max(0.1, aspect) : 1;
-  const portraitOut = safeAspect < 1 ? Math.min(3, Math.max(1, 1.45 / safeAspect)) : 1;
+  const portraitOut = safeAspect < 1 ? Math.min(1.8, Math.max(1, 1.25 / safeAspect)) : 1;
   return 1.15 * portraitOut;
 }
 

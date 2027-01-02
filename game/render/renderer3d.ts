@@ -13,7 +13,7 @@ import type { ZoneShape } from '../../engine/core/definitions.js';
 import type { EnemyPartShape, EnemyProceduralMesh } from '../../engine/core/assembly.js';
 import { createProceduralMeshGeometry } from './procedural-mesh.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
-import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
+import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing, viewActorModelParts } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from '../view-state.js';
 import { visibleEnemyAbilityCues } from '../enemy-presentation.js';
 import {
@@ -311,22 +311,10 @@ function zoneCssColor(zone: ViewZone): string {
 }
 
 /** Collect both explicit scene labels and labels attached to map zones/portals. */
-function labelDescriptors(view: ViewState): LabelDescriptor[] {
-  const labels: LabelDescriptor[] = view.zones.flatMap((zone) => {
-    // Terrain liquid ids are data, not floating UI text. The recessed water and
-    // rim communicate the pit without a black square or a blue "water" label.
-    if (!zone.label || zone.color === 'pit') return [];
-    const offset = zone.offset ?? { x: 0, y: 0 };
-    return [{
-      text: zone.label,
-      x: offset.x,
-      y: offset.y - zoneLabelRadius(zone) - 0.8,
-      color: zoneCssColor(zone),
-      size: 0.75,
-    }];
-  });
-  for (const label of view.labels ?? []) labels.push(labelDescriptor(label));
-  return labels;
+function labelDescriptors(_view: ViewState): LabelDescriptor[] {
+  // All text labels use the compact DOM pool below. Keeping large world-space
+  // sprites here made edge labels clip and cover the play field.
+  return [];
 }
 
 function labelDescriptor(label: ViewLabel): LabelDescriptor {
@@ -390,9 +378,10 @@ function actorHpBarAnchor(actor: ViewActor, noFlashing = false, timeMs = 0): Act
   if (actor.groundZone) {
     return { x: actor.x + offsetX, y: (actor.z ?? 0) + 0.2 + (whole?.offset.z ?? 0), z: actor.y + offsetY };
   }
-  if (actor.parts && actor.parts.length > 0) {
+  const modelParts = viewActorModelParts(actor);
+  if (modelParts) {
     // Assembly adapters have already applied whole-actor motion to part offsets/sizes.
-    const top = Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2)) * verticalScale;
+    const top = Math.max(...modelParts.map((part) => part.offset.z + part.size.z / 2)) * verticalScale;
     return {
       x: actor.x + offsetX * planarScale,
       y: (actor.z ?? 0) + top,
@@ -411,7 +400,177 @@ function abilityCuesForActor(actor: ViewActor, timeMs: number) {
     activePatternId: actor.patternCast?.patternId,
     activeAbilityId: actor.patternCast?.abilityId ?? actor.cast?.abilityId,
     timeMs,
+    // A boss kit can contain twenty patterns. Show the active/rotating pair rather
+    // than a row of unexplained icons; names are supplied by the world overlay.
+    limit: actor.kind === 'boss' || actor.kind === 'elite' ? 2 : 4,
   });
+}
+
+interface WorldLabelDescriptor {
+  id: string;
+  text: string;
+  detail?: string;
+  x: number;
+  y: number;
+  z: number;
+  color: string;
+  kind: 'ground' | 'cast' | 'combat' | 'cue';
+  offsetPx: number;
+  offsetXPx?: number;
+  enemy?: boolean;
+}
+
+function cssColor(color: number): string {
+  return `#${color.toString(16).padStart(6, '0')}`;
+}
+
+function readableId(id: string | undefined, fallback = 'ACTION'): string {
+  const value = (id ?? fallback).replace(/[_-]+/g, ' ').trim().toUpperCase();
+  return value.length > 28 ? `${value.slice(0, 27)}…` : value || fallback;
+}
+
+/**
+ * Small DOM labels complement the WebGL geometry. They are presentation-only and
+ * use the same ViewState as the canvas, so no combat or scene state is duplicated.
+ */
+function worldLabelDescriptors(view: ViewState, noFlashing: boolean): WorldLabelDescriptor[] {
+  const actors = [...view.actors, ...(view.groundMarkers ?? [])];
+  const byId = new Map(actors.map((actor) => [actor.id, actor] as const));
+  const nameFor = (id: string): string => {
+    if (id === 'player' || id === 'hero' || id === 'world_hero') return 'HERO';
+    const actor = byId.get(id);
+    if (!actor) return readableId(id, id);
+    if (actor.kind === 'player') return 'HERO';
+    return readableId(actor.displayName ?? actor.name ?? actor.id, actor.kind.toUpperCase());
+  };
+  const descriptors: WorldLabelDescriptor[] = [];
+
+  // Ground effects get a semantic name and category, not just an abstract sigil.
+  for (const marker of (view.groundMarkers ?? []).slice(0, 8)) {
+    if (!marker.alive) continue;
+    const cue = abilityCuesForActor(marker, noFlashing ? 0 : view.timeMs)[0];
+    descriptors.push({
+      id: `ground_${marker.id}`,
+      text: `${nameFor(marker.id)} · ${cue ? readableId(cue.kind, 'EFFECT') : 'GROUND EFFECT'}`,
+      x: marker.x,
+      y: (marker.z ?? 0) + 0.35,
+      z: marker.y,
+      color: cssColor(cue?.color ?? marker.color),
+      kind: 'ground',
+      offsetPx: 48,
+    });
+  }
+
+  // Static zone names use the same bounded, screen-clamped labels. Off-screen zone
+  // centres are skipped instead of producing clipped text at the viewport edge.
+  const namedZones = view.zones.filter((zone) => zone.label && zone.color !== 'pit').slice(0, 4);
+  for (const zone of namedZones) {
+    const offset = zone.offset ?? { x: 0, y: 0 };
+    descriptors.push({
+      id: `zone_${zone.label}`,
+      text: zone.label!,
+      x: offset.x,
+      y: (zone.elevation ?? 0) + 0.3,
+      z: offset.y - Math.min(2.5, zoneLabelRadius(zone) * 0.35),
+      color: zoneCssColor(zone),
+      kind: 'ground',
+      offsetPx: 18,
+    });
+  }
+
+  for (const label of (view.labels ?? []).slice(0, 4)) {
+    descriptors.push({
+      id: `scene_${label.text}`,
+      text: label.text,
+      x: label.x,
+      y: 0.35,
+      z: label.y,
+      color: label.color ?? '#e2e8f0',
+      kind: 'ground',
+      offsetPx: 12,
+    });
+  }
+
+  // A live cast names the actor, action and stage. This is especially important for
+  // boss patterns whose floor shape alone does not say what is about to happen.
+  for (const actor of view.actors.slice(0, 12)) {
+    if (!actor.alive) continue;
+    const cast = actor.patternCast ?? actor.cast;
+    const isBoss = actor.kind === 'boss' || actor.kind === 'elite';
+    if (!cast && !isBoss) continue;
+    const cues = abilityCuesForActor(actor, noFlashing ? 0 : view.timeMs);
+    const cue = cues.find((candidate) => candidate.id === actor.activeCueId) ?? cues[0];
+    const action = actor.patternCast?.patternId ?? actor.cast?.abilityId;
+    const anchor = actorHpBarAnchor(actor, noFlashing, view.timeMs);
+    const anchorFields = { x: anchor.x, y: anchor.y, z: anchor.z };
+    if (!cast && isBoss) {
+      // Large kits would otherwise become an unreadable row of coloured sigils.
+      // Keep the actor name and the two currently visible abilities as named cues.
+      descriptors.push({
+        id: `actor_${actor.id}`,
+        text: nameFor(actor.id),
+        ...anchorFields,
+        color: cssColor(actor.color),
+        kind: 'cue',
+        offsetPx: 76,
+      });
+      cues.forEach((item, index) => {
+        descriptors.push({
+          id: `cue_${actor.id}_${item.id}`,
+          text: readableId(item.abilityId ?? item.patternId ?? item.id, item.kind.toUpperCase()),
+          ...anchorFields,
+          color: cssColor(item.color),
+          kind: 'cue',
+          offsetPx: 30,
+          offsetXPx: (index - (cues.length - 1) / 2) * 62,
+        });
+      });
+      continue;
+    }
+    descriptors.push({
+      id: `cast_${actor.id}`,
+      text: `${nameFor(actor.id)} · ${readableId(action)}`,
+      detail: `${(actor.patternCast?.stage ?? 'active').toUpperCase()} · ${(Math.max(0, cast?.remainingMs ?? 0) / 1000).toFixed(1)}s`,
+      ...anchorFields,
+      color: cssColor(cue?.color ?? 0xfbbf24),
+      kind: 'cast',
+      offsetPx: 76,
+    });
+  }
+
+  // Damage and activation labels include attribution in words as well as the existing
+  // ring/line shapes. Limit the pool so a busy fight remains legible.
+  const entries = feedbackEntries(view).slice(0, 6);
+  entries.forEach((feedback, index) => {
+    const target = byId.get(feedback.targetId);
+    const anchor = target
+      ? actorHpBarAnchor(target, noFlashing, view.timeMs)
+      : { x: feedback.x, y: (feedback.z ?? 0) + 1, z: feedback.y };
+    const sourceName = nameFor(feedback.sourceId);
+    const targetName = nameFor(feedback.targetId);
+    const source = byId.get(feedback.sourceId);
+    const primary = feedback.amount !== undefined
+      ? `-${Math.round(feedback.amount)}`
+      : feedback.eventKind === 'activation'
+        ? readableId(feedback.abilityId, 'CAST')
+        : readableId(feedback.eventKind, 'HIT');
+    const ability = feedback.abilityId && feedback.amount !== undefined
+      ? ` · ${readableId(feedback.abilityId)}`
+      : '';
+    descriptors.push({
+      id: `feedback_${feedback.id}`,
+      text: primary,
+      detail: `${sourceName} → ${targetName}${ability}${feedback.lethal ? ' · KILL' : ''}`,
+      x: anchor.x,
+      y: anchor.y,
+      z: anchor.z,
+      color: cssColor(feedback.color),
+      kind: 'combat',
+      offsetPx: 104 + (index % 2) * 22,
+      enemy: source?.kind !== 'player',
+    });
+  });
+  return descriptors;
 }
 
 export type RendererQualityProfile = 'normal' | 'low';
@@ -458,10 +617,99 @@ export function createRenderer3D(
   camera.position.set(0, 13 * cameraDistance, 8.5 * cameraDistance);
   camera.lookAt(0, 0, 0);
 
-  scene.add(new THREE.AmbientLight(0xffffff, 1.6));
-  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.9));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.0);
   sun.position.set(6, 12, 4);
   scene.add(sun);
+  // A cooler rim light reveals the depth of primitive assemblies without changing
+  // their team/element colors or the floor telegraph palette.
+  const rim = new THREE.DirectionalLight(0x93c5fd, 0.65);
+  rim.position.set(-8, 6, -10);
+  scene.add(rim);
+
+  // Crisp, compact labels for combat attribution, casts and ground effects. The
+  // overlay is DOM-only presentation; the WebGL scene remains the source of the
+  // actual 3D bodies and floor telegraphs.
+  const worldLabelRoot = typeof document !== 'undefined' ? document.createElement('div') : undefined;
+  if (worldLabelRoot) {
+    worldLabelRoot.id = 'world-labels';
+    worldLabelRoot.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(worldLabelRoot);
+  }
+  interface WorldLabelElement {
+    root: HTMLDivElement;
+    primary: HTMLElement;
+    detail: HTMLElement;
+  }
+  const worldLabelElements: WorldLabelElement[] = [];
+  const worldLabelProjection = new THREE.Vector3();
+  function ensureWorldLabelCapacity(count: number): void {
+    if (!worldLabelRoot) return;
+    while (worldLabelElements.length < count) {
+      const root = document.createElement('div');
+      root.className = 'world-label';
+      const primary = document.createElement('strong');
+      const detail = document.createElement('small');
+      root.append(primary, detail);
+      worldLabelRoot.append(root);
+      worldLabelElements.push({ root, primary, detail });
+    }
+  }
+  function syncWorldLabels(view: ViewState, noFlashing: boolean): void {
+    if (!worldLabelRoot) return;
+    const descriptors = worldLabelDescriptors(view, noFlashing);
+    ensureWorldLabelCapacity(descriptors.length);
+    for (const element of worldLabelElements) element.root.hidden = true;
+    if (descriptors.length === 0) return;
+    camera.updateMatrixWorld();
+    const widthLimit = window.innerWidth < 600 ? 170 : 220;
+    const reservedRects = ['#player-hud', '#debug-toggle', '#debug-menu', '#msg', '#err', '#hint']
+      .map((selector) => document.querySelector(selector)?.getBoundingClientRect())
+      .filter((rect): rect is DOMRect => Boolean(rect && rect.width > 0 && rect.height > 0));
+    const placed: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+    descriptors.forEach((descriptor, index) => {
+      const element = worldLabelElements[index];
+      if (!element) return;
+      worldLabelProjection.set(descriptor.x, descriptor.y, descriptor.z).project(camera);
+      if (worldLabelProjection.z < -1 || worldLabelProjection.z > 1
+        || Math.abs(worldLabelProjection.x) > 1.15 || Math.abs(worldLabelProjection.y) > 1.15) return;
+      const screenX = (worldLabelProjection.x * 0.5 + 0.5) * window.innerWidth;
+      const screenY = (-worldLabelProjection.y * 0.5 + 0.5) * window.innerHeight;
+      const textWidth = Math.max(descriptor.text.length, descriptor.detail?.length ?? 0);
+      const width = Math.min(widthLimit, Math.max(64, textWidth * 6.2 + 14));
+      const height = descriptor.detail ? 34 : 22;
+      let x = Math.max(width / 2 + 4, Math.min(
+        window.innerWidth - width / 2 - 4,
+        screenX + (descriptor.offsetXPx ?? 0),
+      ));
+      let y = Math.max(height + 4, Math.min(window.innerHeight - 8, screenY - descriptor.offsetPx));
+      const intersectsReserved = reservedRects.some((rect) => !(
+        x + width / 2 < rect.left || x - width / 2 > rect.right
+        || y < rect.top || y - height > rect.bottom
+      ));
+      if (intersectsReserved) return;
+      // If two transient labels collide, move the later one upward a small lane.
+      // This keeps both the damage attribution and its target readable.
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const rect = { left: x - width / 2, right: x + width / 2, top: y - height, bottom: y };
+        const collision = placed.some((other) => !(rect.right < other.left || rect.left > other.right
+          || rect.bottom < other.top || rect.top > other.bottom));
+        if (!collision) {
+          placed.push(rect);
+          break;
+        }
+        y = Math.max(height + 4, rect.top - 4);
+      }
+      element.root.className = `world-label ${descriptor.kind}${descriptor.enemy ? ' enemy' : ''}`;
+      element.root.dataset.labelKind = descriptor.kind;
+      element.primary.textContent = descriptor.text;
+      element.detail.textContent = descriptor.detail ?? '';
+      element.detail.hidden = !descriptor.detail;
+      element.root.style.color = descriptor.color;
+      element.root.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
+      element.root.hidden = false;
+    });
+  }
 
   // Text sprites are rebuilt only when the visible label set changes, not every frame.
   const labelGroup = new THREE.Group();
@@ -966,6 +1214,7 @@ export function createRenderer3D(
   let follow: { x: number; y: number } | null = null;
   /** Requested whole-scene/court framing; portrait uses the follow fallback below. */
   let fitRect: { x: number; y: number; w: number; h: number } | null = null;
+  let fitRectBossFallback = false;
 
   // Arenas up to ~24x16 fit the screen entirely (home view). Larger arenas (e.g. the
   // 100x100 field) switch to a follow-camera at a fixed readable height; an active
@@ -984,7 +1233,9 @@ export function createRenderer3D(
     // Portrait fitting can require a very large distance. Cap the compensation so
     // follow mode stays readable and cannot run away on extremely narrow screens;
     // landscape overview/court fits retain the original calculation.
-    const portraitOut = Math.min(3, Math.max(1, 1.45 / aspect));
+    const portraitOut = fitRectBossFallback && portrait
+      ? Math.min(4.25, Math.max(3.5, 1.25 / aspect))
+      : Math.min(fitRect ? 2.25 : 1.8, Math.max(1, 1.25 / aspect));
     let focusX = 0;
     let focusY = 0;
     let fitScale = 1.15 * portraitOut;
@@ -1013,7 +1264,9 @@ export function createRenderer3D(
     }
     const offset = cameraOffset(fitScale, cameraDistance);
     camera.position.set(focusX, offset.height, focusY + offset.back);
-    camera.lookAt(focusX, 0, focusY);
+    // Aim slightly above the floor so vertical body parts and wall depth remain
+    // visible instead of collapsing into a top-down diagram.
+    camera.lookAt(focusX, 1.8, focusY);
     // The high end of the user range must not clip against the old far plane.
     camera.far = Math.max(200, camera.position.length() * 2 + 100);
     camera.updateProjectionMatrix();
@@ -1087,6 +1340,12 @@ export function createRenderer3D(
 
   function render(view: ViewState): void {
     const noFlashing = isViewNoFlashing(view);
+    const activeHits = new Map<string, number>();
+    if (!noFlashing) {
+      for (const feedback of view.combatFeedback ?? []) {
+        if (feedback.progress < 0.38) activeHits.set(feedback.targetId, feedback.color);
+      }
+    }
     const chunkTerrain = view.terrain !== undefined;
     const terrainPits = chunkTerrain ? [] : pitPresentations(view.zones);
     apron.visible = !chunkTerrain;
@@ -1104,7 +1363,23 @@ export function createRenderer3D(
     const bigMap = view.arena.w > FIT_LIMIT_W || view.arena.h > FIT_LIMIT_H;
     const portrait = viewportAspect() < 1;
     const followsPlayer = bigMap || portrait || cameraDistance < CAMERA_DISTANCE_DEFAULT;
-    const fr = view.focusRect ?? null;
+    const bossActor = view.actors.find((actor) => actor.alive && (actor.kind === 'boss' || actor.kind === 'elite'));
+    // A dormant court does not request focusRect yet, but its boss must not disappear
+    // behind a player-only follow camera. Derive a bounded presentation rectangle
+    // from the two live actors; armed fights continue to use the authored court rect.
+    const bossRect = !view.focusRect && bossActor
+      ? {
+          x: (view.focus.x + bossActor.x) / 2,
+          y: (view.focus.y + bossActor.y) / 2,
+          w: Math.min(38, Math.max(16, Math.abs(view.focus.x - bossActor.x) + 8)),
+          h: Math.min(28, Math.max(12, Math.abs(view.focus.y - bossActor.y) + 8)),
+        }
+      : null;
+    const fr = view.focusRect ?? bossRect;
+    const portraitBoss = portrait && fr ? bossActor : undefined;
+    const followTarget = portraitBoss
+      ? { x: (view.focus.x + portraitBoss.x) / 2, y: (view.focus.y + portraitBoss.y) / 2 }
+      : view.focus;
     const rectChanged =
       (fr?.x ?? null) !== (fitRect?.x ?? null) ||
       (fr?.y ?? null) !== (fitRect?.y ?? null) ||
@@ -1114,11 +1389,12 @@ export function createRenderer3D(
       fittedArena.w !== view.arena.w ||
       fittedArena.h !== view.arena.h ||
       rectChanged ||
-      (followsPlayer && (!follow || follow.x !== view.focus.x || follow.y !== view.focus.y))
+      (followsPlayer && (!follow || follow.x !== followTarget.x || follow.y !== followTarget.y))
     ) {
       fittedArena = { w: view.arena.w, h: view.arena.h };
       fitRect = fr ? { ...fr } : null;
-      follow = followsPlayer ? { ...view.focus } : null;
+      fitRectBossFallback = Boolean(bossRect && !view.focusRect);
+      follow = followsPlayer ? { ...followTarget } : null;
       fitCamera();
     }
 
@@ -1129,7 +1405,7 @@ export function createRenderer3D(
     for (const actor of cueActors) {
       if (!actor.alive && actor.kind !== 'player') continue;
       if (!actor.groundZone) {
-        for (const part of actor.parts ?? []) partCounts[part.proceduralMesh ?? part.shape]++;
+        for (const part of viewActorModelParts(actor) ?? []) partCounts[part.proceduralMesh ?? part.shape]++;
       }
       for (const cue of abilityCuesForActor(actor, noFlashing ? 0 : view.timeMs)) cueCounts[cue.shape]++;
     }
@@ -1149,8 +1425,9 @@ export function createRenderer3D(
       const pulse = a.alive && !noFlashing ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
       const verticalScale = a.alive ? 1 + pulse * 0.18 : 0.12;
-      if (a.parts && a.parts.length > 0) {
-        for (const part of a.parts) {
+      const modelParts = viewActorModelParts(a);
+      if (modelParts) {
+        for (const part of modelParts) {
           const geometryKey = part.proceduralMesh ?? part.shape;
           const index = partIndices[geometryKey]++;
           tmpPosition.set(
@@ -1163,7 +1440,7 @@ export function createRenderer3D(
           tmpMatrix.compose(tmpPosition, tmpQuaternion, tmpScale);
           const mesh = partPools.get(geometryKey)!.mesh;
           mesh.setMatrixAt(index, tmpMatrix);
-          mesh.setColorAt(index, tmpColor.setHex(a.alive ? part.color : 0x475569));
+          mesh.setColorAt(index, tmpColor.setHex(activeHits.get(a.id) ?? (a.alive ? part.color : 0x475569)));
         }
         continue;
       }
@@ -1187,7 +1464,7 @@ export function createRenderer3D(
       tmpScale.set(a.half * 2 * planarScale * motionScaleX, height * motionScaleZ, a.half * 2 * planarScale * motionScaleY);
       tmpMatrix.compose(tmpPosition, tmpQuaternion, tmpScale);
       cubeMesh.setMatrixAt(i, tmpMatrix);
-      cubeMesh.setColorAt(i, tmpColor.setHex(a.alive ? a.color : 0x475569));
+      cubeMesh.setColorAt(i, tmpColor.setHex(activeHits.get(a.id) ?? (a.alive ? a.color : 0x475569)));
       i++;
     }
 
@@ -1252,15 +1529,21 @@ export function createRenderer3D(
       if (qualityProfile !== 'normal' || (!isTargetViewActor(actor) && !feedback)) continue;
       const ring = targetRings[ringIndex++];
       const baseRadius = Math.max(0.65, actor.half * 1.8 + 0.25);
-      const radius = feedback && !noFlashing ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius;
+      const cast = actor.patternCast ?? actor.cast;
+      const castCue = cast
+        ? abilityCuesForActor(actor, noFlashing ? 0 : view.timeMs).find((cue) => cue.id === actor.activeCueId)
+          ?? abilityCuesForActor(actor, noFlashing ? 0 : view.timeMs)[0]
+        : undefined;
+      const radius = (feedback && !noFlashing ? baseRadius * (1 + feedback.progress * 0.45) : baseRadius)
+        * (cast ? 1 + cast.progress * 0.16 : 1);
       ring.visible = true;
       ring.position.set(actor.x, (actor.z ?? 0) + 0.07, actor.y);
       ring.scale.set(radius, radius, 1);
       const material = ring.material as THREE.MeshBasicMaterial;
-      material.color.setHex(feedback?.color ?? (actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0));
+      material.color.setHex(feedback?.color ?? castCue?.color ?? (actor.kind === 'boss' ? 0xf0abfc : actor.kind === 'elite' ? 0xfbbf24 : 0xe2e8f0));
       material.opacity = feedback
         ? noFlashing ? 0.55 : (1 - feedback.progress) * 0.8
-        : actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
+        : cast ? 0.9 : actor.kind === 'boss' || actor.kind === 'elite' ? 0.7 : 0.5;
     }
     for (; ringIndex < targetRings.length; ringIndex++) targetRings[ringIndex].visible = false;
 
@@ -1378,6 +1661,7 @@ export function createRenderer3D(
       labelGroup.visible = false;
     }
     syncActorHpBars(view);
+    syncWorldLabels(view, noFlashing);
     renderer.render(scene, camera);
   }
 
@@ -1390,6 +1674,8 @@ export function createRenderer3D(
     setQualityProfile,
     getQualityProfile,
     dispose(): void {
+      worldLabelRoot?.remove();
+      worldLabelElements.length = 0;
       for (const child of [...labelGroup.children]) {
         const sprite = child as THREE.Sprite;
         const material = sprite.material as THREE.SpriteMaterial;
