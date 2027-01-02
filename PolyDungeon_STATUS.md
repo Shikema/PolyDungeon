@@ -103,7 +103,7 @@ profiles, normalization старых saves и общие boss/elite controller p
 | Hero ability core / basic feedback | **PARTIAL / LIVE (basic attacks + bounded subclass scheduler)** | Four broad classes have automatic class-specific basic attacks through the existing ability/combat pipeline in the replacement map, run rooms and retained field. All four have focused automated verification, including attack/cooldown/XP/save-load, scene pools and browser damage/cooldown; map/field targeting now shares the ability range/LOS/pool contract, including cover regressions. No combat ability buttons are added. The scheduler executes the active Four Elements, Света and Warrior slice casts only; every other subclass binding remains metadata-only. Class-bound acquisition and controls remain unimplemented. |
 | Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs and subclass unlock prototype)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. The first release room reuses the authored 1–3 stationary tutorial dummies; subsequent rooms retain release encounter generation and rotate through authored unlock encounters. Qualifying player-side kills advance one persistent counter per subclass and unlock it at the provisional two-kill threshold. The separate ordinary-room skill offer slice is not full loot/currency economy or final ascension design; player-facing subclass combat is limited to the bounded Four Elements, Света and Warrior slices. |
 | Legacy abilities/upgrades review | **DESIGN_ONLY** | `PolyDungeon_LEGACY_ABILITY_REVIEW.md` maps the attached old inventory to the current 16 kits and audits the 12 persistent upgrades; proposals are not approved runtime changes |
-| Iterative class skillset drafts | **DESIGN_ONLY** | `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` contains Warrior, Mage, Rogue and Demonologist base-kit drafts, user corrections and **16 proposed ascension ideas**. Those complete mechanics, unlock rules and the proposed 50-level cap remain unapproved. The separate level-30 +1-tier/current-kit mesh is an explicitly provisional runtime prototype in the menu and reference, not approval of the draft. |
+| Approved subclass ability roster / iterative drafts | **APPROVED DESIGN / PARTIAL / LIVE (bounded slices)** | `PolyDungeon_CLASS_SKILLSETS_APPROVED.md` and `game/content/hero-kits.ts` record all **64 subclass abilities** as approved on 2026-12-30 and requiring implementation; their authored design must not be changed without explicit user approval. `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` remains the iterative user-correction/design companion; `PolyDungeon_CLASS_ABILITY_DESIGN.md` is historical where its IDs or mechanics conflict. Unique draft entries must not be discarded without reconciliation. The **16 ascension ideas**, unlock rules and proposed 50-level cap remain separate unapproved design inputs. The level-30 +1-tier/current-kit mesh remains a provisional runtime prototype, not design approval. |
 | Pregame menu / resume / save deletion | **PARTIAL / LIVE (menu/resume; unlock prototype)** | `game/menu.ts` provides four class cards, an explicit base-only start, authored unlock-gated subclass cards with kill progress, settings/reference views, «В бой!» and a same-session Escape/resume path. Direct/debug starts do not save. Save deletion requires two confirmations and preserves the independent `polydungeon.hero-profile.v1` achievements/subclass unlocks. Unlock criteria and balance are still labelled provisional; unlocked-selection and full menu acceptance remain open. |
 | Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain with authored level costs; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
@@ -379,9 +379,18 @@ profiles, normalization старых saves и общие boss/elite controller p
 продуктовый vertical slice**. Не перескакивать на loot/currency economy, Deep AI или новый UI до завершения
 предыдущего этапа.
 
-### 0. ЧАСТИЧНО — automatic basic attacks, не завершённые базовые классы
+### 0. ТЕКУЩАЯ ЗАДАЧА — дизайн полных наборов базовых классов
 
-**Состояние: PARTIAL / LIVE (basic attacks only); subclass mechanics and manual playthrough remain open.** Warrior,
+**Текущий этап (2026-12-30):** спроектировать для каждого базового класса отдельный полный
+набор **1 passive + 2 short automatic abilities + 1 ultimate**, по аналогии с сабклассами,
+но отдельно от утверждённых 64 subclass bindings. Четыре существующие basic attacks остаются
+отдельными live definitions и не заменяют этот дизайн. Полные base-class kit rows ещё не
+утверждены; в репозитории на момент фиксации есть только basic-attack definitions. Следующий
+шаг — сверить ранее начатый дизайн пользователя и подготовить черновик для его согласования,
+не выдумывая отсутствующие abilities и не изменяя approved subclass roster.
+
+**Состояние: PARTIAL / LIVE (basic attacks only); full base-class design, subclass mechanics
+and manual playthrough remain open.** Warrior,
 Rogue, Mage и Demonologist имеют class-specific automatic basic attacks в replacement map, run rooms
 и retained field. Base-only selection, class ability identity, cooldown, kill XP/progression, scene target
 pools и v2 save/load покрыты tests. Browser smoke теперь проверяет automatic damage и cooldown для всех
@@ -482,6 +491,14 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
    новая идея попадает в backlog с приоритетом, а не становится неявной заменой работы.
 5. **Отдельно фиксировать решения.** Deferred, rejected и engine-only состояния не
    должны превращаться в «готово» без явного решения пользователя.
+6. **Read-first onboarding для каждого нового агента.** До первого edit нужно прочитать
+   `AGENTS.md`, этот статус и все соответствующие design/runtime-файлы. Если проект незнаком, агент
+   должен спросить: «Я впервые тут. Пока ничего не меняю. Могу сначала полностью ознакомиться
+   с проектом?» и дождаться подтверждения, когда задача не запрещает такой вопрос.
+7. **Approval freeze для сабклассов.** Все 64 текущих bindings утверждены и требуют
+   реализации. Нельзя менять их authored ID/названия/слоты/механики без явного подтверждения
+   пользователя и old/new diff. `combat` меняется только при реальной реализации; enemy-side
+   adaptations не дают права менять player design.
 
 ## 7. Manual acceptance — минимальный набор
 
@@ -566,6 +583,12 @@ room/arena flows — are recorded in section 4 and are not repeated as current b
 Записи ниже — исторические снимки increments; актуальные статусы, границы и открытые пункты
 находятся в разделах 3–8.
 
+- **2026-12-30 — approved subclass roster freeze and agent read-first protocol:** добавлены
+  `AGENTS.md` и `PolyDungeon_CLASS_SKILLSETS_APPROVED.md`. Зафиксированы все **64 current
+  subclass bindings** как approved design, требующие реализации; устаревшие conflicting
+  design tables помечены историческими. Текущая задача — отдельный дизайн полных базовых
+  классов (`passive + 2 short + ultimate`), а не изменение сабклассового roster. Это
+  documentation/comment-only increment; gameplay values не менялись.
 - **2026-12-30 — base-class targeting, GitHub audit and unified plan:** map/field basic attacks now select
   targets through the shared ability range/LOS/pool contract; cover and authored-range regressions pass and
   browser smoke covers all four classes. Completed the GitHub audit at the PR #46 snapshot (45 merged PRs,

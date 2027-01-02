@@ -5,6 +5,11 @@
 // exceptions: their active bindings use the separate hero-combat registry. The four
 // broad-class basic attacks are separate live AbilityDefs and are not included in the
 // 64-subclass-ability count.
+//
+// APPROVED USER ROSTER (2026-12-30): all 64 subclass bindings below are approved design
+// and require implementation. Do not rename, remove, replace or redesign their authored
+// fields. Only combat flags may change as real implementations land; numeric balance
+// remains provisional. See AGENTS.md and PolyDungeon_CLASS_SKILLSETS_APPROVED.md.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
 import type {
