@@ -4,7 +4,7 @@
 // adapter. No skeleton-specific AI model or external assets are introduced here.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
-import type { EnemyPartDef, EnemyPartShape, EnemyPartVec3 } from '../../engine/core/assembly.js';
+import type { EnemyPartDef, EnemyPartShape, EnemyPartVec3, EnemyProceduralMesh } from '../../engine/core/assembly.js';
 import { createEnemyAssembly } from '../../engine/core/assembly.js';
 import { createSkeleton } from '../../engine/core/skeleton.js';
 import type { SkeletonDef, SkeletonJointDef, SkeletonSocketDef } from '../../engine/core/skeleton.js';
@@ -29,7 +29,7 @@ function part(
   socketId: string,
   size: EnemyPartVec3,
   color: number,
-  options: { offset?: EnemyPartVec3; rotationYDeg?: number } = {},
+  options: { offset?: EnemyPartVec3; rotationYDeg?: number; proceduralMesh?: EnemyProceduralMesh } = {},
 ): EnemyPartDef {
   return {
     id,
@@ -38,6 +38,7 @@ function part(
     offset: { ...(options.offset ?? { x: 0, y: 0, z: 0 }) },
     size: { ...size },
     color,
+    ...(options.proceduralMesh !== undefined ? { proceduralMesh: options.proceduralMesh } : {}),
     ...(options.rotationYDeg !== undefined ? { rotationYDeg: options.rotationYDeg } : {}),
   };
 }
@@ -158,14 +159,14 @@ export const WORLD_BIPED: ActorDef = {
     id: 'trial_biped_assembly',
     skeletonId: BIPED_SKELETON_ID,
     parts: [
-      part('core', 'cylinder', 'spine_socket', { x: 1.05, y: 0.9, z: 1.1 }, 0x475569),
-      part('head', 'sphere', 'head_socket', { x: 0.62, y: 0.62, z: 0.58 }, 0x94a3b8),
+      part('core', 'cylinder', 'spine_socket', { x: 1.05, y: 0.9, z: 1.1 }, 0x475569, { proceduralMesh: 'capsule' }),
+      part('head', 'sphere', 'head_socket', { x: 0.62, y: 0.62, z: 0.58 }, 0x94a3b8, { proceduralMesh: 'faceted' }),
       part('visor', 'box', 'visor_socket', { x: 0.42, y: 0.12, z: 0.16 }, 0x22d3ee),
-      part('crest', 'cone', 'crest_socket', { x: 0.25, y: 0.45, z: 0.5 }, 0xf59e0b, { rotationYDeg: 45 }),
+      part('crest', 'cone', 'crest_socket', { x: 0.25, y: 0.45, z: 0.5 }, 0xf59e0b, { rotationYDeg: 45, proceduralMesh: 'shard' }),
       part('shoulder_left', 'box', 'arm_left_socket', { x: 0.38, y: 0.65, z: 0.5 }, 0x64748b),
       part('shoulder_right', 'box', 'arm_right_socket', { x: 0.38, y: 0.65, z: 0.5 }, 0x64748b),
-      part('leg_left', 'cylinder', 'leg_left_socket', { x: 0.28, y: 0.35, z: 0.7 }, 0x334155),
-      part('leg_right', 'cylinder', 'leg_right_socket', { x: 0.28, y: 0.35, z: 0.7 }, 0x334155),
+      part('leg_left', 'cylinder', 'leg_left_socket', { x: 0.28, y: 0.35, z: 0.7 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_right', 'cylinder', 'leg_right_socket', { x: 0.28, y: 0.35, z: 0.7 }, 0x334155, { proceduralMesh: 'capsule' }),
     ],
   }),
 };
@@ -182,16 +183,16 @@ export const WORLD_QUADRUPED: ActorDef = {
     id: 'trial_quadruped_assembly',
     skeletonId: QUADRUPED_SKELETON_ID,
     parts: [
-      part('body', 'cylinder', 'body_socket', { x: 1.25, y: 1, z: 0.75 }, 0x475569),
+      part('body', 'cylinder', 'body_socket', { x: 1.25, y: 1, z: 0.75 }, 0x475569, { proceduralMesh: 'faceted' }),
       part('shell', 'box', 'body_socket', { x: 1, y: 0.8, z: 0.18 }, 0x64748b, {
-        offset: { x: 0, y: 0, z: 0.45 },
+        offset: { x: 0, y: 0, z: 0.45 }, proceduralMesh: 'shell',
       }),
-      part('head', 'sphere', 'head_socket', { x: 0.65, y: 0.65, z: 0.55 }, 0x94a3b8),
-      part('tail', 'cone', 'tail_socket', { x: 0.25, y: 0.25, z: 0.6 }, 0xf59e0b, { rotationYDeg: 45 }),
-      part('leg_fl', 'box', 'leg_fl_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
-      part('leg_fr', 'box', 'leg_fr_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
-      part('leg_bl', 'box', 'leg_bl_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
-      part('leg_br', 'box', 'leg_br_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155),
+      part('head', 'sphere', 'head_socket', { x: 0.65, y: 0.65, z: 0.55 }, 0x94a3b8, { proceduralMesh: 'faceted' }),
+      part('tail', 'cone', 'tail_socket', { x: 0.25, y: 0.25, z: 0.6 }, 0xf59e0b, { rotationYDeg: 45, proceduralMesh: 'shard' }),
+      part('leg_fl', 'box', 'leg_fl_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_fr', 'box', 'leg_fr_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_bl', 'box', 'leg_bl_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_br', 'box', 'leg_br_socket', { x: 0.25, y: 0.3, z: 0.6 }, 0x334155, { proceduralMesh: 'capsule' }),
     ],
   }),
 };
@@ -208,15 +209,15 @@ export const WORLD_FLYER: ActorDef = {
     id: 'trial_flyer_assembly',
     skeletonId: FLYER_SKELETON_ID,
     parts: [
-      part('body', 'cylinder', 'body_socket', { x: 1, y: 1.25, z: 0.55 }, 0x475569),
-      part('head', 'sphere', 'head_socket', { x: 0.5, y: 0.5, z: 0.45 }, 0x94a3b8),
+      part('body', 'cylinder', 'body_socket', { x: 1, y: 1.25, z: 0.55 }, 0x475569, { proceduralMesh: 'faceted' }),
+      part('head', 'sphere', 'head_socket', { x: 0.5, y: 0.5, z: 0.45 }, 0x94a3b8, { proceduralMesh: 'faceted' }),
       part('wing_left', 'box', 'wing_left_socket', { x: 1.1, y: 0.45, z: 0.12 }, 0x64748b, {
-        offset: { x: -0.45, y: 0, z: 0 },
+        offset: { x: -0.45, y: 0, z: 0 }, proceduralMesh: 'wing',
       }),
       part('wing_right', 'box', 'wing_right_socket', { x: 1.1, y: 0.45, z: 0.12 }, 0x64748b, {
-        offset: { x: 0.45, y: 0, z: 0 },
+        offset: { x: 0.45, y: 0, z: 0 }, proceduralMesh: 'wing',
       }),
-      part('tail', 'cone', 'tail_socket', { x: 0.22, y: 0.22, z: 0.65 }, 0xf59e0b, { rotationYDeg: 45 }),
+      part('tail', 'cone', 'tail_socket', { x: 0.22, y: 0.22, z: 0.65 }, 0xf59e0b, { rotationYDeg: 45, proceduralMesh: 'shard' }),
     ],
   }),
 };
@@ -233,14 +234,14 @@ export const WORLD_CRAWLER: ActorDef = {
     id: 'trial_crawler_assembly',
     skeletonId: CRAWLER_SKELETON_ID,
     parts: [
-      part('body', 'cylinder', 'body_socket', { x: 1, y: 1.25, z: 0.45 }, 0x475569),
-      part('head', 'sphere', 'head_socket', { x: 0.5, y: 0.5, z: 0.4 }, 0x94a3b8),
-      part('segment_0', 'sphere', 'segment_0_socket', { x: 0.65, y: 0.65, z: 0.5 }, 0x64748b),
-      part('segment_1', 'sphere', 'segment_1_socket', { x: 0.55, y: 0.55, z: 0.45 }, 0x64748b),
-      part('leg_0', 'box', 'leg_0_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
-      part('leg_1', 'box', 'leg_1_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
-      part('leg_2', 'box', 'leg_2_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
-      part('leg_3', 'box', 'leg_3_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155),
+      part('body', 'cylinder', 'body_socket', { x: 1, y: 1.25, z: 0.45 }, 0x475569, { proceduralMesh: 'faceted' }),
+      part('head', 'sphere', 'head_socket', { x: 0.5, y: 0.5, z: 0.4 }, 0x94a3b8, { proceduralMesh: 'faceted' }),
+      part('segment_0', 'sphere', 'segment_0_socket', { x: 0.65, y: 0.65, z: 0.5 }, 0x64748b, { proceduralMesh: 'faceted' }),
+      part('segment_1', 'sphere', 'segment_1_socket', { x: 0.55, y: 0.55, z: 0.45 }, 0x64748b, { proceduralMesh: 'faceted' }),
+      part('leg_0', 'box', 'leg_0_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_1', 'box', 'leg_1_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_2', 'box', 'leg_2_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155, { proceduralMesh: 'capsule' }),
+      part('leg_3', 'box', 'leg_3_socket', { x: 0.22, y: 0.28, z: 0.55 }, 0x334155, { proceduralMesh: 'capsule' }),
     ],
   }),
 };

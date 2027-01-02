@@ -5,6 +5,10 @@
 
 export type EnemyPartShape = 'box' | 'sphere' | 'cylinder' | 'cone';
 
+/** Renderer-neutral identifiers for optional procedural geometry. */
+export const ENEMY_PROCEDURAL_MESHES = ['capsule', 'faceted', 'wing', 'shell', 'shard'] as const;
+export type EnemyProceduralMesh = typeof ENEMY_PROCEDURAL_MESHES[number];
+
 export interface EnemyPartVec3 {
   /** World-plane X, in the same coordinates as Actor.pos.x. */
   x: number;
@@ -24,6 +28,8 @@ export interface EnemyPartDef {
   size: EnemyPartVec3;
   /** Original hex color, e.g. 0x334155. No external texture or model reference. */
   color: number;
+  /** Optional renderer-neutral procedural geometry; shape remains the fallback. */
+  proceduralMesh?: EnemyProceduralMesh;
   /** Optional rotation around the vertical axis, in degrees. */
   rotationYDeg?: number;
   /** Optional socket in the referenced skeleton. Without it, offset is actor-local. */
@@ -88,6 +94,11 @@ export function validateEnemyAssemblyDef(def: unknown): string[] {
     }
     if (typeof p.color !== 'number' || !Number.isInteger(p.color) || p.color < 0 || p.color > 0xffffff) {
       errs.push(`${path}.color must be a 24-bit hex integer`);
+    }
+    if (p.proceduralMesh !== undefined
+      && (typeof p.proceduralMesh !== 'string'
+        || !ENEMY_PROCEDURAL_MESHES.includes(p.proceduralMesh as EnemyProceduralMesh))) {
+      errs.push(`${path}.proceduralMesh must be one of ${ENEMY_PROCEDURAL_MESHES.join('|')}`);
     }
     if (p.rotationYDeg !== undefined && (typeof p.rotationYDeg !== 'number' || !Number.isFinite(p.rotationYDeg))) {
       errs.push(`${path}.rotationYDeg must be finite when present`);
