@@ -48,6 +48,43 @@ export function roomPresetById(id: string): RoomPreset {
   return preset;
 }
 
+export const SEQUENTIAL_ROOM_KINDS = ['mob', 'merchant', 'boss', 'elite'] as const;
+export type SequentialRoomKind = (typeof SEQUENTIAL_ROOM_KINDS)[number];
+export const RANDOM_ROOM_KINDS = ['mob', 'merchant', 'boss', 'elite', 'combined'] as const;
+export type RandomRoomKind = (typeof RANDOM_ROOM_KINDS)[number];
+
+/** Allowed immediate successors for the four sequential release room roles. */
+const NEXT_SEQUENTIAL_ROOM_KINDS: Readonly<Record<SequentialRoomKind, readonly SequentialRoomKind[]>> = {
+  boss: ['mob', 'elite', 'merchant'],
+  merchant: ['mob', 'elite', 'boss'],
+  mob: ['mob', 'elite', 'boss', 'merchant'],
+  elite: ['mob', 'elite', 'boss', 'merchant'],
+};
+
+/**
+ * Whether a room can immediately follow another room in a random run.
+ * The four sequential roles use the requested matrix. Combined is a special
+ * random room: it may follow any non-combined room and may lead to any of the
+ * four sequential roles, but two combined rooms cannot be consecutive.
+ * Tutorial is the initial room and is never a randomly selected successor.
+ */
+export function isRoomTransitionAllowed(current: RoomPresetKind, next: RoomPresetKind): boolean {
+  if (next === 'tutorial') return false;
+  if (current === 'tutorial') return RANDOM_ROOM_KINDS.includes(next as RandomRoomKind);
+  if (current === 'combined') return next !== 'combined';
+  if (next === 'combined') return true;
+  const allowed = current === 'boss' || current === 'merchant'
+    ? NEXT_SEQUENTIAL_ROOM_KINDS[current]
+    : SEQUENTIAL_ROOM_KINDS;
+  return allowed.includes(next as SequentialRoomKind);
+}
+
+/** Canonical random choices for a transition, excluding the tutorial preset. */
+export function roomTransitionChoices(current: RoomPreset): readonly RoomPreset[] {
+  return ROOM_PRESETS.filter((preset) => preset.kind !== 'tutorial'
+    && isRoomTransitionAllowed(current.kind, preset.kind));
+}
+
 export function makeRunDoors(bounds: MapRect): RunDoor[] {
   const depth = 4;
   const half = 6;
