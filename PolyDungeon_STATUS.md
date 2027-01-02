@@ -147,7 +147,7 @@ design, drops, currencies и полная reward economy в этом increment �
   `tempest_surge` additionally requires `frost_bolt ≥2` (and retains the base `ember_ward ≥2` cost).
   Inputs stay owned; results cannot be acquired directly.
 - Skill-zone pads in the replacement map acquire/reacquire skills only on a real zone entry. Standing still or loading while already inside does not grant another level; post-restore exit/re-entry is covered. Pads are debug-only test content, not player-facing ability controls.
-- **Ordinary release room-clear acquisition — PARTIAL / LIVE:** clearing a `tutorial` or `mob` room creates one room-scoped pending reward with the two currently approved unique seeded offers. The HUD requires one choice before doors open; `chooseRoomReward` validates eligibility/next level and calls the existing `acquireSkill`. Pending and claimed snapshots survive explicit v2 save/load, and a claimed room cannot reroll. Merchant, boss, elite, combined and test-mode rooms do not receive this reward. Drops, currencies and boss/rogue rewards remain outside this slice.
+- **Ordinary release room-clear acquisition — PARTIAL / LIVE:** clearing a `tutorial` or `mob` room creates one room-scoped pending reward with the two currently approved unique seeded offers. The HUD requires one choice before doors open; `chooseRoomReward` validates eligibility/next level and calls the existing `acquireSkill`. A pending choice is rejected while reinforcements or debug summons leave a living enemy, so the room must be cleared again. Pending and claimed snapshots survive explicit v2 save/load, and a claimed room cannot reroll. Merchant, boss, elite, combined and test-mode rooms do not receive this reward. Drops, currencies and boss/rogue rewards remain outside this slice.
 - Owned levels, origin/depth, folded passives/overrides, trigger/ability cooldowns and synergy crafts serialize through v2 JSON save/load.
 - Skill HUD rows are compact; automatic owned abilities require no input beyond normal movement/combat.
 
@@ -359,11 +359,11 @@ design, drops, currencies и полная reward economy в этом increment �
 Приоритет задан по зависимости: сначала интеграция и фундамент, затем контент и только
 после него более широкие системы.
 
-**Текущий следующий шаг после этого increment:** P1 numeric balance/abuse review и ручной
-playthrough room-clear acquisition. Ordinary release rooms уже используют ability catalog/offers
-и generated roster для одного выбранного skill; авторный subclass-unlock prototype остаётся
-отдельным meta-progression route. Полная loot/currency economy не открыта; Deep AI remains a
-separate P3 milestone and is not started.
+**Текущий следующий шаг после этого increment:** P1 numeric balance review и ручной playthrough
+room-clear acquisition. Room-clear claim уже закрывает abuse-gap с живыми reinforcements: pending
+offer нельзя приобрести, пока в комнате есть живой враг. Ordinary release rooms уже используют
+ability catalog/offers; авторный subclass-unlock prototype остаётся отдельным meta-progression route.
+Полная loot/currency economy не открыта; Deep AI remains a separate P3 milestone and is not started.
 
 ### P0 — закрыть интеграционный долг, не открывать новую систему
 
@@ -382,8 +382,9 @@ separate P3 milestone and is not started.
 ### P1 — закрыть balance/economy, не расширять engine вслепую
 
 1. **Room-clear acquisition vertical slice:** реализован для обычных release `tutorial`/`mob`
-   комнат — три seeded offers, один обязательный выбор через `acquireSkill`, v2 save/load и
-   защита от повторной выдачи. Это не полная loot/reward economy: drops, currencies и boss/rogue
+   комнат — до трёх seeded offers (сейчас два approved catalog entries), один обязательный выбор
+   через `acquireSkill`, v2 save/load, защита от повторной выдачи и запрет claim при живом новом
+   враге. Это не полная loot/reward economy: drops, currencies и boss/rogue
    награды остаются вне скоупа.
 2. **Balance/abuse review:** recipe costs, burning cap and boss/elite engagement profiles
    зафиксированы и проверены. Осталось согласовать authored damage/status/modifier values,
@@ -456,9 +457,10 @@ separate P3 milestone and is not started.
 - Run-room doors: living enemies block direct and physical exits; after clearing them, every door
   arrives on the opposite side without reusing the default spawn or retriggering a door. Save/restart/load
   preserves the route and arrival position.
-- Ordinary release room reward: verify three unique offers, one explicit acquisition, door gating until
-  choice, pending/claimed v2 restore, no duplicate reward after loading, and no reward in merchant,
-  boss, elite, combined or test-mode rooms.
+- Ordinary release room reward: verify up to three unique offers (currently the two approved catalog
+  entries), one explicit acquisition, door gating until choice, pending/claimed v2 restore, no duplicate
+  reward after loading, no claim while reinforcements are alive, and no reward in merchant, boss, elite,
+  combined or test-mode rooms.
 - Save/restart/load during active projectiles and owned-skill progression: levels, origin/depth,
   cooldowns, craft count and remaining projectile flight must continue correctly. Explicitly
   verify that a v1 scene save is reset with a notice rather than adapted.
@@ -478,22 +480,24 @@ separate P3 milestone and is not started.
 
 На момент обновления документа:
 
-- `npm test` — **570/570** unit tests passed. Coverage includes all four base-class selection and
+- `npm test` — **571/571** unit tests passed. Coverage includes all four base-class selection and
   automatic attack/cooldown/kill-XP/save-load paths, every Warrior active cast and persistent passive,
   returning-hit/proc/healing/reset behavior, faction-filtered canonical scene/summon pools, room-spawn
   and arena-respawn restoration, Rogue two-hit damage, Demonologist cursed/no-status/no-lifesteal damage,
   Mage bolt kills, scene target pools, timed-cast revalidation/JSON restore, self-centred AoE filtering
-  and persisted projectile pools. The bounded Mage rotation/RNG isolation, every bolt/nova element,
-  ordered convergence waves and the following bolt, subclass changes, separate player/enemy registries
-  with matching IDs, and the existing progression/catalog/combat/map regressions also pass.
+  and persisted projectile pools. Room-clear offers also reject claims while reinforcements are alive.
+  The bounded Mage rotation/RNG isolation, every bolt/nova element, ordered convergence waves and the
+  following bolt, subclass changes, separate player/enemy registries with matching IDs, and the existing
+  progression/catalog/combat/map regressions also pass.
 - `npm run typecheck` — passed.
-- `npm run build` — passed (`release/polydungeon.html`, **1,064,769 bytes**; ignored artifact).
+- `npm run build` — passed (`release/polydungeon.html`, **1,065,504 bytes**; ignored artifact).
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium LD_LIBRARY_PATH=/tmp/al2023/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} npm run test:browser` —
-  **58/58** browser checks passed with the local Chromium/NSS/NSPR workaround. Coverage includes the real
+  **59/59** browser checks passed with the local Chromium/NSS/NSPR workaround. Coverage includes the real
   Warrior automatic cleave damage/knockback/cooldown, the automatic Mage fire → ice → lightning → void
-  bolt sequence and statuses, v2 save/load with an in-flight Mage bolt, plus the existing class/menu/map/
-  projectile/reward/death/persistence flows. A separate live-session smoke exercised all 12 Warrior casts
-  and the dormant/armed field-boss boundary without page/console errors.
+  bolt sequence and statuses, v2 save/load with an in-flight Mage bolt, room-clear reward gating during
+  reinforcements, plus the existing class/menu/map/projectile/reward/death/persistence flows. A separate
+  live-session smoke exercised all 12 Warrior casts and the dormant/armed field-boss boundary without
+  page/console errors.
 - `git diff --check` — passed.
 - Open verification: all four base-attack automated paths are complete; the next required check is
   human manual playtesting of their different attack rhythms and the retained field adapters. This does
@@ -510,6 +514,12 @@ separate P3 milestone and is not started.
 Записи ниже — исторические снимки increments; актуальные статусы, границы и открытые пункты
 находятся в разделах 3–8.
 
+- **2026-12-30 — P1 room-reward abuse hardening:** pending room-clear offer больше нельзя приобрести,
+  пока в комнате есть живой враг или debug-summon; после повторной зачистки сохранённый choice работает
+  обычным путём. UI явно переключается на повторную зачистку и блокирует кнопки, а документация
+  различает default cap до трёх offers и текущие два approved catalog entries. Проверки: **571/571 unit**,
+  **59/59 browser**, typecheck, production build (**1,065,504 bytes**) и `git diff --check`. Numeric
+  balance и ручной playthrough остаются открытыми.
 - **2026-12-30 — bounded Warrior vertical slice:** добавлены четыре authored Warrior kits с 12
   активными automatic cast и четырьмя persistent passives через общий combat/scheduler pipeline:
   bleed/AoE, taunt/pursuit, self-cleanse/capped healing, holy statuses и returning projectile.

@@ -79,6 +79,27 @@ test('choosing one offer acquires exactly one level and cannot be claimed twice'
   assert.equal(nextReward?.offers.length, 2);
 });
 
+test('a pending reward cannot be claimed while a new enemy is alive', () => {
+  const session = createReleaseRunSession(42);
+  const reward = clearAndSync(session)!;
+  const offer = reward.offers[0];
+  assert.ok(offer);
+  const enemy = [...session.world.actors.values()].find((actor) => actor.team === 'enemy')!;
+  enemy.alive = true;
+  enemy.hp = 1;
+
+  const result = chooseRoomReward(session, offer.catalogId);
+  assert.equal(result.ok, false);
+  assert.match(result.reason ?? '', /enemies are alive/);
+  assert.equal(reward.status, 'pending');
+  assert.equal(session.player.components.skillset, undefined);
+  assert.equal(chooseRunDoor(session, 'right').ok, false);
+
+  enemy.alive = false;
+  enemy.hp = 0;
+  assert.equal(chooseRoomReward(session, offer.catalogId).ok, true, 'clearing the reinforcement allows the pending choice');
+});
+
 test('pending and claimed rewards survive v2 save/load with the same choices and inventory', () => {
   const session = createReleaseRunSession(42);
   const pending = clearAndSync(session)!;

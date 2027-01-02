@@ -227,6 +227,9 @@ export function chooseRoomReward(session: MapSession, catalogId: string): RoomRe
     return { ok: false, reason: 'no pending room reward' };
   }
   if (!isAlive(session.player)) return { ok: false, reason: 'the player is dead' };
+  // A pending offer is only a snapshot of the earlier clear. Reinforcements or
+  // debug summons must require another clear before inventory can be changed.
+  if (hasLivingMapEnemies(session)) return { ok: false, reason: 'cannot claim a room reward while enemies are alive' };
   const offer = reward.offers.find((candidate) => candidate.catalogId === catalogId);
   if (!offer) return { ok: false, reason: 'offer is not part of this room reward' };
   const eligible = eligibleAbilityCatalogEntries(session.defs, session.player);
