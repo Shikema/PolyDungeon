@@ -25,6 +25,7 @@ import {
   roomPresetById,
 } from '../../game/content/rooms.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
+import { getRunRoomTeleports, MAP_DEFINITION } from '../../game/content/map.js';
 import { mapSessionView } from '../../game/map-view.js';
 import { setMapSessionChunkLoadRadius, teleportMapSession, type MapSession } from '../../game/map-session.js';
 import { isTargetViewActor } from '../../game/view-state.js';
@@ -142,14 +143,22 @@ test('run rooms: compact 9×9 chunk grid keeps doors close and actors in bounds'
   const session = createRunSession(42);
   const definition = session.map.definition;
   const bounds = definition.bounds;
+  assert.deepEqual(bounds, { minX: -18, minY: -18, maxX: 18, maxY: 18 });
   assert.equal((bounds.maxX - bounds.minX) / definition.chunkSize!, 9);
   assert.equal((bounds.maxY - bounds.minY) / definition.chunkSize!, 9);
+  assert.equal(definition.chunkSize, 4);
+  assert.equal(definition.cellSize, 1);
   assert.equal(session.chunkTerrain!.manager.chunks.size, 81);
   assert.equal(session.map.segments.size, 81 * 16);
   assert.deepEqual(session.map.segments.get('test_water_pit')?.rect,
-    { minX: 0, minY: 0, maxX: 2, maxY: 2 });
+    { minX: 0, minY: 0, maxX: 1, maxY: 1 });
 
   const spawn = session.content.spawn;
+  assert.deepEqual(spawn, { x: 0.5, y: -2.5 });
+  assert.deepEqual(session.run!.doors.find((door) => door.direction === 'north')?.rect,
+    { minX: -3, maxX: 3, minY: -18, maxY: -16 });
+  assert.deepEqual(session.run!.doors.find((door) => door.direction === 'right')?.rect,
+    { minX: 16, maxX: 18, minY: -3, maxY: 3 });
   for (const door of session.run!.doors) {
     const nearestX = Math.max(door.rect.minX, Math.min(spawn.x, door.rect.maxX));
     const nearestY = Math.max(door.rect.minY, Math.min(spawn.y, door.rect.maxY));
@@ -170,6 +179,66 @@ test('run rooms: compact 9×9 chunk grid keeps doors close and actors in bounds'
     / session.map.definition.chunkSize!, 9);
   assert.equal(session.map.segments.size, 81 * 16);
   assert.equal([...session.map.segments.values()].some((segment) => segment.kind === 'pit'), false);
+});
+
+test('run rooms: scaled authored content and the smaller layout survive v2 save/load', () => {
+  const session = createRunSession(42);
+  const chill = session.content.zones.find((zone) => zone.id === 'map_chill');
+  assert.deepEqual(chill?.area, { shape: 'rect', x: -6, y: 7, w: 5, h: 4 });
+  const damage = session.content.zones.find((zone) => zone.id === 'map_damage');
+  assert.deepEqual(damage?.area, { shape: 'circle', x: 6, y: 1, radius: 2.5 });
+  assert.deepEqual(session.content.obstacles[0], {
+    id: 'map_cover_west', minX: -7, minY: -1, maxX: -5, maxY: 1,
+  });
+  assert.ok(session.content.labels.every((label) => label.pos.x >= -18 && label.pos.x <= 18
+    && label.pos.y >= -18 && label.pos.y <= 18));
+  assert.deepEqual(MAP_DEFINITION.bounds, { minX: -80, minY: -80, maxX: 80, maxY: 80 });
+  assert.equal(MAP_DEFINITION.chunkSize, 8);
+  assert.equal(MAP_DEFINITION.cellSize, 2);
+
+  const restored = mapSessionFromJSON(mapSessionToJSON(session));
+  assert.deepEqual(restored.map.definition.bounds, session.map.definition.bounds);
+  assert.equal(restored.map.definition.chunkSize, 4);
+  assert.equal(restored.map.definition.cellSize, 1);
+  assert.deepEqual(restored.content.spawn, session.content.spawn);
+  assert.deepEqual(restored.content.zones, session.content.zones);
+  assert.deepEqual(restored.run?.doors, session.run?.doors);
+  assert.equal(restored.chunkTerrain?.manager.size, 4);
+  assert.equal(restored.chunkTerrain?.manager.chunks.size, 81);
+  assert.deepEqual(restored.player.pos, session.player.pos);
+  for (const target of getRunRoomTeleports()) {
+    if (target.arenaId) continue;
+    assert.ok(target.x >= -18 && target.x <= 18 && target.y >= -18 && target.y <= 18,
+      `${target.label} stays inside the resized room`);
+  }
+});
+
+test('release formations keep every actor body in bounds, clear of the pit, and separated', () => {
+  const session = createRunSession(42);
+  const bounds = session.map.definition.bounds;
+  const pit = session.map.segments.get('test_water_pit')!.rect;
+  for (const preset of ROOM_PRESETS) {
+    const specs = releaseRoomActorSpecs(preset, createRNG(42), 100);
+    const actors = specs.map((spec) => ({ ...spec, def: session.defs.actors.get(spec.defId) }));
+    for (const actor of actors) {
+      const radius = actor.def.radius;
+      assert.ok(actor.pos.x - radius >= bounds.minX && actor.pos.x + radius <= bounds.maxX
+        && actor.pos.y - radius >= bounds.minY && actor.pos.y + radius <= bounds.maxY,
+      `${preset.id}/${actor.defId} body stays inside the room`);
+      assert.equal(actor.pos.x + radius > pit.minX && actor.pos.x - radius < pit.maxX
+        && actor.pos.y + radius > pit.minY && actor.pos.y - radius < pit.maxY, false,
+      `${preset.id}/${actor.defId} body clears the water pit`);
+    }
+    for (let i = 0; i < actors.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        const a = actors[i];
+        const b = actors[j];
+        const distance = Math.hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y);
+        assert.ok(distance + 1e-9 >= a.def.radius + b.def.radius,
+          `${preset.id} actors ${i}/${j} do not overlap`);
+      }
+    }
+  }
 });
 
 test('run layout: same seed and door route reproduce rooms, actors and layout RNG', () => {

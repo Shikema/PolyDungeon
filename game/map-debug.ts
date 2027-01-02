@@ -19,6 +19,15 @@ export interface DebugSummonResult {
   reason?: string;
 }
 
+function overlapsBody(
+  pos: { x: number; y: number },
+  radius: number,
+  rect: { minX: number; minY: number; maxX: number; maxY: number },
+): boolean {
+  return pos.x + radius > rect.minX && pos.x - radius < rect.maxX
+    && pos.y + radius > rect.minY && pos.y - radius < rect.maxY;
+}
+
 function spawnPosition(session: MapSession, radius: number): { x: number; y: number } | undefined {
   const { player, world } = session;
   const bounds = world.bounds;
@@ -28,9 +37,14 @@ function spawnPosition(session: MapSession, radius: number): { x: number; y: num
     const distance = 3;
     const x = Math.min(bounds.maxX - radius, Math.max(bounds.minX + radius, player.pos.x + Math.cos(a) * distance));
     const y = Math.min(bounds.maxY - radius, Math.max(bounds.minY + radius, player.pos.y + Math.sin(a) * distance));
-    // Debug spawns must not appear inside a real pit. Other floor/obstacle rules
-    // remain the normal movement/collision pipeline's responsibility.
-    if (getMapSegmentAt(session.map, { x, y })?.kind === 'floor') return { x, y };
+    const pos = { x, y };
+    if (getMapSegmentAt(session.map, pos)?.kind !== 'floor') continue;
+    // Check the whole body, especially the 1×1 run-room pit: a centre on a
+    // neighbouring floor cell can still overlap the liquid with its radius.
+    if ([...session.map.segments.values()].some((segment) => segment.kind === 'pit'
+      && overlapsBody(pos, radius, segment.rect))) continue;
+    if ((world.obstacles ?? []).some((obstacle) => overlapsBody(pos, radius, obstacle))) continue;
+    return pos;
   }
   return undefined;
 }

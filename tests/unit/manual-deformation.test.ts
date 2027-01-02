@@ -8,6 +8,7 @@ import { FIXED_STEP_MS } from '../../engine/sim/simulation.js';
 import { resolveMove, segmentBlocked } from '../../engine/sim/collision.js';
 import { ensureFlowField, flowDirectionAt } from '../../engine/sim/flowfield.js';
 import { createMapSession, enterMapArena, leaveMapArena, stepMapSession } from '../../game/map-session.js';
+import { createRunSession } from '../../game/run-session.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { mapSessionView } from '../../game/map-view.js';
 import {
@@ -111,6 +112,18 @@ test('manual deformation: clear leaves unrelated temporary and static obstacles 
   assert.ok((session.world.obstacles ?? []).some((obstacle) => obstacle.id === unrelated.id));
   for (const id of staticIds) assert.ok((session.world.obstacles ?? []).some((obstacle) => obstacle.id === id));
   assert.equal(prototypeWalls(session).length, 0);
+});
+
+test('manual deformation: run-room walls stay inside the resized world', () => {
+  const session = createRunSession(42);
+  const raised = raiseMapDeformation(session);
+  assert.equal(raised.ok, true);
+  const walls = prototypeWalls(session);
+  assert.ok(walls.length > 0);
+  for (const wall of walls) {
+    assert.ok(wall.minX >= -18 && wall.maxX <= 18 && wall.minY >= -18 && wall.maxY <= 18);
+    assert.ok(wall.minX >= -12 && wall.maxX <= -8);
+  }
 });
 
 test('manual deformation: temporary walls and expiry survive a JSON round-trip', () => {

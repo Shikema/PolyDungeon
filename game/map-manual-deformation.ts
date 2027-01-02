@@ -6,6 +6,7 @@ import type { World } from '../engine/sim/world.js';
 import { clearFlowField } from '../engine/sim/flowfield.js';
 import { pruneExpiredObstacles, spawnWallSegment } from '../engine/sim/collision.js';
 import type { MapSession } from './map-session.js';
+import { RUN_ROOM_SCALE } from './content/map.js';
 
 export const MANUAL_DEFORMATION_ID_PREFIX = 'manual_deform';
 export const MANUAL_DEFORMATION_TTL_MS = 1800;
@@ -42,11 +43,12 @@ export function raiseMapDeformation(session: MapSession): ManualDeformationResul
   const world = testRangeWorld(session);
   if (!world) return { ok: false, reason: 'map deformation is only available in the test range' };
   removePrototypeObstacles(world);
+  const scale = session.run ? RUN_ROOM_SCALE : 1;
   const created = spawnWallSegment(
     world,
-    { x: -23, y: 1 },
-    { x: -17, y: 1 },
-    0.45,
+    { x: -23 * scale, y: scale },
+    { x: -17 * scale, y: scale },
+    0.45 * scale,
     MANUAL_DEFORMATION_TTL_MS,
     MANUAL_DEFORMATION_ID_PREFIX,
   );

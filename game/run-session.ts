@@ -33,7 +33,7 @@ import {
   type MapPosition,
   type MapSession,
 } from './map-session.js';
-import { RUN_ROOM_MAP_DEFINITION } from './content/map.js';
+import { RUN_ROOM_MAP_DEFINITION, RUN_ROOM_SCALE } from './content/map.js';
 import {
   ROOM_PRESETS,
   TUTORIAL_PRESET,
@@ -88,7 +88,7 @@ function emptyDoorOccupancy(doors: readonly RunDoor[]): Record<string, boolean> 
 
 function initialRunState(seed: number, mode: 'test' | 'release'): RunState {
   const rng = createRNG(seed);
-  const doors = makeRunDoors(RUN_ROOM_MAP_DEFINITION.bounds);
+  const doors = makeRunDoors(RUN_ROOM_MAP_DEFINITION.bounds, RUN_ROOM_SCALE);
   const id = roomId(seed, 0, TUTORIAL_PRESET.id);
   return normalizeRunState({
     version: 1,
@@ -407,7 +407,7 @@ export function chooseRunDoor(session: MapSession, direction: RunDoorDirection):
     { heroUnlocks: session.heroUnlocks },
   );
   copyClockAndWorldState(session, next);
-  nextRun.doors = makeRunDoors(next.map.definition.bounds);
+  nextRun.doors = makeRunDoors(next.map.definition.bounds, RUN_ROOM_SCALE);
   nextRun.roomDoors[nextId] = cloneDoors(nextRun.doors);
   nextRun.lockedDoors[nextId] = [];
   nextRun.doorOccupancy = emptyDoorOccupancy(nextRun.doors);
