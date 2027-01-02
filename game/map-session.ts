@@ -41,6 +41,7 @@ import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engin
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
 import { clearProjectiles } from '../engine/sim/projectiles.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
+import { automaticAbilityTarget } from '../engine/sim/abilities.js';
 import type { MapEvent } from '../engine/core/map.js';
 import { invalidateActorGrid } from '../engine/sim/collision.js';
 import {
@@ -83,6 +84,11 @@ import {
   HERO_WARRIOR_PROJECTILES,
   HERO_WARRIOR_STATUSES,
 } from './content/hero-warriors.js';
+import {
+  HERO_LIGHT_ABILITIES,
+  HERO_LIGHT_PROJECTILES,
+  HERO_LIGHT_STATUSES,
+} from './content/hero-mage-light.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
@@ -245,14 +251,14 @@ export function respawnCanonicalMapActor(world: World, map: MapRuntime, actor: A
 
 function createMapDefinitions(): DefinitionSet {
   const defs = createDefinitionSet();
-  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES]) {
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES]) {
     defs.statuses.register(status);
   }
   for (const ability of [...MAP_ABILITIES, ...HERO_BASIC_ABILITIES, ...SUBCLASS_ENEMY_ABILITIES, ...SUBCLASS_ENEMY_HAZARD_ABILITIES]) {
     defs.abilities.register(ability);
   }
-  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES]) defs.heroCombatAbilities.register(ability);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) {
+  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES]) defs.heroCombatAbilities.register(ability);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...HERO_LIGHT_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
@@ -604,18 +610,14 @@ function autoAttack(session: MapSession): boolean {
   const heroAbilityId = heroBasicAbilityId(session.player);
   if (heroAbilityId) {
     const definition = session.defs.abilities.tryGet(heroAbilityId);
-    const ranged = definition?.attackType === 'projectile';
-    const range = ranged ? FIELD_PLAYER_RANGED_RANGE : MAP_PLAYER_ATTACK_RANGE;
-    let target: Actor | null = null;
-    let targetDistance = Infinity;
-    for (const candidate of pool) {
-      if (!isAlive(candidate)) continue;
-      const distance = dist(session.player.pos, candidate.pos);
-      if (distance <= range + session.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
-        target = candidate;
-        targetDistance = distance;
-      }
-    }
+    if (!definition) return false;
+    // Use the ability's own range, team, target-pool and line-of-sight rules for
+    // selection as well as execution. A blocked nearer target must not prevent
+    // the basic attack from choosing another valid target.
+    const selected = automaticAbilityTarget(
+      session.world, session.player, definition, undefined, targetIds,
+    );
+    const target = selected?.target;
     if (!target) return false;
     const accepted = autoCastHeroBasic(autoCast, target.id, targetIds);
     session.attackCooldownMs = autoCast.attackCooldownMs;

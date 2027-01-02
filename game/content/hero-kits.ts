@@ -1,9 +1,15 @@
 // Subclass kit roster for the hero_abilities core.
 // There are intentionally no damage amounts or cooldown numbers on the bindings here.
 // `combat: false` keeps unimplemented subclass abilities out of the combat pipeline.
-// The bounded Mage and Warrior vertical slices are the explicit exceptions: their active
-// bindings use the separate hero-combat registry. The four broad-class basic attacks are
-// separate live AbilityDefs and are not included in the 64-subclass-ability count.
+// The bounded Mage (Four Elements and Light) and Warrior vertical slices are the explicit
+// exceptions: their active bindings use the separate hero-combat registry. The four
+// broad-class basic attacks are separate live AbilityDefs and are not included in the
+// 64-subclass-ability count.
+//
+// APPROVED USER ROSTER (2026-12-30): all 64 subclass bindings below are approved design
+// and require implementation. Do not rename, remove, replace or redesign their authored
+// fields. Only combat flags may change as real implementations land; numeric balance
+// remains provisional. See AGENTS.md and PolyDungeon_CLASS_SKILLSETS_APPROVED.md.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
 import type {
@@ -29,13 +35,16 @@ interface AbilityDraft {
 const kitList: HeroKitDefinition[] = [];
 const abilityList: HeroAbilityDefinition[] = [];
 
-// The bounded Mage and Warrior vertical slices have live combat definitions.
-// Warrior passives are separate data-only rules with non-activatable bindings;
-// their twelve active casts are the only new automatic scheduler entries.
+// The bounded Mage (Four Elements and Light) and Warrior vertical slices have live
+// combat definitions. Warrior passives are separate data-only rules with non-activatable
+// bindings; Light resonance remains metadata-only. Only listed active casts are scheduler entries.
 const LIVE_SUBCLASS_ABILITY_IDS = new Set([
   'mag_elements_bolt',
   'mag_elements_nova',
   'mag_elements_convergence',
+  'mag_light_ray',
+  'mag_light_heal',
+  'mag_light_last_light',
   'war_berserk_rend',
   'war_berserk_ground_pound',
   'war_berserk_red_storm',

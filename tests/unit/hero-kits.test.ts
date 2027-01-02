@@ -28,6 +28,11 @@ import {
   HERO_ELEMENT_PROJECTILES,
   HERO_ELEMENT_STATUSES,
 } from '../../game/content/hero-elements.js';
+import {
+  HERO_LIGHT_ABILITIES,
+  HERO_LIGHT_PROJECTILES,
+  HERO_LIGHT_STATUSES,
+} from '../../game/content/hero-mage-light.js';
 import { MAP_COMBAT_STATUSES } from '../../game/content/map.js';
 import { SUBCLASS_ENEMY_STATUSES } from '../../game/content/subclass-enemy-content.js';
 
@@ -44,12 +49,12 @@ function makeRuntime(): {
   // content is exercised through the real map/field definition factories instead.
   defs.heroAbilities = HERO_ALL_ABILITY_DEFINITIONS.map((binding) =>
     binding.heroClass === 'warrior' && binding.slot !== 'passive' ? { ...binding, combat: false } : binding);
-  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES]) {
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_LIGHT_STATUSES]) {
     defs.statuses.register(status);
   }
   for (const ability of HERO_BASIC_ABILITIES) defs.abilities.register(ability);
-  for (const ability of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(ability);
-  for (const projectile of [...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES]) defs.projectiles.register(projectile);
+  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_LIGHT_ABILITIES]) defs.heroCombatAbilities.register(ability);
+  for (const projectile of [...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_LIGHT_PROJECTILES]) defs.projectiles.register(projectile);
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
   defs.actors.register({ id: 'enemy', kind: 'enemy', team: 'enemy', maxHp: 100, radius: 1, speed: 0 });
   assert.deepEqual(defs.validateReferences(), []);
@@ -97,12 +102,13 @@ test('hero roster contains exactly 16 kits and 64 unique subclass abilities', ()
       assert.equal(bindings.filter((ability) => ability.slot === 'ultimate').length, 1);
     }
   }
-  // Three Mage casts plus twelve Warrior active casts are live. Warrior passives
-  // remain non-activatable metadata bindings with separate passive definitions.
+  // Three Four Elements casts, three Light casts and twelve Warrior active casts
+  // are live. Passives remain non-activatable metadata/data-only bindings.
   assert.deepEqual(
     HERO_ABILITY_DEFINITIONS.filter((ability) => ability.combat === true).map((ability) => ability.abilityId).sort(),
     [
       'mag_elements_bolt', 'mag_elements_convergence', 'mag_elements_nova',
+      'mag_light_ray', 'mag_light_heal', 'mag_light_last_light',
       'war_berserk_rend', 'war_berserk_ground_pound', 'war_berserk_red_storm',
       'war_guard_shield_bash', 'war_guard_taunt', 'war_guard_last_stand',
       'war_paladin_light_strike', 'war_paladin_cleanse', 'war_paladin_judgment',

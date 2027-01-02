@@ -55,9 +55,9 @@
 
 В этом P1 balance/abuse increment зафиксированы `burning maxStacks: 5` в обоих content
 profiles, normalization старых saves и общие boss/elite controller profiles для retained/map/room
-сцен. Ordinary release room-clear offers — отдельный live vertical slice; следующий шаг —
-числовой tuning damage/status/modifier/cooldown и ручной playthrough. Финальный AAA/projectile
-design, drops, currencies и полная reward economy в этом increment не реализованы.
+сцен. Ordinary release room-clear offers — отдельный live vertical slice; numeric tuning
+и ручной playthrough остаются открытым acceptance, а текущая очередь зафиксирована в разделе 5.
+Финальный AAA/projectile design, drops, currencies и полная reward economy в этом increment не реализованы.
 
 ## 2. Продукт и архитектура
 
@@ -92,14 +92,18 @@ design, drops, currencies и полная reward economy в этом increment �
 | Passive owned skills | **PARTIAL / LIVE (map debug pads + ordinary release room rewards)** | capped `ember_ward` and automatic `frost_bolt`; debug pads remain test content, while ordinary release room-clear offers provide the production acquisition vertical slice |
 | Summon limits | **PARTIAL / LIVE (authored enemy encounters)** | Optional per-owner/per-ability/per-spec active-summon caps are enforced by the shared summon/encounter paths; absence means unlimited, zero disables a summoning source, and death releases active slots. `enemySpawnLimit`/`enemySpawned` remains a separate global encounter budget. Cap identity and budget state survive save/restore; final content coverage and balance are still open. |
 | Settings / feedback / accessibility | **PARTIAL / LIVE (menu, input and map/field views)** | `polydungeon.settings.v1` persists audio, haptics, `invertControls` and `normal`/`no-flashing`. Browser feedback uses the audio/haptics preferences; inverted movement applies to keyboard/touch including dodge. `no-flashing` suppresses rapid actor/telegraph pulses while retaining static zones and text hints. Browser smoke verifies the bounded behavior; final visual/accessibility acceptance and the narrow-viewport recheck remain open. |
+| Minimap | **PLANNED** | Mandatory next UI slice: live map/room/arena, hero position/facing, enemies, doors and current target/objective from canonical view data; not implemented |
+| Player information panel | **PLANNED** | Mandatory next UI slice: HP/max HP, class, level/XP, subclass and useful stats/status/cooldown information; existing text HUD is only a foundation |
+| Circular ability + dodge cooldown animations | **PLANNED** | Mandatory radial progress from canonical absolute cooldown timestamps, including the existing dodge; automatic abilities and movement controls stay unchanged |
+| Player status-effect icons above HP bar | **PLANNED** | Mandatory icons/labels, stacks and remaining duration above the player HP bar on the player information panel; existing text status rows are not this feature |
 | Ability catalog / deterministic offers | **PARTIAL / LIVE (ordinary release room-clear UI)** | immutable catalog metadata and seeded weighted offer generation are covered by unit tests and registered in map/field definitions; the release room adapter now renders saved offers and acquires one through `acquireSkill`, without drops or currencies |
 | Ability generator / own roster | **ENGINE_ONLY / DESIGN DEFINITIONS** | six authored blueprints expand into deterministic definitions for explicit/debug and enemy content; they do **not** feed the player offer catalog. Only the approved `ember_ward` and `frost_bolt` entries are player-acquirable offers. Legacy hook/vortex mechanics remain available to their explicit enemy/design paths, not as unapproved room rewards. |
-| Player subclass ability structure | **PARTIAL / LIVE (bounded Mage + Warrior slices)** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique player-facing subclass bindings. **Маг → Четыре стихии** has persistent rotation state plus automatic bolt, nova and convergence. All four Warrior kits — **Берсерк, Страж, Палладин, Метатель топоров** — are live with 4 passives, 8 short-cooldown casts and 4 ultimates, including taunt/pursuit, projectiles, cleanse, scheduler, scene/summon target pools and v2 save/load. Together these cover 15 active casts and 5 persistent rotation/passive rules (20 authored bindings with live behavior); the 44 bindings in the other 11 kits remain metadata-only. Numeric values are provisional; enemy adaptations do not approve additional player mechanics. No class-bound acquisition/rewards or player ability controls are enabled. |
+| Player subclass ability structure | **PARTIAL / LIVE (bounded Four Elements, Света + Warrior slices)** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique player-facing subclass bindings. **Маг → Четыре стихии** has persistent rotation state plus automatic bolt, nova and convergence. **Маг → Света** has three bounded active casts; `mag_light_resonance` remains metadata-only. All four Warrior kits — **Берсерк, Страж, Палладин, Метатель топоров** — are live with 4 passives, 8 short-cooldown casts and 4 ultimates, including taunt/pursuit, projectiles, cleanse, scheduler, scene/summon target pools and v2 save/load. Together these cover 18 active casts and 5 persistent rotation/passive rules (23 authored bindings with live behavior); the remaining 41 bindings, including resonance and the other 10 kits, are metadata-only. This is not completion of Mage or the other base classes. Numeric values are provisional; enemy adaptations do not approve additional player mechanics. No class-bound acquisition/rewards or player ability controls are enabled. |
 | Enemy-only subclass adaptations / unlock encounters | **PARTIAL / LIVE (replacement map release encounters)** | `game/content/subclass-enemy-content.ts` defines 48 enemy-only active abilities (3 per 16 kits), with projectiles, statuses, summons and support effects. `game/content/subclass-unlocks.ts` adds 64 authored unlock actors (3 mobs + 1 named boss per kit). The map loop uses the shared ability AI/encounter pipeline. Release ordinary mobs use only this ability AI; legacy basic pattern mobs remain debug-only, while boss/elite pattern controllers are retained. Numeric values and full content/balance acceptance remain provisional and open. These enemy adaptations do not enable any additional player subclass combat. |
-| Hero ability core / basic feedback | **PARTIAL / LIVE (basic attacks + bounded Mage/Warrior scheduler)** | Four broad classes have automatic class-specific basic attacks through the existing ability/combat pipeline in the replacement map; the retained field has the same adapter wired. All four base attacks now have focused automated verification, including attack/cooldown/XP/save-load; scene pool and projectile persistence are covered. No combat ability buttons are added. The scheduler executes the active Mage and Warrior slice casts only; every other subclass binding remains metadata-only. Class-bound acquisition and controls remain unimplemented. |
-| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs and subclass unlock prototype)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. The first release room reuses the authored 1–3 stationary tutorial dummies; subsequent rooms retain release encounter generation and rotate through authored unlock encounters. Qualifying player-side kills advance one persistent counter per subclass and unlock it at the provisional two-kill threshold. The separate ordinary-room skill offer slice is not full loot/currency economy or final ascension design; player-facing subclass combat is limited to the bounded Mage and Warrior slices. |
+| Hero ability core / basic feedback | **PARTIAL / LIVE (basic attacks + bounded subclass scheduler)** | Four broad classes have automatic class-specific basic attacks through the existing ability/combat pipeline in the replacement map, run rooms and retained field. All four have focused automated verification, including attack/cooldown/XP/save-load, scene pools and browser damage/cooldown; map/field targeting now shares the ability range/LOS/pool contract, including cover regressions. No combat ability buttons are added. The scheduler executes the active Four Elements, Света and Warrior slice casts only; every other subclass binding remains metadata-only. Class-bound acquisition and controls remain unimplemented. |
+| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs and subclass unlock prototype)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. The first release room reuses the authored 1–3 stationary tutorial dummies; subsequent rooms retain release encounter generation and rotate through authored unlock encounters. Qualifying player-side kills advance one persistent counter per subclass and unlock it at the provisional two-kill threshold. The separate ordinary-room skill offer slice is not full loot/currency economy or final ascension design; player-facing subclass combat is limited to the bounded Four Elements, Света and Warrior slices. |
 | Legacy abilities/upgrades review | **DESIGN_ONLY** | `PolyDungeon_LEGACY_ABILITY_REVIEW.md` maps the attached old inventory to the current 16 kits and audits the 12 persistent upgrades; proposals are not approved runtime changes |
-| Iterative class skillset drafts | **DESIGN_ONLY** | `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` contains Warrior, Mage, Rogue and Demonologist base-kit drafts, user corrections and **16 proposed ascension ideas**. Those complete mechanics, unlock rules and the proposed 50-level cap remain unapproved. The separate level-30 +1-tier/current-kit mesh is an explicitly provisional runtime prototype in the menu and reference, not approval of the draft. |
+| Approved subclass ability roster / iterative drafts | **APPROVED DESIGN / PARTIAL / LIVE (bounded slices)** | `PolyDungeon_CLASS_SKILLSETS_APPROVED.md` and `game/content/hero-kits.ts` record all **64 subclass abilities** as approved on 2026-12-30 and requiring implementation; their authored design must not be changed without explicit user approval. `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` remains the iterative user-correction/design companion; `PolyDungeon_CLASS_ABILITY_DESIGN.md` is historical where its IDs or mechanics conflict. Unique draft entries must not be discarded without reconciliation. The **16 ascension ideas**, unlock rules and proposed 50-level cap remain separate unapproved design inputs. The level-30 +1-tier/current-kit mesh remains a provisional runtime prototype, not design approval. |
 | Pregame menu / resume / save deletion | **PARTIAL / LIVE (menu/resume; unlock prototype)** | `game/menu.ts` provides four class cards, an explicit base-only start, authored unlock-gated subclass cards with kill progress, settings/reference views, «В бой!» and a same-session Escape/resume path. Direct/debug starts do not save. Save deletion requires two confirmations and preserves the independent `polydungeon.hero-profile.v1` achievements/subclass unlocks. Unlock criteria and balance are still labelled provisional; unlocked-selection and full menu acceptance remain open. |
 | Authored recursive skill synergies | **PARTIAL / LIVE (map debug pads)** | bounded `arc_surge → tempest_surge` chain with authored level costs; inputs remain owned and per-session craft/depth/skill caps remain enforced |
 
@@ -211,7 +215,7 @@ design, drops, currencies и полная reward economy в этом increment �
   menu and «Вернуться в забег» resumes the exact unsaved session. Save deletion is double-confirmed
   and leaves hero achievements/profile unlocks intact.
 
-### Hero kit structural core + bounded Mage and Warrior vertical slices — PARTIAL / LIVE
+### Hero kit structural core + bounded Four Elements, Света and Warrior vertical slices — PARTIAL / LIVE
 
 - `game/content/hero-kits.ts` contains **16 kits / 64 unique subclass abilities** across Warrior,
   Rogue, Mage and Demonologist. Every kit preserves the authored **1 passive + 2 short-cooldown
@@ -225,14 +229,22 @@ design, drops, currencies и полная reward economy в этом increment �
   and `mag_elements_convergence` use automatic fire → ice → lightning → void rotation. Bolt/nova are
   elemental area variants; convergence is a four-wave direct-hit ultimate. Timed casts retain
   their selected element, and rotation/proc state survives world and map-session JSON save/load.
-  Together with the Warrior slice below, the live slices provide **15 active casts and 5 persistent
-  rotation/passive rules**. The **44 bindings in the other 11 kits** remain **`combat: false`** metadata.
-  Numeric values are provisional playtest values. No player ability controls, class-bound
-  acquisition/rewards or other subclass mechanics are enabled.
+- The bounded **Маг → Света** slice adds `mag_light_ray`, `mag_light_heal` and
+  `mag_light_last_light` through the same scheduler/combat pipeline. Ray is a holy projectile with
+  a blessed hero; cleanse/heal uses an actual-HP per-encounter cap without lifesteal. Last Light
+  cleanses, heals and grants a brief damage-reduction shield once per encounter through a serializable
+  guard reset at existing encounter boundaries. It has no full heal, invulnerability or untargetable
+  phase; `mag_light_resonance` remains metadata-only. Numeric values are provisional playtest values.
+  Together with Four Elements and the Warrior slice below, the live slices provide **18 active casts
+  and 5 persistent rotation/passive rules** (23 authored bindings with live behavior). The remaining
+  **41 bindings**, including resonance and the other 10 kits, stay **`combat: false`** metadata.
+  No player ability controls, class-bound acquisition/rewards or other subclass mechanics are enabled.
 - Focused roster/scheduler tests cover the complete roster, authored corrections, deterministic
   targeting/cooldowns, corpse-targeted point abilities, class changes/persistence and planning
   for every kit. Dedicated Mage tests cover rotation/RNG isolation, area/status effects, ordered
-  ultimate combat events, subclass changes and world/map-session persistence.
+  ultimate combat events, subclass changes and world/map-session persistence. Dedicated Света tests
+  cover scheduler dispatch, ray/bless/no-lifesteal, cleanse and actual-HP cap, Last Light's direct and
+  scheduled once-per-encounter guard, v2 save/load and encounter reset.
 - The separate Warrior vertical slice enables all four authored kits: **Берсерк, Страж, Палладин,
   Метатель топоров**. It provides four persistent passives, eight short-cooldown automatic casts
   and four ultimates through the normal combat pipeline, including scene/summon-aware targeting,
@@ -264,22 +276,25 @@ design, drops, currencies и полная reward economy в этом increment �
   in the independent `polydungeon.hero-profile.v1` profile. Room transitions retain the tracker.
 - Enemy definitions use their own registry, separate from player combat definitions even when
   authored IDs match. This preserves enemy adaptations without enabling their player bindings.
-  Outside the bounded Mage and Warrior slices, the 44 bindings in the other 11 kits remain `combat: false`.
+  Outside the bounded Four Elements, Света and Warrior slices, the remaining 41 bindings — including
+  resonance and the other 10 kits — remain `combat: false`.
   Enemy numeric values, unlock balance, final ascension rules, full loot/currency economy and
   human acceptance remain open. Ordinary owned-skill room rewards do not acquire subclass abilities.
 
 ### Broad-class automatic basic attacks — PARTIAL / LIVE
 
 - Warrior, Rogue, Mage and Demonologist each have a live automatic class-specific basic attack in
-  the replacement map, using the existing ability/combat pipeline. The retained field has the same
-  adapter wired. All four base attacks now have focused automated class-selection, attack,
-  cooldown, kill XP/progression and v2 save/load regressions. Warrior additionally verifies front-arc/
+  the replacement map, run rooms and retained field, using the existing ability/combat pipeline.
+  All four have focused automated class-selection, attack, cooldown, kill XP/progression and v2
+  save/load regressions, plus browser damage/cooldown checks. Warrior additionally verifies front-arc/
   AoE damage and knockback; Rogue verifies two hits; Demonologist verifies cursed damage and no
   implicit status/lifesteal; Mage verifies its automatic bolt kill and in-flight pool persistence.
   Scene target pools are preserved through direct AoE and in-flight projectiles; a dormant field
-  boss is excluded until the fight is armed. Field-specific manual acceptance remains required for all.
-- These are automatic basic attacks, separate from the subclass bindings and the bounded Mage and
-  Warrior vertical slices. No ability buttons or directional inputs were added; their numeric values are
+  boss is excluded until the fight is armed. Map/field target selection now shares `automaticAbilityTarget`
+  so authored range, cover/LOS and target-pool rules are checked before the automatic request; cover
+  regressions pass in both scenes. Field-specific manual acceptance remains required for all.
+- These are automatic basic attacks, separate from the subclass bindings and the bounded subclass
+  vertical slices. No ability buttons or directional inputs were added; their numeric values are
   provisional. Warrior’s authored cleave remains wide-front, small-knockback and without lifesteal.
 
 ### Summon limits and `no-flashing` accessibility — PARTIAL / LIVE
@@ -318,7 +333,9 @@ design, drops, currencies и полная reward economy в этом increment �
 - Enemy/elite/boss overhead presentation is bar-only: damaged eligible actors get compact HP bars;
   full/overfull HP and invalid/missing metadata hide the bar. No overhead name/HP text plates are rendered.
   Player HP remains textual in the HUD; textual actor metadata remains available to debug adapters.
-- Unit, typecheck, production build and browser smoke validation.
+- Validation for the bounded Света increment: **582/582 unit**, typecheck and production build passed.
+  Browser smoke was attempted but could not launch because the Playwright Chromium executable is
+  unavailable in the sandbox; browser and manual acceptance remain open.
 
 ### Последний follow-up
 
@@ -354,68 +371,110 @@ design, drops, currencies и полная reward economy в этом increment �
   old-save normalization), and shared boss/elite controller profiles are covered by new
   regressions. Numeric combat tuning and human balance acceptance remain open.
 
-## 5. Приоритетный backlog
+## 5. Единый план разработки — единственный живой источник
 
-Приоритет задан по зависимости: сначала интеграция и фундамент, затем контент и только
-после него более широкие системы.
+**Этот раздел — единственный живой источник плана, приоритетов и GitHub audit.** Старые документы,
+чек-листы и changelog ниже/в других файлах — исторические спецификации, а не параллельные очереди.
+Порядок обязателен: **базовые классы → глубокий GitHub audit → один consolidated plan → следующий
+продуктовый vertical slice**. Не перескакивать на loot/currency economy, Deep AI или новый UI до завершения
+предыдущего этапа.
 
-**Текущий следующий шаг после этого increment:** P1 numeric balance review и ручной playthrough
-room-clear acquisition. Room-clear claim уже закрывает abuse-gap с живыми reinforcements: pending
-offer нельзя приобрести, пока в комнате есть живой враг. Ordinary release rooms уже используют
-ability catalog/offers; авторный subclass-unlock prototype остаётся отдельным meta-progression route.
-Полная loot/currency economy не открыта; Deep AI remains a separate P3 milestone and is not started.
+### 0. ТЕКУЩАЯ ЗАДАЧА — дизайн полных наборов базовых классов
 
-### P0 — закрыть интеграционный долг, не открывать новую систему
+**Текущий этап (2026-12-30):** спроектировать для каждого базового класса отдельный полный
+набор **1 passive + 2 short automatic abilities + 1 ultimate**, по аналогии с сабклассами,
+но отдельно от утверждённых 64 subclass bindings. Четыре существующие basic attacks остаются
+отдельными live definitions и не заменяют этот дизайн. Полные base-class kit rows ещё не
+утверждены; в репозитории на момент фиксации есть только basic-attack definitions. Следующий
+шаг — сверить ранее начатый дизайн пользователя и подготовить черновик для его согласования,
+не выдумывая отсутствующие abilities и не изменяя approved subclass roster.
 
-1. **Синхронизировать статус с живой картой.** Live/engine-матрица обновлена; browser
-   smoke прошёл на replacement map и direct boss/elite арены, включая v2 active-arena и
-   in-flight-projectile save/load. Ручное прохождение в живой игре остаётся отдельным
-   acceptance-пунктом.
-2. **Подключить engine-only AI.** Basic AI и recursive `followUp.next` теперь LIVE в
-   debug-only replacement-map content: обычные враги создаются только debug-кнопками, а
-   `warden` использует full profile. Это не Deep AI и не skeleton AI.
-3. **Закрыть persistence/assembly gap.** Assembly не дублируется в Actor JSON; view
-   восстанавливается из fresh definitions. Map/terrain, canonical actors, authored content,
-   arena controllers and simulation state are covered by session regressions; the old
-   suspended-scene actor contract is intentionally removed. Live chunk terrain loading is separate.
+**Состояние: PARTIAL / LIVE (basic attacks only); full base-class design, subclass mechanics
+and manual playthrough remain open.** Warrior,
+Rogue, Mage и Demonologist имеют class-specific automatic basic attacks в replacement map, run rooms
+и retained field. Base-only selection, class ability identity, cooldown, kill XP/progression, scene target
+pools и v2 save/load покрыты tests. Browser smoke теперь проверяет automatic damage и cooldown для всех
+четырёх классов, а не только Warrior. Четыре basic-attack definitions/tests не устанавливают завершённость
+базовых классов или их subclass kits.
 
-### P1 — закрыть balance/economy, не расширять engine вслепую
+Во время этой работы найден и исправлен real targeting defect: map/field выбирали цель по legacy common
+range, а ability runtime проверял authored `range` и LOS. Теперь обе сцены используют общий
+`automaticAbilityTarget` для team, target pool, range, LOS и deterministic tie-breaking. Regressions
+доказывают, что closer target behind cover не блокирует выбор visible target в map и retained field.
 
-1. **Room-clear acquisition vertical slice:** реализован для обычных release `tutorial`/`mob`
-   комнат — до трёх seeded offers (сейчас два approved catalog entries), один обязательный выбор
-   через `acquireSkill`, v2 save/load, защита от повторной выдачи и запрет claim при живом новом
-   враге. Это не полная loot/reward economy: drops, currencies и boss/rogue
-   награды остаются вне скоупа.
-2. **Balance/abuse review:** recipe costs, burning cap and boss/elite engagement profiles
-   зафиксированы и проверены. Осталось согласовать authored damage/status/modifier values,
-   enemy unlock stats и cooldowns по ручному playthrough; engine limits уже enforced. Live
-   summon-cap и `no-flashing` behavior также требуют manual acceptance.
-3. **Q8 stagger:** правило реализовано по скоупу «мобы — полная длительность, элитки —
-   50%, боссы иммунны» и покрыто unit-тестами, включая live map и elite-arena pipeline.
-   Остался ручной balance-check частоты stagger у мобов/элиток (auto-attack может
-   набирать три hit за одно recovery довольно быстро). Perfect dodge не изменён.
-4. **Q9 LOS scope:** execution теперь cover-aware; opt-in LOS для `bolt_hit`/`hook_hit`
-   и остальные damage sources намеренно не расширялись.
-5. **Elite balance:** довести provisional content до согласованного игрового баланса.
-6. **Projectile scope control:** текущий swept-projectile slice проверен; любой дальнейший
-   visual/gameplay upgrade должен быть отдельно согласован, а не объявлен финальным design.
+Открытое acceptance: ручной playthrough attack rhythm, movement/dodge, targeting, kill/XP и save/load
+для каждого базового класса в реальном release room и retained field. Numeric balance и manual acceptance
+не объявляются завершёнными только потому, что automated tests зелёные.
 
-### P2 — контент и прогрессия
+### 1. ЗАВЕРШЕНО — глубокий GitHub audit
 
-1. **Q4 bleeding:** движение в опасной зоне как источник стаков, без изменения generic
-   status foundation без необходимости.
-2. **Полный ростер и constructors врагов** как отдельный content layer.
-3. **Q11 rogue-награды:** выбирать и реализовывать только после P1 и согласованного
-   экономического/прогрессионного дизайна.
+Audit snapshot: `main` = `fabeacfb3cb465adf3f872c44b689c22333cbfd0` (merge of PR #46), до коммита этого
+increment. Код current branch в этот момент имел то же tree, что и `main`.
 
-### P3 — отдельные будущие milestone
+- **Issues / PRs:** actual non-PR issues — **0 open, 0 closed**; open PRs — **0**; все **45 PR merged**.
+  Latest audited PR: [PR #46](https://github.com/Shikema/PolyDungeon/pull/46). No open GitHub
+  issue/PR requirement was found at this snapshot.
+- **Branches / unmerged work:** all six `arena/*` branches (five historical plus the current session branch)
+  were compared with `main`; each has `ahead_by = 0` and no unique commits. There is no unmerged code in
+  those branches. They are housekeeping candidates only, not a reason to delete or rename the fixed current
+  session branch.
+- **CI / deployment:** [run 53226130479](https://github.com/Shikema/PolyDungeon/actions/runs/53226130479)
+  and all **46/46** returned Actions runs are `success`; latest build and Pages deploy both succeeded on
+  `main`. This is deployment evidence, not a substitute for manual in-game acceptance.
+- **PR checks:** the workflow triggers only on `push: main` and `workflow_dispatch`; PR #46 therefore has
+  no reported checks (`[]`), which is absence of checks, not a failed test run. Add pull-request CI as the
+  first audit follow-up; keep browser smoke explicit about its Chromium prerequisite.
+- **Security signals:** Dependabot alerts are disabled for the repository; code-scanning and secret-scanning
+  APIs returned access errors with the available integration. No “clean security” claim is made. A separate
+  repository-settings audit is required if those signals are in scope.
+- **Code/docs findings:** the base-attack targeting defect above is fixed with regressions. The workflow
+  comment's hardcoded unit count and old unmarked architecture snapshots were documentation drift; they are
+  normalized in this increment without turning historical design documents into new plan sources.
 
-1. **Deep AI core:** open-ended planning, group coordination, adaptive behavior and
-   explicit combat initiative/turn order.
-2. **Skeleton AI, full rigs, external models и vertical flight.** Primitive presentation
-   и locomotion foundation не заменяют эти milestone.
-3. **Audio, PWA/offline, full mobile shell/settings/codex.**
-4. Native/APK packaging остаётся вне скоупа.
+### 2. СЛЕДУЮЩИЙ ПРОДУКТ — обязательный player HUD/UI vertical slice
+
+**Состояние: PLANNED, не LIVE и не реализован.** После completed audit реализуется один связанный UI-slice
+с canonical view-model и проверкой в map, run room и retained arena. Existing text HUD, HP/status rows and
+cast feedback are foundations only; they do **not** satisfy any of the four requirements below.
+
+1. **Minimap — mandatory.** Live minimap of the current map/room/arena with hero position and facing,
+   enemies, doors and current target/objective. Read canonical session/view data; never run a second
+   simulation or maintain a divergent map state.
+2. **Player information panel — mandatory.** Useful player information: HP/max HP, broad class, level/XP,
+   current subclass when present, useful stats and combat-status/cooldown information. The panel is a view
+   model over canonical state, not a duplicate gameplay rules implementation.
+3. **Circular cooldown animations for abilities, including dodge — mandatory.** Radial progress must use
+   canonical absolute cooldown timestamps for every displayed ability entry (basic, subclass and owned
+   skills where shown) **and the existing dodge**. Automatic abilities remain automatic; dodge remains the
+   existing movement action. Do not add ability buttons, hotkeys or a second input system as part of this slice.
+4. **Status-effect icons above the hero HP bar on the player information panel — mandatory.** Show canonical
+   active statuses with icon/label, stacks and remaining duration, positioned **above the player HP bar** on
+   that panel. Do not replace or confuse them with enemy overhead HP bars.
+
+Acceptance requires desktop and touch, map/room/arena transitions, v2 save/load, `no-flashing`/reduced
+motion and narrow viewport checks. Unit view-model tests and browser smoke are mandatory; visual/manual
+acceptance remains explicit. Until corresponding code and tests exist, all four items stay `PLANNED`.
+
+### 3. Audit follow-ups и оставшийся backlog
+
+- **Next engineering after the UI slice:** add pull-request CI for typecheck/unit/build and make the workflow
+  comments independent of hardcoded test counts. Review repository security settings separately; no alert
+  result is inferred from inaccessible APIs.
+- **Manual acceptance / balance:** complete the base-class playthrough above, then numeric
+  damage/status/modifier/cooldown tuning, elite balance, summon-cap and `no-flashing` visual acceptance.
+  Q8 stagger and Q9 LOS stay within their already scoped behavior.
+- **P1 economy:** room-clear acquisition and reinforcement claim guarding are already implemented. Full
+  loot/currency economy, drops and boss/rogue rewards remain separate and are not silently opened by the UI
+  or base-class work.
+- **P2 content/progression:** Q4 bleeding from dangerous-zone movement, full enemy roster/constructors and
+  Q11 rogue rewards require an approved economic/progression design. Only the bounded Four Elements,
+  Света and Warrior runtime slices have live player subclass combat; all other bindings remain
+  metadata/design only, and enemy adaptations do not enable them.
+- **P3 future milestones:** Deep AI core, skeleton AI/full rigs/external models/vertical flight, and
+  audio/PWA/offline/full mobile shell/settings/codex. Native/APK packaging remains outside scope.
+
+Completed integration foundations — live map, basic/recursive AI, canonical persistence/assembly and
+room/arena flows — are recorded in section 4 and are not repeated as current backlog.
 
 ## 6. Процесс работы — studio rails
 
@@ -432,6 +491,14 @@ ability catalog/offers; авторный subclass-unlock prototype остаёт�
    новая идея попадает в backlog с приоритетом, а не становится неявной заменой работы.
 5. **Отдельно фиксировать решения.** Deferred, rejected и engine-only состояния не
    должны превращаться в «готово» без явного решения пользователя.
+6. **Read-first onboarding для каждого нового агента.** До первого edit нужно прочитать
+   `AGENTS.md`, этот статус и все соответствующие design/runtime-файлы. Если проект незнаком, агент
+   должен спросить: «Я впервые тут. Пока ничего не меняю. Могу сначала полностью ознакомиться
+   с проектом?» и дождаться подтверждения, когда задача не запрещает такой вопрос.
+7. **Approval freeze для сабклассов.** Все 64 текущих bindings утверждены и требуют
+   реализации. Нельзя менять их authored ID/названия/слоты/механики без явного подтверждения
+   пользователя и old/new diff. `combat` меняется только при реальной реализации; enemy-side
+   adaptations не дают права менять player design.
 
 ## 7. Manual acceptance — минимальный набор
 
@@ -480,30 +547,32 @@ ability catalog/offers; авторный subclass-unlock prototype остаёт�
 
 На момент обновления документа:
 
-- `npm test` — **571/571** unit tests passed. Coverage includes all four base-class selection and
-  automatic attack/cooldown/kill-XP/save-load paths, every Warrior active cast and persistent passive,
-  returning-hit/proc/healing/reset behavior, faction-filtered canonical scene/summon pools, room-spawn
-  and arena-respawn restoration, Rogue two-hit damage, Demonologist cursed/no-status/no-lifesteal damage,
-  Mage bolt kills, scene target pools, timed-cast revalidation/JSON restore, self-centred AoE filtering
-  and persisted projectile pools. Room-clear offers also reject claims while reinforcements are alive.
-  The bounded Mage rotation/RNG isolation, every bolt/nova element, ordered convergence waves and the
-  following bolt, subclass changes, separate player/enemy registries with matching IDs, and the existing
-  progression/catalog/combat/map regressions also pass.
+- `npm test` — **575/575** unit tests passed. Coverage includes all four base-class selection and
+  automatic attack/cooldown/kill-XP/save-load paths in map and retained field, every Warrior active cast
+  and persistent passive, returning-hit/proc/healing/reset behavior, faction-filtered canonical scene/summon
+  pools, room-spawn and arena-respawn restoration, Rogue two-hit damage, Demonologist cursed/no-status/
+  no-lifesteal damage, Mage bolt kills, scene target pools, timed-cast revalidation/JSON restore,
+  self-centred AoE filtering and persisted projectile pools. Cover regressions prove that a closer hidden
+  target does not block a valid Mage target in either scene; the authored-range regression proves the same
+  selection rule in the map. Room-clear offers also reject claims while reinforcements are alive. The
+  bounded Mage rotation/RNG isolation, every bolt/nova element, ordered
+  convergence waves and the following bolt, subclass changes, separate player/enemy registries with matching
+  IDs, and the existing progression/catalog/combat/map regressions also pass.
 - `npm run typecheck` — passed.
-- `npm run build` — passed (`release/polydungeon.html`, **1,065,504 bytes**; ignored artifact).
+- `npm run build` — passed (`release/polydungeon.html`, **1,065,300 bytes**; ignored artifact).
 - `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/tmp/chromium LD_LIBRARY_PATH=/tmp/al2023/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} npm run test:browser` —
-  **59/59** browser checks passed with the local Chromium/NSS/NSPR workaround. Coverage includes the real
-  Warrior automatic cleave damage/knockback/cooldown, the automatic Mage fire → ice → lightning → void
-  bolt sequence and statuses, v2 save/load with an in-flight Mage bolt, room-clear reward gating during
-  reinforcements, plus the existing class/menu/map/projectile/reward/death/persistence flows. A separate
-  live-session smoke exercised all 12 Warrior casts and the dormant/armed field-boss boundary without
-  page/console errors.
+  **63/63** browser checks passed with the local Chromium/NSS/NSPR workaround. Coverage includes automatic
+  damage and cooldown for **Warrior, Rogue, Mage and Demonologist**, the real Warrior cleave damage/
+  knockback/cooldown, the automatic Mage fire → ice → lightning → void bolt sequence and statuses, v2
+  save/load with an in-flight Mage bolt, room-clear reward gating during reinforcements, plus the existing
+  class/menu/map/projectile/reward/death/persistence flows. A separate live-session smoke exercised all 12
+  Warrior casts and the dormant/armed field-boss boundary without page/console errors.
 - `git diff --check` — passed.
 - Open verification: all four base-attack automated paths are complete; the next required check is
   human manual playtesting of their different attack rhythms and the retained field adapters. This does
   not expand any subclass kit. Warrior/Mage numeric balance and human acceptance, the previously observed
   **2 px narrow-viewport overflow recheck**, final ascension rules, other subclass mechanics and full
-  loot/currency economy remain open.
+  loot/currency economy remain open. The four mandatory HUD/UI features in section 5 remain `PLANNED`.
 - The prior deterministic 65-step stress comparison retained SHA-256
   `6938e7f32c228957b28fe8f7d4d1b4fe5934958ad05b02277c1518b1d16da2b9`; it was not rerun for this slice.
 
@@ -514,6 +583,21 @@ ability catalog/offers; авторный subclass-unlock prototype остаёт�
 Записи ниже — исторические снимки increments; актуальные статусы, границы и открытые пункты
 находятся в разделах 3–8.
 
+- **2026-12-30 — approved subclass roster freeze and agent read-first protocol:** добавлены
+  `AGENTS.md` и `PolyDungeon_CLASS_SKILLSETS_APPROVED.md`. Зафиксированы все **64 current
+  subclass bindings** как approved design, требующие реализации; устаревшие conflicting
+  design tables помечены историческими. Текущая задача — отдельный дизайн полных базовых
+  классов (`passive + 2 short + ultimate`), а не изменение сабклассового roster. Это
+  documentation/comment-only increment; gameplay values не менялись.
+- **2026-12-30 — base-class targeting, GitHub audit and unified plan:** map/field basic attacks now select
+  targets through the shared ability range/LOS/pool contract; cover and authored-range regressions pass and
+  browser smoke covers all four classes. Completed the GitHub audit at the PR #46 snapshot (45 merged PRs,
+  no open issues/PRs, no unmerged branch commits, successful Actions history) and consolidated the development
+  queue in section 5.
+  Минимап, панель информации игрока, круговые cooldown анимации способностей включая dodge и иконки статусов
+  над HP-баром героя являются обязательными `PLANNED` UI работами, а не implemented features. Проверки:
+  **575/575 unit**, **63/63 browser**, typecheck, production build (**1,065,300 bytes**) и `git diff --check`.
+  Manual playthrough and numeric balance remain open.
 - **2026-12-30 — P1 room-reward abuse hardening:** pending room-clear offer больше нельзя приобрести,
   пока в комнате есть живой враг или debug-summon; после повторной зачистки сохранённый choice работает
   обычным путём. UI явно переключается на повторную зачистку и блокирует кнопки, а документация

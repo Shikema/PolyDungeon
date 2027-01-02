@@ -20,6 +20,7 @@ import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
+import { automaticAbilityTarget } from '../engine/sim/abilities.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
@@ -43,6 +44,11 @@ import {
   HERO_WARRIOR_PROJECTILES,
   HERO_WARRIOR_STATUSES,
 } from './content/hero-warriors.js';
+import {
+  HERO_LIGHT_ABILITIES,
+  HERO_LIGHT_PROJECTILES,
+  HERO_LIGHT_STATUSES,
+} from './content/hero-mage-light.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import {
   FIELD_ARENA,
@@ -125,10 +131,10 @@ export function createField(options: FieldOptions = {}): FieldSession {
   const elite = options.elite === true;
   const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
-  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES]) defs.statuses.register(s);
+  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES]) defs.statuses.register(s);
   for (const a of [...FIELD_ABILITIES, ...HERO_BASIC_ABILITIES]) defs.abilities.register(a);
-  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES]) defs.heroCombatAbilities.register(a);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES]) {
+  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES]) defs.heroCombatAbilities.register(a);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...HERO_LIGHT_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
@@ -303,21 +309,16 @@ function autoAttack(s: FieldSession): boolean {
   const heroAbilityId = heroBasicAbilityId(s.player);
   if (heroAbilityId) {
     const definition = s.defs.abilities.tryGet(heroAbilityId);
-    const ranged = definition?.attackType === 'projectile';
-    const range = ranged ? FIELD_PLAYER_RANGED_RANGE : FIELD_PLAYER_ATTACK_RANGE;
-    let target: Actor | null = null;
-    let targetDistance = Infinity;
+    if (!definition) return false;
     const candidates = targetPool;
-    for (const candidate of candidates) {
-      if (!isAlive(candidate)) continue;
-      const distance = dist(s.player.pos, candidate.pos);
-      if (distance <= range + s.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
-        target = candidate;
-        targetDistance = distance;
-      }
-    }
+    const targetIds = candidates.map((candidate) => candidate.id);
+    // Keep selection and execution on the same canonical ability contract. In
+    // particular, cover and the authored range are checked before choosing the
+    // primary target rather than after an automatic request has been rejected.
+    const selected = automaticAbilityTarget(s.world, s.player, definition, undefined, targetIds);
+    const target = selected?.target;
     if (!target) return false;
-    const accepted = autoCastHeroBasic(autoCast, target.id, candidates.map((candidate) => candidate.id));
+    const accepted = autoCastHeroBasic(autoCast, target.id, targetIds);
     s.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }

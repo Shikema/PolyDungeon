@@ -1,18 +1,17 @@
 # PolyDungeon — 64 automatic class abilities
 
-**Status:** **DESIGN_ONLY** for the 64 subclass abilities, except the bounded Mage and Warrior
-vertical slices noted below, 2026-12-30.
+**Status:** **HISTORICAL / SUPERSEDED FOR SUBCLASS DESIGN**, 2026-12-30.
 
-This document is a design brief for the later subclass runtime milestone. It does not add
-classes, class-bound acquisition, rewards, currencies, controls, or live subclass content
-beyond those explicitly bounded slices.
-The separate general owned-skill room-clear offer slice is documented in `PolyDungeon_STATUS.md`;
-it does not acquire or enable additional player subclass combat beyond the bounded Mage and Warrior slices.
+This document is retained for history. It contains earlier proposals, including IDs and
+mechanics that conflict with the approved roster. Do not use it to add, rename or redesign
+subclass abilities. The current approved design is
+`PolyDungeon_CLASS_SKILLSETS_APPROVED.md` together with `game/content/hero-kits.ts`.
+Runtime status and priorities are in `PolyDungeon_STATUS.md`.
 
-> **Revision note (2026-12-30):** user feedback supersedes parts of this proposal: no teleport on
-> Assassin, no unbounded lifesteal/projectile synergy, and boss-only stun immunity/untargetable
-> phase. See `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` for the iterative redesign. Other kits remain
-> proposals until reviewed; this document is still DESIGN_ONLY outside the bounded Mage and Warrior slices.
+> **Historical revision note:** user feedback superseded earlier proposals such as Assassin
+> teleport, unbounded lifesteal/projectile synergy and broad player immunities. The iterative
+> draft and the approved roster supersede conflicting wording below; all counts and status
+> statements in this historical document are not the current source of truth.
 
 > **Bounded runtime exception (2026-12-30):** the selected **Маг → Четыре стихии** slice
 > implements only `mag_elements_rotation`, `mag_elements_bolt`, `mag_elements_nova` and

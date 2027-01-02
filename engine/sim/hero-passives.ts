@@ -17,6 +17,25 @@ import {
 
 const PASSIVE_PROC_PREFIX = 'heroPassive:';
 const HEALING_PREFIX = 'heroHeal:';
+const ENCOUNTER_PREFIX = 'heroEncounter:';
+
+/** Stable serializable key for an ability's once-per-encounter activation guard. */
+export function heroEncounterKey(abilityId: string): string {
+  return `${ENCOUNTER_PREFIX}${abilityId}`;
+}
+
+/** True after an accepted activation until an existing encounter boundary resets it. */
+export function heroEncounterLimitReached(actor: Actor, abilityId: string): boolean {
+  const value = actor.components.heroAbilities?.proc?.[heroEncounterKey(abilityId)];
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** Mark an accepted activation without using wall-clock time or a cooldown substitute. */
+export function markHeroEncounterUsed(actor: Actor, abilityId: string): void {
+  const component = actor.components.heroAbilities ?? (actor.components.heroAbilities = {});
+  component.proc ??= {};
+  component.proc[heroEncounterKey(abilityId)] = 1;
+}
 
 function finiteNumber(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -45,12 +64,14 @@ function setProcNumber(actor: Actor, key: string, value: number): void {
   component.proc[key] = Math.max(0, Math.floor(value));
 }
 
-/** Clear only per-encounter passive proc/healing budgets, never ownership or cooldowns. */
+/** Clear only per-encounter passive/healing budgets and activation guards, never ownership or cooldowns. */
 export function resetHeroEncounterState(actor: Actor): void {
   const proc = actor.components.heroAbilities?.proc;
   if (!proc) return;
   for (const key of Object.keys(proc)) {
-    if (key.startsWith(PASSIVE_PROC_PREFIX) || key.startsWith(HEALING_PREFIX)) delete proc[key];
+    if (key.startsWith(PASSIVE_PROC_PREFIX) || key.startsWith(HEALING_PREFIX) || key.startsWith(ENCOUNTER_PREFIX)) {
+      delete proc[key];
+    }
   }
 }
 

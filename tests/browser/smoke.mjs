@@ -1001,6 +1001,58 @@ try {
   ok(warriorSetup.found && warriorAttack.classId === 'warrior' && warriorAttack.abilityId === 'war_basic_cleave'
     && warriorAttack.damaged && warriorAttack.knockedBack && warriorAttack.cooldownActive,
   'Warrior browser cleave damages and knocks back through automatic cooldown');
+
+  for (const [classId, abilityId, targetX] of [
+    ['warrior', 'war_basic_cleave', 1.5],
+    ['rogue', 'rog_basic_dual_slash', 1.5],
+    ['mage', 'mag_basic_arcane_bolt', 5],
+    ['demonologist', 'dem_basic_demon_claw', 1.5],
+  ]) {
+    await page.evaluate((id) => window.__pd.start({ classId: id, mode: 'test', seed: 42 }), classId);
+    await openDebug(page);
+    await debugClick(page, 'Summon Dummy');
+    const setup = await page.evaluate((x) => {
+      const session = window.__pd.session;
+      const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+      if (!dummy) return { found: false };
+      for (const target of session.targets) {
+        if (target !== dummy) target.pos = { x: 40, y: 40, z: 0 };
+      }
+      session.aiControllers.delete(dummy.id);
+      dummy.components.ai = undefined;
+      dummy.pos = { x, y: 0, z: 0 };
+      dummy.speed = 0;
+      dummy.hp = 100_000;
+      dummy.maxHp = 100_000;
+      session.player.pos = { x: 0, y: 0, z: 0 };
+      session.player.hp = 100_000;
+      session.player.maxHp = 100_000;
+      session.player.components.abilities = { cooldowns: {} };
+      session.attackCooldownMs = 0;
+      return { found: true };
+    }, targetX);
+    await page.waitForFunction((wantedAbility) => {
+      const session = window.__pd.session;
+      const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+      const cooldown = session.player.components.abilities?.cooldowns?.[wantedAbility] ?? 0;
+      return !!dummy && dummy.hp < 100_000
+        && session.player.components.heroAbilities?.lastActivation?.abilityId === wantedAbility
+        && cooldown > session.world.timeMs;
+    }, abilityId, { timeout: 5000 });
+    const attack = await page.evaluate((wantedAbility) => {
+      const session = window.__pd.session;
+      const dummy = session.targets.find((target) => target.defId === 'training_dummy');
+      return {
+        classId: session.player.components.heroAbilities?.heroClass ?? null,
+        abilityId: session.player.components.heroAbilities?.lastActivation?.abilityId ?? null,
+        damaged: !!dummy && dummy.hp < 100_000,
+        cooldownActive: (session.player.components.abilities?.cooldowns?.[wantedAbility] ?? 0) > session.world.timeMs,
+      };
+    }, abilityId);
+    ok(setup.found && attack.classId === classId && attack.abilityId === abilityId
+      && attack.damaged && attack.cooldownActive,
+    `${classId} browser basic attack uses its class ability and cooldown`);
+  }
   ok(errors.length === 0, `no page/console errors after run transitions${errors.length ? ` (${errors.join(' | ')})` : ''}`);
 
   await browser.close();

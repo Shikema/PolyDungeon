@@ -343,6 +343,8 @@ export interface AbilityDef {
   returningProjectile?: { speedMult?: number };
   /** Optional per-encounter healing budget, measured in actual HP restored. */
   healingCap?: number;
+  /** Optional serializable once-per-encounter activation guard, independent of cooldown. */
+  oncePerEncounter?: boolean;
   /** Cleanse every active debuff, rather than only an explicit id allow-list. */
   cleanseDebuffs?: boolean;
   /** Cleanse active movement-blocking statuses (full speed multiplier zero). */
@@ -579,6 +581,9 @@ export function validateAbilityDef(def: unknown): string[] {
   }
   if (d.healingCap !== undefined && (typeof d.healingCap !== 'number' || !Number.isFinite(d.healingCap) || d.healingCap < 0)) {
     errs.push('healingCap must be a finite number >= 0');
+  }
+  if (d.oncePerEncounter !== undefined && typeof d.oncePerEncounter !== 'boolean') {
+    errs.push('oncePerEncounter must be boolean when present');
   }
   for (const key of ['cleanseDebuffs', 'cleanseMovementBlock'] as const) {
     if (d[key] !== undefined && typeof d[key] !== 'boolean') errs.push(`${key} must be boolean when present`);

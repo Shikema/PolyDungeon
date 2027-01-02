@@ -38,6 +38,7 @@ import { heroAbilityDefinitionForActor, recordHeroAbilityFeedback } from './hero
 import { heroAbilityAccess } from '../core/hero_abilities.js';
 import { spawnSummons } from './summons.js';
 import { resolveStatusReactions } from './status-reactions.js';
+import { heroEncounterLimitReached, markHeroEncounterUsed } from './hero-passives.js';
 
 export interface AbilityActivationResult {
   actorId: string;
@@ -746,6 +747,9 @@ export function requestAbility(
   if (abilityCooldownRemaining(actor, abilityId, now) > 0) {
     return rejected(actorId, abilityId, 'ability is on cooldown');
   }
+  if (def.oncePerEncounter === true && heroEncounterLimitReached(actor, abilityId)) {
+    return rejected(actorId, abilityId, 'once-per-encounter limit already reached');
+  }
 
   // Pure summons are caster-centred even when an old adapter supplied a primary
   // target. Keep the established summon contract without weakening self-target
@@ -773,6 +777,7 @@ export function requestAbility(
   const component = abilityComponent(actor, true)!;
   if (!component.cooldowns) component.cooldowns = {};
   component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
+  if (def.oncePerEncounter === true) markHeroEncounterUsed(actor, abilityId);
   rememberEnemyAbilityCast(actor, abilityId, now);
   if ((def.castTimeMs ?? 0) <= 0) {
     const resolution = resolveCast(world, defs, pipeline, actor, def, cast, true, abilityRegistry);

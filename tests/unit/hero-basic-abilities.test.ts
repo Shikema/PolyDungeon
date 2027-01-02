@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createActor, type Actor } from '../../engine/sim/actor.js';
+import { addActor } from '../../engine/sim/world.js';
 import { requestAutoCast } from '../../engine/sim/abilities.js';
 import {
   addCanonicalMapActor,
@@ -167,6 +168,139 @@ test('Warrior cleave leaves a dormant field boss untouched while hitting the eli
   assert.equal(field.fight.armed, false);
   assert.equal(dummy.hp, 30);
   assert.equal(field.boss.hp, field.boss.maxHp);
+});
+
+test('all four broad classes use their basic attack in the retained field', () => {
+  const cases: Array<[HeroClassId, string, number, boolean]> = [
+    ['warrior', 'war_basic_cleave', 30, false],
+    ['rogue', 'rog_basic_dual_slash', 28, false],
+    ['mage', 'mag_basic_arcane_bolt', 16, true],
+    ['demonologist', 'dem_basic_demon_claw', 24, false],
+  ];
+  for (const [classId, abilityId, damage, ranged] of cases) {
+    const field = createField();
+    applyHeroClassToSession(field as unknown as MapSession, classId);
+    const dummy = field.targets.find((actor) => actor !== field.boss)!;
+    field.player.pos = { x: 0, y: 0 };
+    field.player.hp = field.player.maxHp = 100000;
+    field.player.components.abilities = { cooldowns: {} };
+    field.attackCooldownMs = 0;
+    field.fight.armed = false;
+    for (const target of field.targets) {
+      target.speed = 0;
+      target.pos = { x: 100, y: 100 };
+      target.components.abilities = { cooldowns: {} };
+      delete target.components.ai;
+      delete target.components.enemyAI;
+    }
+    dummy.pos = { x: ranged ? 5 : 1.5, y: 0 };
+    dummy.hp = dummy.maxHp = 200;
+
+    stepField(field, []);
+    if (ranged) {
+      assert.equal(field.world.projectiles?.[0]?.defId, 'hero_arc_bolt', classId);
+      assert.ok(field.world.projectiles?.[0]?.targetPool?.includes(dummy.id), classId);
+      assert.equal(field.world.projectiles?.[0]?.targetPool?.includes(field.boss.id), false, classId);
+      for (let step = 0; step < 40 && dummy.hp === 200; step += 1) stepField(field, []);
+    }
+    assert.equal(dummy.hp, 200 - damage, classId);
+    assert.equal(field.player.components.heroAbilities?.lastActivation?.abilityId, abilityId, classId);
+  }
+});
+
+test('Mage basic attack skips a closer target hidden by cover and selects a visible target', () => {
+  const session = createMapSession();
+  applyHeroClassToSession(session, 'mage');
+  session.player.pos = { x: 0, y: 0 };
+  const addTarget = (id: string, x: number, y: number): Actor => {
+    const def = {
+      id: `${id}_def`, kind: 'enemy' as const, team: 'enemy' as const,
+      maxHp: 200, radius: 0.5, speed: 0,
+    };
+    session.defs.actors.register(def);
+    const target = createActor({ id, def, pos: { x, y } });
+    addCanonicalMapActor(session.main.world, session.main.map, target);
+    registerMapTarget(session, target);
+    return target;
+  };
+  const hidden = addTarget('hidden_by_cover', 2, 0);
+  const visible = addTarget('visible_target', 5, 5);
+  session.world.obstacles = [{ id: 'cover', minX: 1, minY: -0.5, maxX: 1.5, maxY: 0.5 }];
+
+  stepMapSession(session, []);
+  const projectile = session.world.projectiles?.[0];
+  assert.ok(projectile, 'a visible target must not be blocked by another target behind cover');
+  assert.ok(projectile.dir.x > 0 && projectile.dir.y > 0, 'the shot follows the visible target, not the hidden one');
+  for (let step = 0; step < 30; step += 1) stepMapSession(session, []);
+  assert.equal(hidden.hp, 200, 'the hidden target is not hit');
+  assert.equal(visible.hp, 184, 'the visible target receives the basic bolt');
+});
+
+test('Mage basic targeting honors authored range when target radii differ', () => {
+  const session = createMapSession();
+  applyHeroClassToSession(session, 'mage');
+  session.player.pos = { x: 0, y: 0 };
+  const addTarget = (id: string, x: number, y: number, radius: number): Actor => {
+    const def = {
+      id: `${id}_def`, kind: 'enemy' as const, team: 'enemy' as const,
+      maxHp: 200, radius, speed: 0,
+    };
+    session.defs.actors.register(def);
+    const target = createActor({ id, def, pos: { x, y } });
+    addCanonicalMapActor(session.main.world, session.main.map, target);
+    registerMapTarget(session, target);
+    return target;
+  };
+  // The small target is inside the legacy selector's broader range but outside
+  // the ability's range. The larger target is valid and must be selected instead.
+  const outOfRange = addTarget('small_out_of_range', 12.2, 0, 0.1);
+  const valid = addTarget('large_valid_target', 0, 12.4, 2);
+
+  stepMapSession(session, []);
+  const projectile = session.world.projectiles?.[0];
+  assert.ok(projectile, 'the valid target must not be masked by an out-of-range nearer target');
+  assert.ok(projectile.dir.y > 0 && Math.abs(projectile.dir.x) < 1e-9);
+  for (let step = 0; step < 40; step += 1) stepMapSession(session, []);
+  assert.equal(outOfRange.hp, 200);
+  assert.equal(valid.hp, 184);
+});
+
+test('retained field basic targeting also skips cover using the ability contract', () => {
+  const field = createField();
+  applyHeroClassToSession(field as unknown as MapSession, 'mage');
+  field.player.pos = { x: 0, y: 0 };
+  field.player.hp = field.player.maxHp = 100000;
+  field.player.components.abilities = { cooldowns: {} };
+  field.attackCooldownMs = 0;
+  field.fight.armed = false;
+  const hidden = field.targets.find((actor) => actor !== field.boss)!;
+  for (const target of field.targets) {
+    target.speed = 0;
+    target.pos = { x: 100, y: 100 };
+    target.components.abilities = { cooldowns: {} };
+    delete target.components.ai;
+    delete target.components.enemyAI;
+  }
+  hidden.pos = { x: 2, y: 0 };
+  hidden.hp = hidden.maxHp = 200;
+  field.boss.pos = { x: 100, y: 100 };
+  const def = {
+    id: 'field_visible_target_def', kind: 'enemy' as const, team: 'enemy' as const,
+    maxHp: 200, radius: 0.5, speed: 0,
+  };
+  field.defs.actors.register(def);
+  const visible = createActor({ id: 'field_visible_target', def, pos: { x: 5, y: 5 } });
+  addActor(field.world, visible);
+  field.targets.push(visible);
+  field.world.obstacles = [{ id: 'cover', minX: 1, minY: -0.5, maxX: 1.5, maxY: 0.5 }];
+
+  stepField(field, []);
+  const projectile = field.world.projectiles?.[0];
+  assert.ok(projectile, 'field selects the visible target instead of the covered one');
+  assert.ok(projectile.dir.x > 0 && projectile.dir.y > 0);
+  for (let step = 0; step < 35; step += 1) stepField(field, []);
+  assert.equal(hidden.hp, 200);
+  assert.equal(visible.hp, 184);
 });
 
 test('Warrior cleave kills feed base-class progression and survive save/load', () => {

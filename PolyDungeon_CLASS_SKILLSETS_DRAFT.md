@@ -1,15 +1,16 @@
 # PolyDungeon — iterative class skillset drafts
 
-**Status:** **DESIGN_ONLY for subclass kits outside the bounded Mage and Warrior vertical slices**, 2026-12-30.
+**Status:** **ITERATIVE USER-DESIGN COMPANION; APPROVED ROSTER CONTROLS CONFLICTS**, 2026-12-30.
+The 64 current subclass bindings are approved design and require implementation. Use
+`PolyDungeon_CLASS_SKILLSETS_APPROVED.md` and the machine-readable `game/content/hero-kits.ts`
+for the current roster. This file remains an important record of user corrections and detailed
+design notes; do not discard entries that exist only here. Where it conflicts with the approved
+roster, the approved roster wins and the conflict must be reconciled explicitly with the user.
+
 The four base automatic attacks are separate live gameplay and each now has focused automated
 verification, including attack/cooldown/kill-XP/save-load. Human manual and final balance acceptance
-remain open.
-
-This is a working draft for user review, not an approved balance pass. Its subclass proposals are not
-runtime implementations; only the separate provisional prototype and the explicitly bounded Mage and
-Warrior slices below are wired.
-It supplements `PolyDungeon_CLASS_ABILITY_DESIGN.md`; the original 64-ability structure remains
-the counting rule unless the user explicitly approves a change.
+remain open. The tables below preserve iterative history, including superseded proposals; ascension
+ideas below remain design-only unless separately approved.
 
 > **Revision note (2026-12-30):** a later provisional playtest prototype adds a
 > level-30 +1 effective tier for current-kit abilities and a themed primitive mesh. That prototype
@@ -70,8 +71,8 @@ subclass abilities are separate and are not additional basic attacks.
 **Verified base-class slice (2026-12-30):** class selection, automatic targeting, front-arc/AoE
 resolution, knockback, cooldown, kill XP/progression and v2 save/load are covered by automated tests.
 Scene target pools are retained through AoE and projectile flight. Rogue, Mage and Demonologist also
-have focused base-attack regressions. This verifies only authored base attacks; Warrior subclass
-passives/abilities and numeric balance remain design-only.
+have focused base-attack regressions. This verifies only authored base attacks; the separate bounded
+Mage/Warrior subclass runtime boundaries and numeric balance are tracked in `PolyDungeon_STATUS.md`.
 
 ## 4. Воин — subclass kit proposals
 
