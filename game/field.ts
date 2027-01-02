@@ -44,6 +44,11 @@ import {
   HERO_WARRIOR_PROJECTILES,
   HERO_WARRIOR_STATUSES,
 } from './content/hero-warriors.js';
+import {
+  HERO_LIGHT_ABILITIES,
+  HERO_LIGHT_PROJECTILES,
+  HERO_LIGHT_STATUSES,
+} from './content/hero-mage-light.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import {
   FIELD_ARENA,
@@ -126,10 +131,10 @@ export function createField(options: FieldOptions = {}): FieldSession {
   const elite = options.elite === true;
   const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
-  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES]) defs.statuses.register(s);
+  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES]) defs.statuses.register(s);
   for (const a of [...FIELD_ABILITIES, ...HERO_BASIC_ABILITIES]) defs.abilities.register(a);
-  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES]) defs.heroCombatAbilities.register(a);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES]) {
+  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES]) defs.heroCombatAbilities.register(a);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...HERO_LIGHT_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);

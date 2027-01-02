@@ -35,7 +35,7 @@ import {
   syncHeroProgression,
 } from './hero-progression.js';
 import { resolveHeroAbilityDef } from './hero-elements.js';
-import { resetHeroEncounterState } from './hero-passives.js';
+import { heroEncounterLimitReached, resetHeroEncounterState } from './hero-passives.js';
 
 export type HeroScheduleStatus =
   | 'ready'
@@ -46,6 +46,7 @@ export type HeroScheduleStatus =
   | 'not-auto-cast'
   | 'cast-in-progress'
   | 'limit-reached'
+  | 'encounter-limit-reached'
   | 'rejected'
   | 'cast';
 
@@ -435,6 +436,13 @@ function planBinding(
   });
   if (!triggerResult.met) {
     return { ...base, status: 'trigger-not-met', reason: triggerResult.reason ?? 'trigger condition not met' };
+  }
+  if (registered?.oncePerEncounter === true && heroEncounterLimitReached(actor, binding.abilityId)) {
+    return {
+      ...base,
+      status: 'encounter-limit-reached',
+      reason: 'once-per-encounter limit already reached',
+    };
   }
   const now = world.timeMs;
   const triggerReadyAt = actor.components.heroAbilities?.triggerCooldowns?.[binding.abilityId] ?? 0;

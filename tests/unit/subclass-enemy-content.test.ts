@@ -41,6 +41,7 @@ test('enemy roster uses every active kit ability once with player combat scoped 
   );
   const livePlayerIds = new Set([
     'mag_elements_bolt', 'mag_elements_nova', 'mag_elements_convergence',
+    'mag_light_ray', 'mag_light_heal', 'mag_light_last_light',
     'war_berserk_rend', 'war_berserk_ground_pound', 'war_berserk_red_storm',
     'war_guard_shield_bash', 'war_guard_taunt', 'war_guard_last_stand',
     'war_paladin_light_strike', 'war_paladin_cleanse', 'war_paladin_judgment',

@@ -98,10 +98,10 @@ profiles, normalization старых saves и общие boss/elite controller p
 | Player status-effect icons above HP bar | **PLANNED** | Mandatory icons/labels, stacks and remaining duration above the player HP bar on the player information panel; existing text status rows are not this feature |
 | Ability catalog / deterministic offers | **PARTIAL / LIVE (ordinary release room-clear UI)** | immutable catalog metadata and seeded weighted offer generation are covered by unit tests and registered in map/field definitions; the release room adapter now renders saved offers and acquires one through `acquireSkill`, without drops or currencies |
 | Ability generator / own roster | **ENGINE_ONLY / DESIGN DEFINITIONS** | six authored blueprints expand into deterministic definitions for explicit/debug and enemy content; they do **not** feed the player offer catalog. Only the approved `ember_ward` and `frost_bolt` entries are player-acquirable offers. Legacy hook/vortex mechanics remain available to their explicit enemy/design paths, not as unapproved room rewards. |
-| Player subclass ability structure | **PARTIAL / LIVE (bounded Mage + Warrior slices)** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique player-facing subclass bindings. **Маг → Четыре стихии** has persistent rotation state plus automatic bolt, nova and convergence. All four Warrior kits — **Берсерк, Страж, Палладин, Метатель топоров** — are live with 4 passives, 8 short-cooldown casts and 4 ultimates, including taunt/pursuit, projectiles, cleanse, scheduler, scene/summon target pools and v2 save/load. Together these cover 15 active casts and 5 persistent rotation/passive rules (20 authored bindings with live behavior); the 44 bindings in the other 11 kits remain metadata-only. Numeric values are provisional; enemy adaptations do not approve additional player mechanics. No class-bound acquisition/rewards or player ability controls are enabled. |
+| Player subclass ability structure | **PARTIAL / LIVE (bounded Four Elements, Света + Warrior slices)** | `game/content/hero-kits.ts` defines 4 heroes × 4 kits = 16 kits and 64 unique player-facing subclass bindings. **Маг → Четыре стихии** has persistent rotation state plus automatic bolt, nova and convergence. **Маг → Света** has three bounded active casts; `mag_light_resonance` remains metadata-only. All four Warrior kits — **Берсерк, Страж, Палладин, Метатель топоров** — are live with 4 passives, 8 short-cooldown casts and 4 ultimates, including taunt/pursuit, projectiles, cleanse, scheduler, scene/summon target pools and v2 save/load. Together these cover 18 active casts and 5 persistent rotation/passive rules (23 authored bindings with live behavior); the remaining 41 bindings, including resonance and the other 10 kits, are metadata-only. This is not completion of Mage or the other base classes. Numeric values are provisional; enemy adaptations do not approve additional player mechanics. No class-bound acquisition/rewards or player ability controls are enabled. |
 | Enemy-only subclass adaptations / unlock encounters | **PARTIAL / LIVE (replacement map release encounters)** | `game/content/subclass-enemy-content.ts` defines 48 enemy-only active abilities (3 per 16 kits), with projectiles, statuses, summons and support effects. `game/content/subclass-unlocks.ts` adds 64 authored unlock actors (3 mobs + 1 named boss per kit). The map loop uses the shared ability AI/encounter pipeline. Release ordinary mobs use only this ability AI; legacy basic pattern mobs remain debug-only, while boss/elite pattern controllers are retained. Numeric values and full content/balance acceptance remain provisional and open. These enemy adaptations do not enable any additional player subclass combat. |
-| Hero ability core / basic feedback | **PARTIAL / LIVE (basic attacks + bounded Mage/Warrior scheduler)** | Four broad classes have automatic class-specific basic attacks through the existing ability/combat pipeline in the replacement map, run rooms and retained field. All four have focused automated verification, including attack/cooldown/XP/save-load, scene pools and browser damage/cooldown; map/field targeting now shares the ability range/LOS/pool contract, including cover regressions. No combat ability buttons are added. The scheduler executes the active Mage and Warrior slice casts only; every other subclass binding remains metadata-only. Class-bound acquisition and controls remain unimplemented. |
-| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs and subclass unlock prototype)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. The first release room reuses the authored 1–3 stationary tutorial dummies; subsequent rooms retain release encounter generation and rotate through authored unlock encounters. Qualifying player-side kills advance one persistent counter per subclass and unlock it at the provisional two-kill threshold. The separate ordinary-room skill offer slice is not full loot/currency economy or final ascension design; player-facing subclass combat is limited to the bounded Mage and Warrior slices. |
+| Hero ability core / basic feedback | **PARTIAL / LIVE (basic attacks + bounded subclass scheduler)** | Four broad classes have automatic class-specific basic attacks through the existing ability/combat pipeline in the replacement map, run rooms and retained field. All four have focused automated verification, including attack/cooldown/XP/save-load, scene pools and browser damage/cooldown; map/field targeting now shares the ability range/LOS/pool contract, including cover regressions. No combat ability buttons are added. The scheduler executes the active Four Elements, Света and Warrior slice casts only; every other subclass binding remains metadata-only. Class-bound acquisition and controls remain unimplemented. |
+| Hero progression / release pacing | **PARTIAL / LIVE (class-selected release runs and subclass unlock prototype)** | Four broad classes and base kits are explicitly selected before play; XP, automatic ability tiers, pending manual stat choices, same-kit synchronization, real-switch reset, save/restore and combat-enemy spawn budgets are covered by unit and browser tests. The first release room reuses the authored 1–3 stationary tutorial dummies; subsequent rooms retain release encounter generation and rotate through authored unlock encounters. Qualifying player-side kills advance one persistent counter per subclass and unlock it at the provisional two-kill threshold. The separate ordinary-room skill offer slice is not full loot/currency economy or final ascension design; player-facing subclass combat is limited to the bounded Four Elements, Света and Warrior slices. |
 | Legacy abilities/upgrades review | **DESIGN_ONLY** | `PolyDungeon_LEGACY_ABILITY_REVIEW.md` maps the attached old inventory to the current 16 kits and audits the 12 persistent upgrades; proposals are not approved runtime changes |
 | Iterative class skillset drafts | **DESIGN_ONLY** | `PolyDungeon_CLASS_SKILLSETS_DRAFT.md` contains Warrior, Mage, Rogue and Demonologist base-kit drafts, user corrections and **16 proposed ascension ideas**. Those complete mechanics, unlock rules and the proposed 50-level cap remain unapproved. The separate level-30 +1-tier/current-kit mesh is an explicitly provisional runtime prototype in the menu and reference, not approval of the draft. |
 | Pregame menu / resume / save deletion | **PARTIAL / LIVE (menu/resume; unlock prototype)** | `game/menu.ts` provides four class cards, an explicit base-only start, authored unlock-gated subclass cards with kill progress, settings/reference views, «В бой!» and a same-session Escape/resume path. Direct/debug starts do not save. Save deletion requires two confirmations and preserves the independent `polydungeon.hero-profile.v1` achievements/subclass unlocks. Unlock criteria and balance are still labelled provisional; unlocked-selection and full menu acceptance remain open. |
@@ -215,7 +215,7 @@ profiles, normalization старых saves и общие boss/elite controller p
   menu and «Вернуться в забег» resumes the exact unsaved session. Save deletion is double-confirmed
   and leaves hero achievements/profile unlocks intact.
 
-### Hero kit structural core + bounded Mage and Warrior vertical slices — PARTIAL / LIVE
+### Hero kit structural core + bounded Four Elements, Света and Warrior vertical slices — PARTIAL / LIVE
 
 - `game/content/hero-kits.ts` contains **16 kits / 64 unique subclass abilities** across Warrior,
   Rogue, Mage and Demonologist. Every kit preserves the authored **1 passive + 2 short-cooldown
@@ -229,14 +229,22 @@ profiles, normalization старых saves и общие boss/elite controller p
   and `mag_elements_convergence` use automatic fire → ice → lightning → void rotation. Bolt/nova are
   elemental area variants; convergence is a four-wave direct-hit ultimate. Timed casts retain
   their selected element, and rotation/proc state survives world and map-session JSON save/load.
-  Together with the Warrior slice below, the live slices provide **15 active casts and 5 persistent
-  rotation/passive rules**. The **44 bindings in the other 11 kits** remain **`combat: false`** metadata.
-  Numeric values are provisional playtest values. No player ability controls, class-bound
-  acquisition/rewards or other subclass mechanics are enabled.
+- The bounded **Маг → Света** slice adds `mag_light_ray`, `mag_light_heal` and
+  `mag_light_last_light` through the same scheduler/combat pipeline. Ray is a holy projectile with
+  a blessed hero; cleanse/heal uses an actual-HP per-encounter cap without lifesteal. Last Light
+  cleanses, heals and grants a brief damage-reduction shield once per encounter through a serializable
+  guard reset at existing encounter boundaries. It has no full heal, invulnerability or untargetable
+  phase; `mag_light_resonance` remains metadata-only. Numeric values are provisional playtest values.
+  Together with Four Elements and the Warrior slice below, the live slices provide **18 active casts
+  and 5 persistent rotation/passive rules** (23 authored bindings with live behavior). The remaining
+  **41 bindings**, including resonance and the other 10 kits, stay **`combat: false`** metadata.
+  No player ability controls, class-bound acquisition/rewards or other subclass mechanics are enabled.
 - Focused roster/scheduler tests cover the complete roster, authored corrections, deterministic
   targeting/cooldowns, corpse-targeted point abilities, class changes/persistence and planning
   for every kit. Dedicated Mage tests cover rotation/RNG isolation, area/status effects, ordered
-  ultimate combat events, subclass changes and world/map-session persistence.
+  ultimate combat events, subclass changes and world/map-session persistence. Dedicated Света tests
+  cover scheduler dispatch, ray/bless/no-lifesteal, cleanse and actual-HP cap, Last Light's direct and
+  scheduled once-per-encounter guard, v2 save/load and encounter reset.
 - The separate Warrior vertical slice enables all four authored kits: **Берсерк, Страж, Палладин,
   Метатель топоров**. It provides four persistent passives, eight short-cooldown automatic casts
   and four ultimates through the normal combat pipeline, including scene/summon-aware targeting,
@@ -268,7 +276,8 @@ profiles, normalization старых saves и общие boss/elite controller p
   in the independent `polydungeon.hero-profile.v1` profile. Room transitions retain the tracker.
 - Enemy definitions use their own registry, separate from player combat definitions even when
   authored IDs match. This preserves enemy adaptations without enabling their player bindings.
-  Outside the bounded Mage and Warrior slices, the 44 bindings in the other 11 kits remain `combat: false`.
+  Outside the bounded Four Elements, Света and Warrior slices, the remaining 41 bindings — including
+  resonance and the other 10 kits — remain `combat: false`.
   Enemy numeric values, unlock balance, final ascension rules, full loot/currency economy and
   human acceptance remain open. Ordinary owned-skill room rewards do not acquire subclass abilities.
 
@@ -284,8 +293,8 @@ profiles, normalization старых saves и общие boss/elite controller p
   boss is excluded until the fight is armed. Map/field target selection now shares `automaticAbilityTarget`
   so authored range, cover/LOS and target-pool rules are checked before the automatic request; cover
   regressions pass in both scenes. Field-specific manual acceptance remains required for all.
-- These are automatic basic attacks, separate from the subclass bindings and the bounded Mage and
-  Warrior vertical slices. No ability buttons or directional inputs were added; their numeric values are
+- These are automatic basic attacks, separate from the subclass bindings and the bounded subclass
+  vertical slices. No ability buttons or directional inputs were added; their numeric values are
   provisional. Warrior’s authored cleave remains wide-front, small-knockback and without lifesteal.
 
 ### Summon limits and `no-flashing` accessibility — PARTIAL / LIVE
@@ -324,7 +333,9 @@ profiles, normalization старых saves и общие boss/elite controller p
 - Enemy/elite/boss overhead presentation is bar-only: damaged eligible actors get compact HP bars;
   full/overfull HP and invalid/missing metadata hide the bar. No overhead name/HP text plates are rendered.
   Player HP remains textual in the HUD; textual actor metadata remains available to debug adapters.
-- Unit, typecheck, production build and browser smoke validation.
+- Validation for the bounded Света increment: **582/582 unit**, typecheck and production build passed.
+  Browser smoke was attempted but could not launch because the Playwright Chromium executable is
+  unavailable in the sandbox; browser and manual acceptance remain open.
 
 ### Последний follow-up
 
@@ -368,13 +379,14 @@ profiles, normalization старых saves и общие boss/elite controller p
 продуктовый vertical slice**. Не перескакивать на loot/currency economy, Deep AI или новый UI до завершения
 предыдущего этапа.
 
-### 0. ЗАВЕРШЕНО — базовые классы (code + automated acceptance)
+### 0. ЧАСТИЧНО — automatic basic attacks, не завершённые базовые классы
 
-**Состояние: CODE_COMPLETE / AUTOMATED_ACCEPTANCE_PASSED; manual playthrough remains open.** Warrior,
+**Состояние: PARTIAL / LIVE (basic attacks only); subclass mechanics and manual playthrough remain open.** Warrior,
 Rogue, Mage и Demonologist имеют class-specific automatic basic attacks в replacement map, run rooms
 и retained field. Base-only selection, class ability identity, cooldown, kill XP/progression, scene target
 pools и v2 save/load покрыты tests. Browser smoke теперь проверяет automatic damage и cooldown для всех
-четырёх классов, а не только Warrior.
+четырёх классов, а не только Warrior. Четыре basic-attack definitions/tests не устанавливают завершённость
+базовых классов или их subclass kits.
 
 Во время этой работы найден и исправлен real targeting defect: map/field выбирали цель по legacy common
 range, а ability runtime проверял authored `range` и LOS. Теперь обе сцены используют общий
@@ -446,8 +458,9 @@ acceptance remains explicit. Until corresponding code and tests exist, all four 
   loot/currency economy, drops and boss/rogue rewards remain separate and are not silently opened by the UI
   or base-class work.
 - **P2 content/progression:** Q4 bleeding from dangerous-zone movement, full enemy roster/constructors and
-  Q11 rogue rewards require an approved economic/progression design. Subclass bindings outside the bounded
-  Mage and Warrior runtime slices remain metadata/design only; enemy adaptations do not enable them.
+  Q11 rogue rewards require an approved economic/progression design. Only the bounded Four Elements,
+  Света and Warrior runtime slices have live player subclass combat; all other bindings remain
+  metadata/design only, and enemy adaptations do not enable them.
 - **P3 future milestones:** Deep AI core, skeleton AI/full rigs/external models/vertical flight, and
   audio/PWA/offline/full mobile shell/settings/codex. Native/APK packaging remains outside scope.
 

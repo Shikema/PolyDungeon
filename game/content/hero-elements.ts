@@ -1,6 +1,6 @@
 // Live bounded vertical slice: Mage -> Четыре стихии.
-// Only this Mage kit is implemented here; Warrior's separate slice lives in
-// hero-warriors.ts. The remaining 44 rules outside those two slices stay metadata.
+// Only this Mage kit is implemented here; Warrior and Света have separate slices in
+// hero-warriors.ts and hero-mage-light.ts. Other bindings stay metadata.
 // Values below are provisional playtest balance, not a claim of final balance approval.
 
 import type { AbilityDef, StatusDef } from '../../engine/core/definitions.js';
