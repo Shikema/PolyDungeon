@@ -298,6 +298,118 @@
         .dps-note { display: none; }
         #player-dps { font-size: 14px; }
       }
+
+      /* Compact in-game HUD: information stays available without a large opaque
+         dashboard covering the actor and its telegraphs. */
+      .player-hud {
+        top: 50px; left: 8px; right: 8px; gap: 6px;
+        grid-template-columns: minmax(0, 1fr) minmax(92px, auto) 66px 104px;
+        grid-template-areas: "hero passives dps minimap";
+        align-items: stretch;
+      }
+      .player-panel, .minimap-panel, .hud-info-panel {
+        padding: 7px 8px; border-color: #334155; border-radius: 8px;
+        background: rgba(8, 15, 28, .82); box-shadow: none;
+      }
+      .player-panel > .panel-heading, .minimap-panel > .panel-heading,
+      .passives-panel > .panel-heading, .dps-panel > .panel-heading { display: none; }
+      .player-panel-title { font-size: 10px; line-height: 1.2; }
+      #player-class { max-width: 55%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .player-hp-row {
+        grid-template-columns: auto minmax(50px, 1fr); align-items: center; gap: 6px;
+        margin-top: 3px; font-size: 10px; line-height: 1.1;
+      }
+      .player-hp-track { height: 7px; border-radius: 4px; }
+      .player-stats { margin-top: 3px; font-size: 9px; line-height: 1.15; }
+      .player-status-icons, .player-cooldowns { margin-top: 4px; gap: 4px; }
+      .status-icon { padding: 2px 4px; font-size: 8px; }
+      .status-icon b, .status-icon small { font-size: 8px; }
+      .cooldown-item { width: 34px; }
+      .cooldown-ring { width: 28px; height: 28px; }
+      .cooldown-ring::before { inset: 3px; }
+      .cooldown-ring svg { width: 16px; height: 16px; }
+      .cooldown-item small, .passive-item small { font-size: 7px; line-height: 1; }
+      .cooldown-item small:empty, .passive-item small:empty { display: none; }
+      .minimap-panel { min-width: 0; }
+      #minimap-canvas { width: 82px; height: 82px; max-width: 100%; }
+      .minimap-objective {
+        margin-top: 3px; font-size: 9px; line-height: 1.1;
+        max-height: 2.2em; overflow: hidden;
+      }
+      .passives-panel { min-width: 0; }
+      .passives-list { min-height: 28px; gap: 4px; }
+      .passive-item { padding: 2px; border-radius: 6px; }
+      .passive-ring { width: 27px; height: 27px; }
+      .passive-icon { width: 24px; height: 24px; }
+      .passive-icon svg, .passive-ring svg { width: 15px; height: 15px; }
+      .dps-panel { min-width: 0; }
+      .dps-readout { font-size: 10px; line-height: 1.1; }
+      #player-dps { font-size: 14px; }
+      .dps-note { display: none; }
+
+      /* Small, transient world labels are intentionally separate from the HUD. */
+      #world-labels { position: fixed; inset: 0; z-index: 12; overflow: hidden; pointer-events: none; }
+      .world-label {
+        position: absolute; left: 0; top: 0; display: flex; flex-direction: column;
+        align-items: center; gap: 1px; max-width: 220px; padding: 3px 7px;
+        border: 1px solid currentColor; border-radius: 6px;
+        background: rgba(2, 6, 23, .88); box-shadow: 0 2px 8px #0008;
+        color: #e2e8f0; font: 700 11px/1.15 system-ui, sans-serif;
+        text-align: center; white-space: nowrap; pointer-events: none; overflow: hidden;
+        text-shadow: 0 1px 2px #000; will-change: transform;
+      }
+      .world-label strong, .world-label small { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+      .world-label small { color: #cbd5e1; font-size: 9px; font-weight: 600; }
+      .world-label.ground { padding: 2px 6px; font-size: 10px; }
+      .world-label.cast { color: #fbbf24; border-color: #fbbf24; }
+      .world-label.cue { padding: 1px 4px; font-size: 9px; background: rgba(2, 6, 23, .78); }
+      .world-label.combat { color: #93c5fd; }
+      .world-label.combat.enemy { color: #fca5a5; }
+      .world-label.combat strong { font-size: 15px; line-height: 1; }
+      .world-label.combat small { font-size: 9px; }
+
+      #msg { bottom: 42px; max-width: min(560px, 82vw); font-size: 13px; }
+      .hint { bottom: 5px; max-width: 82vw; font-size: 10px; }
+
+      @media (max-width: 600px) {
+        .player-hud {
+          top: 48px; left: 6px; right: 6px; gap: 4px;
+          grid-template-columns: minmax(0, 1fr) 42px 48px 72px;
+          grid-template-areas: "hero passives dps minimap";
+        }
+        .player-panel, .minimap-panel, .hud-info-panel { padding: 5px 6px; }
+        .player-panel-title { font-size: 9px; }
+        #player-class { max-width: 58%; }
+        .player-hp-row { margin-top: 2px; font-size: 9px; gap: 4px; }
+        .player-hp-track { height: 6px; }
+        .player-stats { margin-top: 2px; font-size: 8px; }
+        .player-status-icons, .player-cooldowns { margin-top: 3px; gap: 3px; }
+        .cooldown-item { width: 29px; }
+        .cooldown-ring { width: 24px; height: 24px; }
+        .cooldown-ring::before { inset: 2px; }
+        .cooldown-ring svg { width: 14px; height: 14px; }
+        .cooldown-item small, .passive-item small { font-size: 6px; }
+        #minimap-canvas { width: 64px; height: 64px; }
+        .minimap-objective { font-size: 8px; max-height: 2.2em; }
+        .passives-panel, .dps-panel { padding: 4px 5px; }
+        .passives-list { min-height: 23px; gap: 3px; }
+        .passive-ring { width: 23px; height: 23px; }
+        .passive-icon { width: 21px; height: 21px; }
+        .passive-icon svg, .passive-ring svg { width: 13px; height: 13px; }
+        #player-dps { font-size: 12px; }
+        .world-label { max-width: 170px; padding: 2px 5px; font-size: 10px; }
+        .world-label small { font-size: 8px; }
+        .world-label.combat strong { font-size: 13px; }
+        #msg { bottom: 38px; font-size: 11px; }
+        .hint { font-size: 9px; }
+      }
+      @media (max-width: 380px) {
+        .player-hud { top: 46px; left: 5px; right: 5px; grid-template-columns: minmax(0, 1fr) 36px 42px 64px; }
+        #minimap-canvas { width: 52px; height: 52px; }
+        .player-stats { display: none; }
+        .player-panel-title { font-size: 8px; }
+        .minimap-objective { font-size: 7px; }
+      }
     </style>
   </head>
   <body>

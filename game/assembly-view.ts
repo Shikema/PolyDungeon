@@ -25,7 +25,7 @@ export interface AssemblyViewAnimationOptions {
  * resolved parts around the actor origin to present Actor.facing. This is deliberately
  * view-only: gameplay state and immutable content definitions are never mutated.
  */
-function partsFacing(parts: EnemyPartDef[], facing: { x: number; y: number }): EnemyPartDef[] {
+export function partsFacing(parts: EnemyPartDef[], facing: { x: number; y: number }): EnemyPartDef[] {
   const length = Math.hypot(facing.x, facing.y);
   if (!Number.isFinite(length) || length <= 1e-9) return parts;
   const fx = facing.x / length;

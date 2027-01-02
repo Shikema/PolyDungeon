@@ -118,6 +118,7 @@ export function createDebugMenu(opts: DebugMenuOptions): DebugMenu {
   document.body.appendChild(root);
 
   const toggleBtn = document.createElement('button');
+  toggleBtn.id = 'debug-toggle';
   toggleBtn.textContent = '⚙ DEBUG';
   toggleBtn.style.cssText = [
     'position:fixed', 'right:8px', 'top:8px', 'z-index:59',

@@ -81,14 +81,18 @@ export interface ViewActor {
   alive: boolean;
   /** Optional presentation metadata for compact actor info and debug adapters. */
   name?: string;
+  /** Human-readable label used by world overlays without changing legacy `name` metadata. */
+  displayName?: string;
   hp?: number;
   maxHp?: number;
   /** Live pattern-AI profile shown by the compact actor label. */
   ai?: string;
   /** Skeleton, assembly, or actor-definition identifier shown by the compact label. */
   base?: string;
-  /** Optional data-only primitive parts. Absent means the legacy colored cube/square. */
+  /** Authored data-only primitive parts. Absent means no authored assembly. */
   parts?: EnemyPartDef[];
+  /** Fallback readable primitive body used when an actor has no authored assembly. */
+  modelParts?: EnemyPartDef[];
   /** Attack animation nudge 0..1 (optional scale bump). */
   pulse?: number;
   /** Short-lived hero activation effect; presentation only, never gameplay state. */
@@ -194,6 +198,14 @@ export interface ViewState {
   playerPanel?: PlayerPanelView;
   minimap?: MinimapView;
   hud: { title: string; lines: Array<[string, string]>; msg: string };
+}
+
+/** Authored or legacy parts take precedence; complete fallback models fill the
+ * legacy cube path when no parts are supplied. */
+export function viewActorModelParts(actor: ViewActor): EnemyPartDef[] | undefined {
+  if (actor.parts && actor.parts.length > 0) return actor.parts;
+  if (actor.modelParts && actor.modelParts.length > 0) return actor.modelParts;
+  return undefined;
 }
 
 export function isViewNoFlashing(view: ViewState): boolean {

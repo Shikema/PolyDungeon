@@ -6,9 +6,10 @@
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { readableActorFallbackParts } from './actor-visuals.js';
 import { applyEnemyViewPresentation } from './enemy-view.js';
 import { groundZoneView } from './ground-zone-view.js';
-import { actorStatusMetadata, formatHp } from './actor-label.js';
+import { actorDisplayName, actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
 import { applyHeroAbilityFeedback } from './hero-ability-view.js';
 import { heroAscensionVisualParts } from './content/hero-classes.js';
@@ -216,6 +217,17 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
     ...(actorStatusMetadata(s.boss, s.defs.actors.tryGet(s.boss.defId), s.ctl.aiProfile) ?? {}),
   });
 
+  // Keep legacy name metadata unchanged; world overlays use a separate display name.
+  for (const viewActor of [...actors, ...groundMarkers]) {
+    const actor = s.world.actors.get(viewActor.id);
+    if (!actor) continue;
+    viewActor.displayName = actor.id === s.player.id
+      ? 'HERO'
+      : actor.kind === 'boss' || actor.kind === 'elite'
+        ? actor.defId.replace(/^field_/, '').replace(/_/g, ' ').toUpperCase()
+        : actorDisplayName(actor);
+  }
+
   // Keep dead actors in the simulation for scene state and save data, but do not
   // turn every corpse into a permanent gray miniature in the rendered view.
   const renderActors = actors.filter((actor) => actor.alive || actor.kind === 'player');
@@ -244,8 +256,14 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
       cast: viewActor.patternCast ?? viewActor.cast,
       noFlashing,
     });
+    const fallbackParts = parts ? undefined : readableActorFallbackParts(actor, viewActor, animationTime, noFlashing);
     const ascensionParts = heroAscensionVisualParts(actor);
-    if (parts || ascensionParts) viewActor.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
+    if (parts) viewActor.parts = [...parts, ...(ascensionParts ?? [])];
+    else if (fallbackParts || ascensionParts) {
+      const completeParts = [...(fallbackParts ?? []), ...(ascensionParts ?? [])];
+      viewActor.modelParts = completeParts;
+      if (ascensionParts) viewActor.parts = [...completeParts];
+    }
     if (noFlashing) {
       delete viewActor.heroFeedback;
       viewActor.pulse = 0;

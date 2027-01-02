@@ -42,7 +42,7 @@ function cooldownItem(document: Document, cooldown: PlayerCooldownView): HTMLBut
   ring.className = 'cooldown-ring';
   ring.append(abilityIconSvg(document, cooldown.icon ?? 'basic', cooldown.color));
   const meta = document.createElement('small');
-  meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'READY';
+  meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : '';
   item.append(ring, meta);
   return item;
 }
@@ -122,7 +122,7 @@ function passiveItem(document: Document, passive: PlayerPassiveView): HTMLButton
   }
   const meta = document.createElement('small');
   meta.textContent = passive.cooldown
-    ? passive.cooldown.remainingMs > 0 ? formatSeconds(passive.cooldown.remainingMs) : 'READY'
+    ? passive.cooldown.remainingMs > 0 ? formatSeconds(passive.cooldown.remainingMs) : ''
     : `×${passive.level}`;
   item.append(meta);
   return item;
@@ -253,7 +253,7 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
         if (!parts?.ring || !parts.meta || !passive.cooldown) continue;
         const cooldown = passive.cooldown;
         parts.ring.style.setProperty('--cooldown-deg', `${cooldown.progress * 360}deg`);
-        parts.meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'READY';
+        parts.meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : '';
         parts.item.classList.toggle('ready', cooldown.remainingMs <= 0);
         parts.item.setAttribute('aria-label', `${passive.label}: ${cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'ready'}. ${passive.description ?? ''}`);
       }
@@ -295,7 +295,7 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
         if (!parts) continue;
         parts.ring.style.setProperty('--cooldown-deg', `${cooldown.progress * 360}deg`);
         parts.ring.setAttribute('aria-label', `${cooldown.label}: ${cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'ready'}`);
-        parts.meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'READY';
+        parts.meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : '';
         parts.item.classList.toggle('ready', cooldown.remainingMs <= 0);
       }
       if (canvas) drawMinimap(canvas, map);
