@@ -20,6 +20,7 @@ import { clearKnockbacks, clearPulls } from '../engine/sim/pulls.js';
 import { clearProjectiles } from '../engine/sim/projectiles.js';
 import { ensureSummonRegistry } from '../engine/sim/summons.js';
 import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
+import { clearCombatFeedback } from './combat-feedback.js';
 import {
   addCanonicalMapActor,
   createMapSession,
@@ -275,6 +276,7 @@ function clearRunPlayerIntents(session: MapSession): void {
 
 /** Drop the old room's live bodies and transient world effects, not just its view. */
 function unloadPreviousRoom(session: MapSession): void {
+  clearCombatFeedback(session);
   const world = session.world;
   for (const id of [...world.actors.keys()]) removeActor(world, id);
   session.map.actors.clear();

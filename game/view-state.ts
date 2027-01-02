@@ -4,6 +4,8 @@
 
 import type { ZoneShape } from '../engine/core/definitions.js';
 import type { EnemyPartDef } from '../engine/core/assembly.js';
+import type { EnemyAbilityCue, EnemyMotionCue } from './enemy-presentation.js';
+import type { CombatFeedbackView } from './combat-feedback.js';
 import type { MinimapView, PlayerPanelView } from './player-hud.js';
 
 export interface ViewTerrainCell {
@@ -73,6 +75,8 @@ export interface ViewActor {
   z?: number;
   /** Half-size in world units (visual square). */
   half: number;
+  /** Floor effect marker: keep its zone, suppress the body but draw ability cues/motion. */
+  groundZone?: boolean;
   color: number; // hex
   alive: boolean;
   /** Optional presentation metadata for compact actor info and debug adapters. */
@@ -87,20 +91,43 @@ export interface ViewActor {
   parts?: EnemyPartDef[];
   /** Attack animation nudge 0..1 (optional scale bump). */
   pulse?: number;
-  /** Short-lived hero activation ring; presentation only, never gameplay state. */
-  heroFeedback?: { color: number; progress: number };
-  /** Data-only ability cast cue for future skeleton/animation adapters. */
+  /** Short-lived hero activation effect; presentation only, never gameplay state. */
+  heroFeedback?: {
+    color: number;
+    progress: number;
+    abilityId?: string;
+    animationId?: string;
+    kind?: 'melee' | 'projectile' | 'area' | 'support' | 'summon' | 'control' | 'basic';
+    targetId?: string;
+    targetPos?: { x: number; y: number };
+  };
+  /** Data-only ability cast cue for skeleton/animation adapters. */
   cast?: {
     abilityId: string;
     animationId?: string;
     progress: number;
     remainingMs: number;
   };
+  /** Cue identity for the active cast; absent while idle. */
+  activeCueId?: string;
+  /** Pattern-AI cast is separate from AbilityDef cast state. */
+  patternCast?: {
+    patternId: string;
+    abilityId?: string;
+    animationId: string;
+    stage: 'telegraph' | 'active' | 'recovery';
+    progress: number;
+    remainingMs: number;
+  };
+  /** Enemy ability sigils, derived from the actor's real definition/AI metadata. */
+  abilityCues?: EnemyAbilityCue[];
+  /** Presentation-only locomotion vector used by both renderer adapters. */
+  motion?: EnemyMotionCue;
 }
 
 /** Whether an actor is a living target for playground target rings. */
 export function isTargetViewActor(actor: ViewActor): boolean {
-  return actor.alive && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable' && actor.kind !== 'merchant';
+  return actor.alive && !actor.groundZone && actor.kind !== 'player' && actor.kind !== 'hazard' && actor.kind !== 'deployable' && actor.kind !== 'merchant';
 }
 
 /** Ordinary enemies, elites and bosses use a compact HP bar, never overhead text. */
@@ -152,6 +179,10 @@ export interface ViewState {
   focusRect?: { x: number; y: number; w: number; h: number };
   timeMs: number;
   actors: ViewActor[];
+  /** Floor-effect presentation markers; deliberately separate from solid actor bodies. */
+  groundMarkers?: ViewActor[];
+  /** Bounded post-pipeline hit feedback; never part of canonical world/save state. */
+  combatFeedback?: CombatFeedbackView[];
   /** Transient shots are presentation-only; simulation remains in World.projectiles. */
   projectiles?: ViewProjectile[];
   zones: ViewZone[];

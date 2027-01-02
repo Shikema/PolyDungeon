@@ -8,6 +8,8 @@ import { createRunSession } from '../../game/run-session.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
 import { createBossArena } from '../../game/field.js';
 import { fieldView } from '../../game/field-view.js';
+import { drawMinimap } from '../../game/player-hud-ui.js';
+import type { MinimapView } from '../../game/player-hud.js';
 
 function heroSession() {
   const session = createMapSession();
@@ -26,7 +28,15 @@ function heroSession() {
 }
 
 test('player HUD panel reads canonical HP, progression, statuses and absolute cooldowns', () => {
-  const view = mapSessionView(heroSession());
+  const session = heroSession();
+  // Unlock the fixture's base kit explicitly; locked design bindings must not
+  // appear as live abilities in the normal level-one save/restore fixture.
+  Object.assign(session.player.components.heroProgression!.abilityLevels, {
+    war_base_turn: 1,
+    war_base_reach: 1,
+    war_base_iron_front: 1,
+  });
+  const view = mapSessionView(session);
   const panel = view.playerPanel;
   assert.ok(panel);
   assert.equal(panel.hp, 40);
@@ -38,14 +48,24 @@ test('player HUD panel reads canonical HP, progression, statuses and absolute co
   assert.equal(panel.statuses[0].id, 'chilled');
   assert.equal(panel.statuses[0].stacks, 3);
   assert.equal(panel.statuses[0].remainingMs, 1200);
-  assert.deepEqual(panel.passives.map((passive) => passive.id), ['war_base_motion']);
+  assert.deepEqual(panel.passives.map((passive) => passive.id), ['war_base_iron_front', 'war_base_motion', 'war_base_reach', 'war_base_turn']);
+  const automatic = panel.passives.find((passive) => passive.id === 'war_base_turn');
+  assert.equal(automatic?.kind, 'auto-cast');
+  assert.ok(automatic?.icon);
+  assert.ok(automatic?.description);
+  assert.equal(panel.cooldowns.some((cooldown) => cooldown.id === 'war_base_turn'), false);
+  assert.ok(automatic?.details?.some((detail) => detail.includes('s') && !detail.includes('ms')));
 
   const basic = panel.cooldowns.find((cooldown) => cooldown.id === 'war_basic_cleave');
   assert.ok(basic);
   assert.equal(basic.remainingMs, 420);
   assert.equal(basic.progress, 0);
+  assert.ok(basic.icon);
+  assert.ok(basic.description);
   const dodge = panel.cooldowns.find((cooldown) => cooldown.id === 'dodge');
   assert.ok(dodge);
+  assert.ok(dodge.icon);
+  assert.ok(dodge.description);
   assert.equal(dodge.remainingMs, 1500);
   assert.equal(dodge.progress, 0.25);
 });
@@ -79,6 +99,26 @@ test('player HUD lists owned passives and leaves unavailable DPS explicitly empt
   assert.ok(panel);
   assert.deepEqual(panel.passives.map((passive) => passive.id), ['ember_ward', 'war_base_motion']);
   assert.equal(panel.dps, undefined, 'no damage-history tracker means no fabricated DPS value');
+});
+
+test('triggered owned skills use passive icons with their own cooldown metadata', () => {
+  const session = heroSession();
+  session.player.components.skillset = {
+    skills: {
+      frost_bolt: { level: 1, origin: 'acquired', depth: 0 },
+    },
+    triggerCooldowns: { frost_bolt: 1800 },
+    synergyCrafts: 0,
+  };
+  const panel = mapSessionView(session).playerPanel;
+  assert.ok(panel);
+  const automatic = panel.passives.find((passive) => passive.id === 'frost_bolt');
+  assert.equal(automatic?.kind, 'auto-cast');
+  assert.ok(automatic?.icon);
+  assert.ok(automatic?.cooldown);
+  assert.equal(panel.cooldowns.some((cooldown) => cooldown.id === 'frost_bolt'), false);
+  assert.ok(automatic?.details?.some((detail) => detail.includes('Автокаст')));
+  assert.ok(automatic?.details?.some((detail) => detail.includes('s') && !detail.includes('ms')));
 });
 
 test('room minimap exposes canonical enemies, target, facing and door locks', () => {
@@ -129,6 +169,29 @@ test('player HUD model survives v2 JSON restore without inventing state', () => 
   const after = mapSessionView(restored);
   assert.deepEqual(after.playerPanel, before.playerPanel);
   assert.deepEqual(after.minimap, before.minimap);
+});
+
+test('minimap drawing keeps world +Y and facing downward like the scene', () => {
+  const arcs: Array<{ x: number; y: number }> = [];
+  const lines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  let current = { x: 0, y: 0 };
+  const context = {
+    clearRect() {}, fillRect() {}, strokeRect() {}, beginPath() {}, fill() {}, stroke() {},
+    arc(x: number, y: number) { arcs.push({ x, y }); },
+    moveTo(x: number, y: number) { current = { x, y }; },
+    lineTo(x: number, y: number) { lines.push({ x1: current.x, y1: current.y, x2: x, y2: y }); },
+  };
+  const canvas = { width: 200, height: 200, getContext: () => context } as unknown as HTMLCanvasElement;
+  const map: MinimapView = {
+    bounds: { minX: 0, maxX: 10, minY: 0, maxY: 10 },
+    player: { x: 5, y: 8, facing: { x: 0, y: 1 } },
+    enemies: [], doors: [], objective: 'test',
+  };
+  drawMinimap(canvas, map);
+  const player = arcs.at(-1);
+  assert.ok(player && player.y > 100, 'positive world Y is lower on the minimap');
+  const facing = lines.at(-1);
+  assert.ok(facing && facing.y2 > facing.y1, 'facing arrow uses the same Y orientation');
 });
 
 test('no-flashing retains canonical player panel and minimap data', () => {

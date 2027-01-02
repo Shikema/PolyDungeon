@@ -6,6 +6,7 @@
 import { bossStage, isPhaseTransition, activeAttacks, patternBeats, zoneRotationAt, beatSpinElapsed } from '../engine/sim/boss.js';
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { applyEnemyViewPresentation } from './enemy-view.js';
 import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
@@ -95,6 +96,7 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
   // simulation clock and all gameplay timing remain untouched.
   const animationTime = noFlashing ? 0 : t;
   const actors: ViewActor[] = [];
+  const groundMarkers: ViewActor[] = [];
   const groundZones: ViewZone[] = [];
   const groundZoneIds = new Set<string>();
 
@@ -117,6 +119,22 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
         groundZones.push(groundZone);
         groundZoneIds.add(d.id);
       }
+      const groundKind: ViewActor['kind'] = d.kind === 'hazard'
+        ? 'hazard'
+        : d.kind === 'deployable'
+          ? 'deployable'
+          : d.kind === 'minion' ? 'minion' : 'dummy';
+      groundMarkers.push({
+        id: d.id,
+        kind: groundKind,
+        x: d.pos.x,
+        y: d.pos.y,
+        half: d.radius,
+        color: 0x94a3b8,
+        alive: d.alive,
+        groundZone: true,
+        ...(actorStatusMetadata(d, s.defs.actors.tryGet(d.defId)) ?? {}),
+      });
       continue;
     }
     actors.push({
@@ -137,13 +155,6 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
       const a = s.world.actors.get(inst.id);
       if (!a) continue;
       const groundZone = groundZoneView(a, s.defs);
-      if (groundZone) {
-        if (a.alive && !groundZoneIds.has(a.id)) {
-          groundZones.push(groundZone);
-          groundZoneIds.add(a.id);
-        }
-        continue;
-      }
       const color =
         inst.defId === 'spike_trap'
           ? 0x94a3b8
@@ -154,6 +165,24 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
               : inst.kind === 'hazard'
                 ? 0x84cc16
                 : 0x38bdf8;
+      if (groundZone) {
+        if (a.alive && !groundZoneIds.has(a.id)) {
+          groundZones.push(groundZone);
+          groundZoneIds.add(a.id);
+        }
+        groundMarkers.push({
+          id: a.id,
+          kind: inst.kind,
+          x: a.pos.x,
+          y: a.pos.y,
+          half: a.radius,
+          color,
+          alive: a.alive,
+          groundZone: true,
+          ...(actorStatusMetadata(a, s.defs.actors.tryGet(a.defId)) ?? {}),
+        });
+        continue;
+      }
       actors.push({
         id: a.id,
         kind: inst.kind,
@@ -190,25 +219,38 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
   // Keep dead actors in the simulation for scene state and save data, but do not
   // turn every corpse into a permanent gray miniature in the rendered view.
   const renderActors = actors.filter((actor) => actor.alive || actor.kind === 'player');
+  const renderGroundMarkers = [...new Map(
+    groundMarkers.filter((actor) => actor.alive).map((actor) => [actor.id, actor] as const),
+  ).values()];
 
   // Ability casts are presentation data, not a renderer dependency. The optional
   // animationId is folded into the actor state and can later drive a real rig.
-  for (const viewActor of renderActors) {
+  for (const viewActor of [...renderActors, ...renderGroundMarkers]) {
     const actor = s.world.actors.get(viewActor.id);
     if (!actor) continue;
-    const parts = assemblyViewParts(actor, s.defs, animationTime);
-    const ascensionParts = heroAscensionVisualParts(actor);
-    if (parts || ascensionParts) viewActor.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
+    applyEnemyViewPresentation(viewActor, actor, s.defs, {
+      controller: s.ctl.bossId === actor.id ? s.ctl : undefined,
+      armed: s.fight.armed,
+    });
     const cast = abilityCastView(actor, t);
     if (cast) {
       viewActor.cast = cast;
       viewActor.pulse = noFlashing ? 0 : Math.sin(cast.progress * Math.PI) * 0.35;
+    } else if (viewActor.patternCast && !noFlashing) {
+      viewActor.pulse = Math.sin(viewActor.patternCast.progress * Math.PI) * 0.25;
     }
+    const parts = assemblyViewParts(actor, s.defs, animationTime, {
+      motion: viewActor.motion,
+      cast: viewActor.patternCast ?? viewActor.cast,
+      noFlashing,
+    });
+    const ascensionParts = heroAscensionVisualParts(actor);
+    if (parts || ascensionParts) viewActor.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
     if (noFlashing) {
       delete viewActor.heroFeedback;
       viewActor.pulse = 0;
     } else {
-      applyHeroAbilityFeedback(viewActor, actor, t);
+      applyHeroAbilityFeedback(viewActor, actor, t, s.defs);
     }
   }
 
@@ -399,6 +441,7 @@ export function fieldView(s: FieldSession, options: ViewPresentationOptions = {}
     focusRect,
     timeMs: t,
     actors: renderActors,
+    ...(renderGroundMarkers.length ? { groundMarkers: renderGroundMarkers } : {}),
     projectiles: projectileViews(s.world, s.defs),
     zones,
     walls,

@@ -4,10 +4,10 @@
 
 import type { Actor } from '../engine/sim/actor.js';
 import type { World } from '../engine/sim/world.js';
-import type { DefinitionSet } from '../engine/core/definitions.js';
+import type { AbilityDef, DefinitionSet } from '../engine/core/definitions.js';
 import type { MapRect } from '../engine/core/map.js';
 import { isEnemyCombatKind } from '../engine/core/types.js';
-import { heroAbilityBindingForActor } from '../engine/core/hero_abilities.js';
+import { heroAbilityAccess, heroAbilityBindingForActor, type HeroAbilityTrigger } from '../engine/core/hero_abilities.js';
 import { abilityCooldownReadyAt, abilityCooldownRemaining } from '../engine/sim/abilities.js';
 import { DODGE_COOLDOWN_MS, dodgeCooldownRemaining } from '../engine/sim/dodge.js';
 import { resolveHeroAbilityDef } from '../engine/sim/hero-elements.js';
@@ -32,16 +32,31 @@ export interface PlayerStatusView {
   remainingMs: number;
 }
 
+export type PlayerAbilityIcon = 'melee' | 'projectile' | 'area' | 'support' | 'summon' | 'control' | 'basic';
+
 export interface PlayerPassiveView {
   id: string;
   label: string;
   level: number;
+  /** Auto-cast abilities share this panel but retain their own radial cooldown. */
+  kind?: 'passive' | 'auto-cast';
+  icon?: PlayerAbilityIcon;
+  color?: number;
+  description?: string;
+  details?: string[];
+  cooldown?: PlayerCooldownView;
 }
 
 export interface PlayerCooldownView {
   id: string;
   label: string;
   kind: 'ability' | 'dodge';
+  /** Icon and description are presentation metadata; no gameplay rules live here. */
+  icon?: PlayerAbilityIcon;
+  color?: number;
+  description?: string;
+  details?: string[];
+  level?: number;
   /** Absolute canonical ready-at timestamp, where one exists. */
   readyAtMs: number;
   /** Duration used only to draw the radial fraction. */
@@ -116,12 +131,15 @@ function statusLabel(id: string): string {
 }
 
 function abilityLabel(source: PlayerHudSource, abilityId: string, fallback: string): string {
-  return heroAbilityBindingForActor(source.defs, source.player, abilityId)?.name ?? fallback;
+  return heroAbilityBindingForActor(source.defs, source.player, abilityId)?.name ?? fallback.replace(/_/g, ' ');
 }
 
 interface CooldownCandidate {
   id: string;
   label: string;
+  slot: 'basic' | 'short' | 'ultimate' | 'skill';
+  level?: number;
+  trigger?: HeroAbilityTrigger;
   triggerReadyAtMs?: number;
   triggerDurationMs?: number;
 }
@@ -142,13 +160,16 @@ function cooldownCandidates(source: PlayerHudSource): CooldownCandidate[] {
   };
 
   const basicId = heroClass ? HERO_BASIC_ABILITY_IDS_BY_CLASS[heroClass] : undefined;
-  if (basicId) add({ id: basicId, label: abilityLabel(source, basicId, basicId) });
+  if (basicId) add({ id: basicId, label: abilityLabel(source, basicId, basicId), slot: 'basic', level: 1 });
   for (const ability of progression?.abilities ?? []) {
     // Passive rules are shown through the kit/class text, not as fake cooldown buttons.
     if (ability.slot === 'passive') continue;
     add({
       id: ability.id,
       label: abilityLabel(source, ability.id, ability.id),
+      slot: ability.slot,
+      level: ability.effectiveLevel,
+      trigger: heroAbilityBindingForActor(defs, player, ability.id)?.trigger,
       triggerReadyAtMs: player.components.heroAbilities?.triggerCooldowns?.[ability.id],
       triggerDurationMs: heroAbilityBindingForActor(defs, player, ability.id)?.trigger?.cooldownMs,
     });
@@ -159,7 +180,10 @@ function cooldownCandidates(source: PlayerHudSource): CooldownCandidate[] {
     if (!abilityId) continue;
     add({
       id: abilityId,
-      label: `${skill.id}·${skill.level}`,
+      label: abilityLabel(source, abilityId, skill.id),
+      slot: 'skill',
+      level: skill.level,
+      trigger: ownedSkillTrigger(defs, player, skill.id)?.level.trigger,
       triggerReadyAtMs: player.components.skillset?.triggerCooldowns?.[skill.id],
       triggerDurationMs: ownedSkillTrigger(defs, player, skill.id)?.level.trigger?.cooldownMs,
     });
@@ -167,44 +191,76 @@ function cooldownCandidates(source: PlayerHudSource): CooldownCandidate[] {
   // Legacy field actors do not necessarily have a broad-class component.
   if (!heroClass) {
     for (const id of ['slash', 'arc_bolt']) {
-      if (defs.abilities.has(id)) add({ id, label: id });
+      if (defs.abilities.has(id)) add({ id, label: id, slot: 'basic', level: 1 });
     }
   }
   return [...candidates.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function cooldownViewForCandidate(
+  source: PlayerHudSource,
+  candidate: CooldownCandidate,
+  nowMs: number,
+): PlayerCooldownView | undefined {
+  const { player, defs } = source;
+  // A design binding is not a live combat ability. In particular, never fall
+  // back to a same-id enemy definition just to display a cooldown button.
+  const binding = heroAbilityBindingForActor(defs, player, candidate.id);
+  if (binding?.combat === false) return undefined;
+  // Passive skills have their own always-on access rules and are shown in the
+  // passive panel. Active short/ultimate bindings must still be unlocked.
+  if (binding && binding.slot !== 'passive') {
+    const access = heroAbilityAccess(defs, player, candidate.id);
+    if (access && !access.allowed) return undefined;
+  }
+  const definition = resolveHeroAbilityDef(defs, player, candidate.id);
+  if (!definition) return undefined;
+  const abilityReadyAtMs = abilityCooldownReadyAt(player, candidate.id) ?? 0;
+  const abilityRemainingMs = abilityCooldownRemaining(player, candidate.id, nowMs);
+  const triggerRemainingMs = Math.max(0, (candidate.triggerReadyAtMs ?? 0) - nowMs);
+  const remainingMs = Math.max(abilityRemainingMs, triggerRemainingMs);
+  const triggerOwnsCooldown = triggerRemainingMs > abilityRemainingMs;
+  const durationMs = triggerOwnsCooldown
+    ? candidate.triggerDurationMs ?? 0
+    : definition.cooldownMs ?? 0;
+  const presentation = passivePresentation(source, candidate.id, definition, candidate);
+  return {
+    id: candidate.id,
+    label: candidate.label,
+    kind: 'ability',
+    ...presentation,
+    ...(candidate.level !== undefined ? { level: candidate.level } : {}),
+    readyAtMs: Math.max(abilityReadyAtMs, candidate.triggerReadyAtMs ?? 0),
+    durationMs,
+    remainingMs,
+    progress: remainingMs <= 0 ? 1 : durationMs > 0 ? clamp01(1 - remainingMs / durationMs) : 0,
+  };
+}
+
+function isAutomaticCandidate(candidate: CooldownCandidate, definition: AbilityDef | undefined): boolean {
+  return candidate.slot !== 'basic' && Boolean(definition?.autoCast || candidate.trigger);
 }
 
 function cooldownViews(source: PlayerHudSource, nowMs: number): PlayerCooldownView[] {
   const { player, defs } = source;
   const views: PlayerCooldownView[] = [];
   for (const candidate of cooldownCandidates(source)) {
-    // A design binding is not a live combat ability. In particular, never fall
-    // back to a same-id enemy definition just to display a cooldown button.
-    if (heroAbilityBindingForActor(defs, player, candidate.id)?.combat === false) continue;
-    const definition = resolveHeroAbilityDef(defs, player, candidate.id);
-    if (!definition) continue;
-    const abilityReadyAtMs = abilityCooldownReadyAt(player, candidate.id) ?? 0;
-    const abilityRemainingMs = abilityCooldownRemaining(player, candidate.id, nowMs);
-    const triggerRemainingMs = Math.max(0, (candidate.triggerReadyAtMs ?? 0) - nowMs);
-    const remainingMs = Math.max(abilityRemainingMs, triggerRemainingMs);
-    const triggerOwnsCooldown = triggerRemainingMs > abilityRemainingMs;
-    const durationMs = triggerOwnsCooldown
-      ? candidate.triggerDurationMs ?? 0
-      : definition.cooldownMs ?? 0;
-    views.push({
-      id: candidate.id,
-      label: candidate.label,
-      kind: 'ability',
-      readyAtMs: Math.max(abilityReadyAtMs, candidate.triggerReadyAtMs ?? 0),
-      durationMs,
-      remainingMs,
-      progress: remainingMs <= 0 ? 1 : durationMs > 0 ? clamp01(1 - remainingMs / durationMs) : 0,
-    });
+    const view = cooldownViewForCandidate(source, candidate, nowMs);
+    if (!view) continue;
+    // Triggered skills and non-basic automatic abilities live in the passive/icon
+    // panel. Basic attack and dodge remain the explicit gameplay controls.
+    if (isAutomaticCandidate(candidate, resolveHeroAbilityDef(defs, player, candidate.id))) continue;
+    views.push(view);
   }
   const dodgeRemainingMs = dodgeCooldownRemaining(player, nowMs);
   views.push({
     id: 'dodge',
     label: 'DODGE',
     kind: 'dodge',
+    icon: 'control',
+    color: 0x38bdf8,
+    description: 'Короткое уклонение с неуязвимостью на каноническое время dodge.',
+    details: [`Перезарядка: ${formatDuration(DODGE_COOLDOWN_MS)}`],
     readyAtMs: player.components.dodge?.cooldownUntilMs ?? 0,
     durationMs: DODGE_COOLDOWN_MS,
     remainingMs: dodgeRemainingMs,
@@ -213,7 +269,111 @@ function cooldownViews(source: PlayerHudSource, nowMs: number): PlayerCooldownVi
   return views.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function passiveViews(source: PlayerHudSource): PlayerPassiveView[] {
+function formatDuration(milliseconds: number): string {
+  const seconds = Math.max(0, milliseconds) / 1000;
+  return `${Number(seconds.toFixed(2))}s`;
+}
+
+function triggerLabel(trigger: HeroAbilityTrigger | undefined): string {
+  if (!trigger) return 'автоматически';
+  if (trigger.allOf) return trigger.allOf.map((part) => triggerLabel(part)).join(' + ');
+  if (trigger.anyOf) return trigger.anyOf.map((part) => triggerLabel(part)).join(' или ');
+  const labels: Record<string, string> = {
+    always: 'при готовности', targetInRange: 'цель в досягаемости', hpBelow: 'HP ниже порога',
+    hpAbove: 'HP выше порога', targetHpBelow: 'HP цели ниже порога', statusActive: 'статус активен',
+    heroStatusActive: 'на герое статус', heroDebuffActive: 'на герое дебафф',
+    statusCountAtLeast: 'достаточно статусов', enemyCountAtLeast: 'достаточно врагов',
+    enemyCasting: 'враг кастует', heroTargeted: 'герой атакован', summonCount: 'количество призывов',
+    deadNearby: 'рядом труп', moving: 'в движении', notMoving: 'неподвижен',
+    dodgeActive: 'dodge активен', aligned: 'цели на одной линии',
+  };
+  let label = labels[trigger.when ?? 'always'] ?? trigger.when ?? 'автоматически';
+  if (trigger.threshold !== undefined) label += ` · ${Math.round(trigger.threshold * 100)}%`;
+  if (trigger.statusId) label += ` · ${trigger.statusId}`;
+  if (trigger.count !== undefined) label += ` · ×${trigger.count}`;
+  if (trigger.radius !== undefined) label += ` · радиус ${trigger.radius}`;
+  if (trigger.cooldownMs !== undefined) label += ` · ${formatDuration(trigger.cooldownMs)}`;
+  return label;
+}
+
+function abilityIcon(ability: AbilityDef | undefined): PlayerAbilityIcon {
+  if (!ability) return 'basic';
+  if (ability.healAmount || ability.cleanseStatusIds?.length || ability.selfStatusIds?.length) return 'support';
+  if (ability.summon?.length) return 'summon';
+  if (ability.pull || ability.appliesStatusIds?.some((id) => ['rooted', 'frozen', 'taunted', 'webbed', 'stunned'].includes(id))) return 'control';
+  if (ability.attackType === 'projectile') return 'projectile';
+  if ((ability.areaRadius ?? 0) > 0 || ability.targeting === 'point' || ability.areaOrigin === 'caster') return 'area';
+  if (ability.attackType === 'melee') return 'melee';
+  return 'basic';
+}
+
+function abilityColor(ability: AbilityDef | undefined, icon: PlayerAbilityIcon): number {
+  if (icon === 'support') return 0x4ade80;
+  if (icon === 'summon') return 0xc084fc;
+  if (icon === 'control') return 0x38bdf8;
+  if (ability?.element === 'ice') return 0x67e8f9;
+  if (ability?.element === 'fire') return 0xf97316;
+  if (ability?.element === 'lightning') return 0xfde047;
+  if (ability?.element === 'void' || ability?.damageType === 'cursed') return 0xa855f7;
+  if (ability?.damageType === 'physical') return 0xef4444;
+  if (ability?.damageType === 'magical') return 0x38bdf8;
+  return 0x93c5fd;
+}
+
+function abilityStatusLabel(source: PlayerHudSource, id: string): string {
+  const bindingName = heroAbilityBindingForActor(source.defs, source.player, id)?.name;
+  const status = source.defs.statuses.tryGet(id);
+  const kind = status?.kind ? ` · ${status.kind}` : '';
+  const duration = status?.durationMs !== undefined ? ` · ${formatDuration(status.durationMs)}` : '';
+  return `${bindingName ?? id.replace(/_/g, ' ')}${kind}${duration}`;
+}
+
+function abilityEffectDescription(source: PlayerHudSource, ability: AbilityDef | undefined): string {
+  if (!ability) return 'Эффект недоступен в текущем наборе.';
+  const effects: string[] = [];
+  if (ability.baseAmount > 0) {
+    effects.push(`урон ${ability.baseAmount} · ${ability.damageType}${ability.element ? ` / ${ability.element}` : ''}`);
+  }
+  if (ability.healAmount) effects.push(`лечение ${ability.healAmount}`);
+  if (ability.appliesStatusIds?.length) effects.push(`статусы: ${ability.appliesStatusIds.map((id) => abilityStatusLabel(source, id)).join(', ')}`);
+  if (ability.selfStatusIds?.length) effects.push(`баффы: ${ability.selfStatusIds.map((id) => abilityStatusLabel(source, id)).join(', ')}`);
+  if (ability.cleanseStatusIds?.length) effects.push(`снятие: ${ability.cleanseStatusIds.map((id) => abilityStatusLabel(source, id)).join(', ')}`);
+  if (ability.summon?.length) {
+    effects.push(`призыв: ${ability.summon.map((spec) => source.defs.actors.tryGet(spec.defId)?.name ?? spec.defId).join(', ')}`);
+  }
+  if (ability.knockback) effects.push('отбрасывание');
+  if (ability.pull) effects.push('притяжение');
+  if (effects.length) return effects.join(' · ');
+  const mechanic = heroAbilityBindingForActor(source.defs, source.player, ability.id)?.mechanic;
+  return mechanic ? `Механика: ${mechanic.replace(/_/g, ' ')}` : 'Автоматический эффект по canonical ability definition.';
+}
+
+function passivePresentation(
+  source: PlayerHudSource,
+  id: string,
+  ability: AbilityDef | undefined,
+  candidate?: CooldownCandidate,
+): Pick<PlayerPassiveView, 'icon' | 'color' | 'description' | 'details'> {
+  const { player, defs } = source;
+  const binding = heroAbilityBindingForActor(defs, player, id);
+  const icon = abilityIcon(ability);
+  const details: string[] = [];
+  if (ability?.cooldownMs !== undefined) details.push(`Перезарядка: ${formatDuration(ability.cooldownMs)}`);
+  if (ability && ability.baseAmount > 0) details.push(`Урон: ${ability.baseAmount} · ${ability.damageType}${ability.element ? ` / ${ability.element}` : ''}`);
+  if (ability?.range !== undefined) details.push(`Дальность: ${ability.range}`);
+  if (ability?.areaRadius !== undefined) details.push(`Радиус: ${ability.areaRadius}`);
+  const trigger = candidate?.trigger ?? binding?.trigger;
+  if (trigger) details.push(`Автокаст: ${triggerLabel(trigger)}`);
+  if (candidate?.level !== undefined) details.push(`Уровень: ${candidate.level}`);
+  return {
+    icon,
+    color: abilityColor(ability, icon),
+    description: ability ? abilityEffectDescription(source, ability) : binding?.mechanic?.replace(/_/g, ' ') ?? 'Пассивный эффект из owned kit.',
+    details,
+  };
+}
+
+function passiveViews(source: PlayerHudSource, nowMs: number): PlayerPassiveView[] {
   const { player, defs } = source;
   const views = new Map<string, PlayerPassiveView>();
   for (const ability of heroProgressionView(source)?.abilities ?? []) {
@@ -221,17 +381,42 @@ function passiveViews(source: PlayerHudSource): PlayerPassiveView[] {
     const binding = heroAbilityBindingForActor(defs, player, ability.id);
     // As with cooldowns, never present an unimplemented design binding as live.
     if (!binding || binding.combat === false) continue;
+    const definition = resolveHeroAbilityDef(defs, player, ability.id);
     views.set(ability.id, {
       id: ability.id,
       label: abilityLabel(source, ability.id, ability.id),
       level: ability.effectiveLevel,
+      kind: 'passive',
+      ...passivePresentation(source, ability.id, definition),
     });
   }
   // Owned skill passives carry their folded current-level modifiers in the
   // canonical skillset state. Automatic skills without passives stay out.
   for (const [id, state] of Object.entries(player.components.skillset?.skills ?? {})) {
     if (state.passive === undefined || views.has(id)) continue;
-    views.set(id, { id, label: id, level: state.level });
+    const definition = resolveHeroAbilityDef(defs, player, defs.skills.tryGet(id)?.abilityId ?? id);
+    views.set(id, {
+      id, label: id.replace(/_/g, ' '), level: state.level, kind: 'passive',
+      ...passivePresentation(source, id, definition),
+    });
+  }
+  // Non-basic automatic abilities are presented as icon passives, not text buttons.
+  for (const candidate of cooldownCandidates(source)) {
+    if (candidate.slot === 'basic') continue;
+    const definition = resolveHeroAbilityDef(defs, player, candidate.id);
+    if (!definition || !isAutomaticCandidate(candidate, definition)) continue;
+    const cooldown = cooldownViewForCandidate(source, candidate, nowMs);
+    if (!cooldown) continue;
+    const presentation = passivePresentation(source, candidate.id, definition, candidate);
+    const previous = views.get(candidate.id);
+    views.set(candidate.id, {
+      id: candidate.id,
+      label: previous && previous.label !== candidate.id ? previous.label : candidate.label,
+      level: previous?.level ?? candidate.level ?? 1,
+      ...presentation,
+      kind: 'auto-cast',
+      cooldown,
+    });
   }
   return [...views.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -275,7 +460,7 @@ function playerPanel(source: PlayerHudSource, nowMs: number): PlayerPanelView {
       speed: player.speed,
     },
     statuses,
-    passives: passiveViews(source),
+    passives: passiveViews(source, nowMs),
     cooldowns: cooldownViews(source, nowMs),
   };
 }

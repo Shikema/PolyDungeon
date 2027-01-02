@@ -8,6 +8,7 @@ import { activeAttacks, beatSpinElapsed, patternBeats } from '../engine/sim/boss
 import { abilityCastView } from '../engine/sim/abilities.js';
 import { skillsetView } from '../engine/sim/skillset.js';
 import { assemblyViewParts } from './assembly-view.js';
+import { applyEnemyViewPresentation } from './enemy-view.js';
 import { groundZoneView } from './ground-zone-view.js';
 import { actorStatusMetadata, formatHp } from './actor-label.js';
 import { projectileViews } from './projectile-view.js';
@@ -15,6 +16,7 @@ import { applyHeroAbilityFeedback } from './hero-ability-view.js';
 import { heroAscensionVisualParts } from './content/hero-classes.js';
 import { heroHudLines } from './hero-session.js';
 import { playerHudModel } from './player-hud.js';
+import { combatFeedbackViews } from './combat-feedback.js';
 import { fieldView, toViewZone } from './field-view.js';
 import { activeMapArena, hasLivingMapEnemies, type MapSession } from './map-session.js';
 import { chunkCellAt, loadedChunkCells } from '../engine/sim/chunks.js';
@@ -236,8 +238,9 @@ function runDoorViews(session: MapSession): ViewZone[] {
   });
 }
 
-function actorViews(session: MapSession, noFlashing = false): { actors: ViewActor[]; groundZones: ViewZone[] } {
+function actorViews(session: MapSession, noFlashing = false): { actors: ViewActor[]; groundMarkers: ViewActor[]; groundZones: ViewZone[] } {
   const actors: ViewActor[] = [];
+  const groundMarkers: ViewActor[] = [];
   const groundZones: ViewZone[] = [];
   const ordered = [...session.world.actors.values()].sort((a, b) => {
     if (a.id === session.player.id) return -1;
@@ -246,12 +249,9 @@ function actorViews(session: MapSession, noFlashing = false): { actors: ViewActo
   });
   for (const actor of ordered) {
     const actorZ = (actor.pos as { z?: number }).z ?? 0;
-    if (actor.id !== session.player.id) {
-      const ground = groundZoneView(actor, session.defs);
-      if (ground) {
-        if (actor.alive) groundZones.push({ ...ground, ...(Math.abs(actorZ) > 1e-7 ? { elevation: actorZ } : {}) });
-        continue;
-      }
+    const ground = actor.id !== session.player.id ? groundZoneView(actor, session.defs) : undefined;
+    if (ground && actor.alive) {
+      groundZones.push({ ...ground, ...(Math.abs(actorZ) > 1e-7 ? { elevation: actorZ } : {}) });
     }
     const view: ViewActor = {
       id: actor.id,
@@ -262,29 +262,45 @@ function actorViews(session: MapSession, noFlashing = false): { actors: ViewActo
       half: actor.radius,
       color: actor.id === session.player.id ? 0x3b82f6 : actorColor(actor),
       alive: actor.alive,
+      ...(ground ? { groundZone: true } : {}),
       ...(actorStatusMetadata(
         actor,
         actor.id === session.player.id ? undefined : session.defs.actors.tryGet(actor.defId),
         session.aiControllers.get(actor.id)?.aiProfile,
       ) ?? {}),
     };
-    const parts = assemblyViewParts(actor, session.defs, noFlashing ? 0 : session.world.timeMs);
-    const ascensionParts = heroAscensionVisualParts(actor);
-    if (parts || ascensionParts) view.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
+    applyEnemyViewPresentation(view, actor, session.defs, {
+      controller: session.aiControllers.get(actor.id),
+      armed: true,
+    });
     const cast = abilityCastView(actor, session.world.timeMs);
     if (cast) {
       view.cast = cast;
       view.pulse = noFlashing ? 0 : Math.sin(cast.progress * Math.PI) * 0.35;
+    } else if (view.patternCast && !noFlashing) {
+      view.pulse = Math.sin(view.patternCast.progress * Math.PI) * 0.25;
     }
+    const parts = assemblyViewParts(actor, session.defs, noFlashing ? 0 : session.world.timeMs, {
+      motion: view.motion,
+      cast: view.patternCast ?? view.cast,
+      noFlashing,
+    });
+    const ascensionParts = heroAscensionVisualParts(actor);
+    if (parts || ascensionParts) view.parts = [...(parts ?? []), ...(ascensionParts ?? [])];
     if (noFlashing) {
       delete view.heroFeedback;
       view.pulse = 0;
     } else {
-      applyHeroAbilityFeedback(view, actor, session.world.timeMs);
+      applyHeroAbilityFeedback(view, actor, session.world.timeMs, session.defs);
     }
-    actors.push(view);
+    if (view.groundZone) groundMarkers.push(view);
+    else actors.push(view);
   }
-  return { actors: actors.filter((actor) => actor.alive || actor.kind === 'player'), groundZones };
+  return {
+    actors: actors.filter((actor) => actor.alive || actor.kind === 'player'),
+    groundMarkers: groundMarkers.filter((actor) => actor.alive),
+    groundZones,
+  };
 }
 
 function pointInArea(pos: { x: number; y: number }, area: MapArea): boolean {
@@ -301,8 +317,10 @@ function arenaView(session: MapSession, options: ViewPresentationOptions = {}): 
   const arena = activeMapArena(session)!;
   const view = fieldView(arena, options);
   const elite = session.activeArenaId === 'elite';
+  const combatFeedback = combatFeedbackViews(session);
   return {
     ...view,
+    ...(combatFeedback.length ? { combatFeedback } : {}),
     labels: [
       { text: elite ? 'ELITE ARENA · NO BOSS PHASES' : 'BOSS ARENA', x: 14, y: -5, color: '#fbbf24', size: 1.1 },
       { text: 'BOSS COURT · STEP INSIDE TO ARM', x: BOSS_COURT.center.x, y: -15, color: '#fbbf24', size: 0.9 },
@@ -314,7 +332,7 @@ function arenaView(session: MapSession, options: ViewPresentationOptions = {}): 
 export function mapSessionView(session: MapSession, options: ViewPresentationOptions = {}): ViewState {
   const noFlashing = options.noFlashing === true;
   if (session.activeArenaId) return arenaView(session, options);
-  const { actors, groundZones } = actorViews(session, noFlashing);
+  const { actors, groundMarkers, groundZones } = actorViews(session, noFlashing);
   const visibleSegments = visibleMapSegments(session);
   const terrain = terrainCellViews(session);
   const zones = [
@@ -376,6 +394,7 @@ export function mapSessionView(session: MapSession, options: ViewPresentationOpt
     scene: session.run ? 'room' : 'map',
     ...(session.run ? { run: session.run } : {}),
   });
+  const combatFeedback = combatFeedbackViews(session);
   return {
     ...(noFlashing ? { noFlashing: true, flashing: 'no-flashing' as const } : {}),
     playerPanel: playerHud.panel,
@@ -384,6 +403,8 @@ export function mapSessionView(session: MapSession, options: ViewPresentationOpt
     focus: { x: session.player.pos.x, y: session.player.pos.y },
     timeMs: session.world.timeMs,
     actors,
+    ...(groundMarkers.length ? { groundMarkers } : {}),
+    ...(combatFeedback.length ? { combatFeedback } : {}),
     projectiles: projectileViews(session.world, session.defs),
     zones,
     ...(terrain ? { terrain } : {}),
