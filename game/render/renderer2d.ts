@@ -7,6 +7,9 @@ import type { EnemyPartDef } from '../../engine/core/assembly.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
 import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
 import type { ViewActor, ViewState, ViewZone } from '../view-state.js';
+import { visibleEnemyAbilityCues, type EnemyAbilityCue } from '../enemy-presentation.js';
+import { enemyAnimationPhase, enemyWholeActorMotion } from '../procedural-animation.js';
+import { feedbackEntries } from '../feedback-view.js';
 
 const COLORS: Record<string, string> = {
   danger: '#ef4444',
@@ -18,6 +21,16 @@ const COLORS: Record<string, string> = {
   portal: '#a78bfa',
   pit: '#020617',
 };
+
+function abilityCuesForActor(actor: ViewActor, timeMs: number) {
+  if (actor.kind === 'player') return [];
+  return visibleEnemyAbilityCues(actor.abilityCues, {
+    activeCueId: actor.activeCueId,
+    activePatternId: actor.patternCast?.patternId,
+    activeAbilityId: actor.patternCast?.abilityId ?? actor.cast?.abilityId,
+    timeMs,
+  });
+}
 
 export interface Renderer2D {
   resize(): void;
@@ -302,7 +315,10 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
     const width = part.size.x * scale * planarScale;
     const depth = part.size.y * scale * planarScale;
     ctx!.save();
-    ctx!.translate(wx(actor.x + part.offset.x * planarScale), wy(actor.y + part.offset.y * planarScale));
+    ctx!.translate(
+      wx(actor.x + part.offset.x * planarScale),
+      wy(actor.y + part.offset.y * planarScale) - ((actor.z ?? 0) + part.offset.z) * scale * 0.24,
+    );
     ctx!.rotate(((part.rotationYDeg ?? 0) * Math.PI) / 180);
     ctx!.fillStyle = `#${color.toString(16).padStart(6, '0')}`;
     ctx!.globalAlpha = actor.alive ? 1 : 0.3;
@@ -326,6 +342,113 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.stroke();
     }
     ctx!.restore();
+  }
+
+  /** Screen-space anchor shared by bodies, HP bars and ability sigils. */
+  function actorHpBarAnchor(actor: ViewActor, noFlashing: boolean, timeMs: number): { x: number; y: number } {
+    const pulse = actor.alive && !noFlashing ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
+    const planarScale = actor.alive ? 1 + pulse * 0.18 : 0.5;
+    const cast = actor.patternCast ?? actor.cast;
+    const whole = actor.alive && (actor.motion || cast)
+      ? enemyWholeActorMotion(actor.motion, cast, timeMs, noFlashing, enemyAnimationPhase(actor.id))
+      : undefined;
+    const elevation = (actor.z ?? 0) * scale * 0.24;
+    if (actor.groundZone) {
+      const radius = Math.max(3, Math.min(12, actor.half * scale * 0.5));
+      return {
+        x: wx(actor.x + (whole?.offset.x ?? 0)),
+        y: wy(actor.y + (whole?.offset.y ?? 0)) - elevation - (whole?.offset.z ?? 0) * scale * 0.24 - radius,
+      };
+    }
+    if (actor.parts && actor.parts.length > 0) {
+      const top = Math.min(...actor.parts.map((part) => {
+        const depth = part.size.y * scale * planarScale;
+        const centerY = wy(actor.y + part.offset.y * planarScale)
+          - ((actor.z ?? 0) + part.offset.z) * scale * 0.24;
+        return centerY - depth / 2;
+      }));
+      return { x: wx(actor.x + (whole?.offset.x ?? 0) * planarScale), y: top };
+    }
+    if (whole) {
+      const size = actor.half * 2 * scale * planarScale;
+      const height = size * whole.scale.y;
+      const centerY = wy(actor.y + whole.offset.y) - elevation - whole.offset.z * scale * 0.24;
+      return { x: wx(actor.x + whole.offset.x), y: centerY - height / 2 };
+    }
+    const modelRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
+    return { x: wx(actor.x), y: wy(actor.y) - modelRadius - elevation };
+  }
+
+  function drawAbilityCue(
+    actor: ViewActor,
+    cue: EnemyAbilityCue,
+    index: number,
+    count: number,
+    noFlashing: boolean,
+    timeMs: number,
+    anchor: { x: number; y: number },
+  ): void {
+    const size = Math.max(3, Math.min(7, actor.half * scale * 0.48));
+    const phase = enemyAnimationPhase(actor.id) + index;
+    const bob = noFlashing ? 0 : Math.sin(timeMs / 300 + phase) * 1.5;
+    const x = anchor.x + (index - (count - 1) / 2) * size * 2.25;
+    const y = anchor.y - 18 + bob;
+    const color = `#${cue.color.toString(16).padStart(6, '0')}`;
+    ctx!.save();
+    ctx!.translate(x, y);
+    ctx!.rotate(noFlashing ? 0 : Math.sin(timeMs / 500 + phase) * 0.12);
+    ctx!.fillStyle = color;
+    ctx!.strokeStyle = 'rgba(2, 6, 23, 0.9)';
+    ctx!.lineWidth = 1.5;
+    ctx!.globalAlpha = 0.96;
+    ctx!.beginPath();
+    if (cue.shape === 'shard') {
+      ctx!.moveTo(0, -size);
+      ctx!.lineTo(size * 0.75, size * 0.75);
+      ctx!.lineTo(-size * 0.75, size * 0.75);
+      ctx!.closePath();
+    } else if (cue.shape === 'wing') {
+      ctx!.moveTo(0, 0);
+      ctx!.lineTo(-size, -size * 0.65);
+      ctx!.lineTo(-size * 0.25, size * 0.55);
+      ctx!.lineTo(0, 0);
+      ctx!.lineTo(size, -size * 0.65);
+      ctx!.lineTo(size * 0.25, size * 0.55);
+      ctx!.closePath();
+    } else if (cue.shape === 'shell' || cue.shape === 'capsule') {
+      ctx!.ellipse(0, 0, size * (cue.shape === 'capsule' ? 0.65 : 1), size * 0.8, 0, 0, Math.PI * 2);
+    } else {
+      ctx!.moveTo(0, -size);
+      ctx!.lineTo(size, 0);
+      ctx!.lineTo(0, size);
+      ctx!.lineTo(-size, 0);
+      ctx!.closePath();
+    }
+    ctx!.fill();
+    ctx!.stroke();
+    ctx!.restore();
+    if (index === 0 && (actor.cast || actor.patternCast)) {
+      // The active sigil gets a circular cast pulse, never a text label over the icon.
+      ctx!.save();
+      ctx!.translate(x, y);
+      ctx!.strokeStyle = color;
+      ctx!.lineWidth = 1.5;
+      ctx!.globalAlpha = noFlashing ? 0.65 : 0.45 + Math.sin(timeMs / 90) * 0.2;
+      ctx!.beginPath();
+      ctx!.arc(0, 0, size + 3 + (noFlashing ? 0 : Math.sin(timeMs / 120) * 1.5), 0, Math.PI * 2);
+      ctx!.stroke();
+      ctx!.restore();
+    }
+  }
+
+  function drawAbilityCues(view: ViewState): void {
+    const noFlashing = isViewNoFlashing(view);
+    for (const actor of [...view.actors, ...(view.groundMarkers ?? [])]) {
+      if (!actor.alive) continue;
+      const cues = abilityCuesForActor(actor, noFlashing ? 0 : view.timeMs);
+      const anchor = actorHpBarAnchor(actor, noFlashing, view.timeMs);
+      cues.forEach((cue, index) => drawAbilityCue(actor, cue, index, cues.length, noFlashing, view.timeMs, anchor));
+    }
   }
 
   function drawTargetRings(view: ViewState): void {
@@ -353,6 +476,90 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       ctx!.stroke();
     }
     ctx!.restore();
+  }
+
+  /** Post-pipeline hit/death attribution is deliberately visual, never textual. */
+  function drawCombatFeedback(view: ViewState): void {
+    const entries = feedbackEntries(view);
+    if (entries.length === 0) return;
+    const noFlashing = isViewNoFlashing(view);
+    for (const feedback of entries) {
+      const progress = Math.max(0, Math.min(1, feedback.progress));
+      const alpha = noFlashing ? 0.65 : Math.max(0, 1 - progress);
+      const color = `#${feedback.color.toString(16).padStart(6, '0')}`;
+      const elevation = (feedback.z ?? 0) * scale * 0.24;
+      const x = wx(feedback.x);
+      const y = wy(feedback.y) - elevation;
+      const sourceX = feedback.sourceX === undefined ? undefined : wx(feedback.sourceX);
+      const sourceY = feedback.sourceY === undefined ? undefined : wy(feedback.sourceY) - (feedback.sourceZ ?? 0) * scale * 0.24;
+      ctx!.save();
+      if (sourceX !== undefined && sourceY !== undefined) {
+        ctx!.globalAlpha = alpha * (feedback.lethal ? 0.65 : 0.3);
+        ctx!.strokeStyle = color;
+        ctx!.lineWidth = feedback.lethal ? 2 : 1;
+        ctx!.setLineDash?.(feedback.lethal ? [] : [4, 4]);
+        ctx!.beginPath();
+        ctx!.moveTo(sourceX, sourceY);
+        ctx!.lineTo(x, y);
+        ctx!.stroke();
+        ctx!.setLineDash?.([]);
+      }
+      const radius = noFlashing
+        ? feedback.lethal ? 15 : 8
+        : feedback.lethal ? 10 + progress * 25 : 5 + progress * 13;
+      ctx!.globalAlpha = alpha;
+      ctx!.strokeStyle = color;
+      ctx!.fillStyle = color;
+      ctx!.lineWidth = feedback.lethal ? 2.5 : 1.5;
+      ctx!.beginPath();
+      ctx!.arc(x, y, radius, 0, Math.PI * 2);
+      ctx!.stroke();
+      if (feedback.lethal || feedback.eventKind === 'execute' || feedback.eventKind === 'counterattack') {
+        ctx!.beginPath();
+        ctx!.moveTo(x - radius * 0.45, y - radius * 0.45);
+        ctx!.lineTo(x + radius * 0.45, y + radius * 0.45);
+        ctx!.moveTo(x + radius * 0.45, y - radius * 0.45);
+        ctx!.lineTo(x - radius * 0.45, y + radius * 0.45);
+        ctx!.stroke();
+      } else if (feedback.abilityKind === 'support') {
+        ctx!.beginPath();
+        ctx!.moveTo(x - radius * 0.45, y);
+        ctx!.lineTo(x + radius * 0.45, y);
+        ctx!.moveTo(x, y - radius * 0.45);
+        ctx!.lineTo(x, y + radius * 0.45);
+        ctx!.stroke();
+      } else if (feedback.abilityKind === 'summon') {
+        ctx!.beginPath();
+        ctx!.moveTo(x, y - radius * 0.5);
+        ctx!.lineTo(x + radius * 0.5, y);
+        ctx!.lineTo(x, y + radius * 0.5);
+        ctx!.lineTo(x - radius * 0.5, y);
+        ctx!.closePath();
+        ctx!.stroke();
+      } else if (feedback.abilityKind === 'melee') {
+        ctx!.beginPath();
+        ctx!.moveTo(x - radius * 0.45, y + radius * 0.35);
+        ctx!.lineTo(x + radius * 0.45, y - radius * 0.35);
+        ctx!.stroke();
+      } else if (feedback.abilityKind === 'projectile' && sourceX !== undefined && sourceY !== undefined) {
+        const angle = Math.atan2(y - sourceY, x - sourceX);
+        ctx!.beginPath();
+        ctx!.moveTo(x - Math.cos(angle) * radius * 0.6, y - Math.sin(angle) * radius * 0.6);
+        ctx!.lineTo(x + Math.cos(angle) * radius * 0.6, y + Math.sin(angle) * radius * 0.6);
+        ctx!.stroke();
+      } else if (feedback.abilityKind === 'area') {
+        ctx!.globalAlpha = alpha * 0.55;
+        ctx!.beginPath();
+        ctx!.arc(x, y, radius * 0.55, 0, Math.PI * 2);
+        ctx!.stroke();
+      } else {
+        ctx!.globalAlpha = alpha * 0.8;
+        ctx!.beginPath();
+        ctx!.arc(x, y, Math.max(1.5, radius * 0.18), 0, Math.PI * 2);
+        ctx!.fill();
+      }
+      ctx!.restore();
+    }
   }
 
   function drawProjectiles(view: ViewState): void {
@@ -383,10 +590,9 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       if (!isActorHpBarViewActor(actor)) continue;
       const ratio = actorHpBarRatio(actor);
       if (ratio === undefined) continue;
-      const centerX = wx(actor.x);
-      const modelRadius = Math.max(3, (actor.half * 1.8 + 0.25) * scale);
-      const elevation = (actor.z ?? 0) * scale * 0.24;
-      const y = wy(actor.y) - modelRadius - elevation - 8;
+      const anchor = actorHpBarAnchor(actor, isViewNoFlashing(view), view.timeMs);
+      const centerX = anchor.x;
+      const y = anchor.y - 8;
       const width = Math.max(18, Math.min(64, actor.half * 3.2 * scale));
       const height = Math.max(2, Math.min(4, scale * 0.12));
       const left = centerX - width / 2;
@@ -476,8 +682,13 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       // Dead enemies stay in simulation state, but must not become persistent gray
       // miniatures on the map. The dead player remains visible behind the death overlay.
       if (!a.alive && a.kind !== 'player') continue;
+      if (a.groundZone) continue;
       const pulse = a.alive && !noFlashing ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
+      const cast = a.patternCast ?? a.cast;
+      const whole = a.alive && (a.motion || cast)
+        ? enemyWholeActorMotion(a.motion, cast, view.timeMs, noFlashing, enemyAnimationPhase(a.id))
+        : undefined;
       if (a.parts && a.parts.length > 0) {
         const parts = [...a.parts].sort((left, right) => left.offset.z - right.offset.z);
         for (const part of parts) drawAssemblyPart(a, part, planarScale);
@@ -487,14 +698,35 @@ export function createRenderer2D(canvas: HTMLCanvasElement): Renderer2D {
       const s = a.half * 2 * scale * planarScale;
       ctx!.fillStyle = col;
       ctx!.globalAlpha = a.alive ? 1 : 0.3;
-      ctx!.fillRect(wx(a.x) - s / 2, wy(a.y) - s / 2, s, s);
-      if (a.alive) {
-        ctx!.strokeStyle = 'rgba(255,255,255,0.65)';
-        ctx!.lineWidth = 2;
-        ctx!.strokeRect(wx(a.x) - s / 2, wy(a.y) - s / 2, s, s);
+      if (!whole) {
+        const elevation = (a.z ?? 0) * scale * 0.24;
+        ctx!.fillRect(wx(a.x) - s / 2, wy(a.y) - elevation - s / 2, s, s);
+        if (a.alive) {
+          ctx!.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx!.lineWidth = 2;
+          ctx!.strokeRect(wx(a.x) - s / 2, wy(a.y) - elevation - s / 2, s, s);
+        }
+      } else {
+        const width = s * whole.scale.x;
+        const height = s * whole.scale.y;
+        ctx!.save();
+        ctx!.translate(
+          wx(a.x + whole.offset.x),
+          wy(a.y + whole.offset.y) - ((a.z ?? 0) + whole.offset.z) * scale * 0.24,
+        );
+        ctx!.rotate((whole.rotationYDeg * Math.PI) / 180);
+        ctx!.fillRect(-width / 2, -height / 2, width, height);
+        if (a.alive) {
+          ctx!.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx!.lineWidth = 2;
+          ctx!.strokeRect(-width / 2, -height / 2, width, height);
+        }
+        ctx!.restore();
       }
       ctx!.globalAlpha = 1;
     }
+    drawCombatFeedback(view);
+    drawAbilityCues(view);
     drawProjectiles(view);
     drawActorHpBars(view);
   }

@@ -2,7 +2,7 @@
 // read here directly; every value comes from ViewState.playerPanel/minimap.
 
 import type { ViewState } from './view-state.js';
-import type { MinimapView, PlayerCooldownView, PlayerStatusView } from './player-hud.js';
+import type { MinimapView, PlayerCooldownView, PlayerPassiveView, PlayerAbilityIcon, PlayerStatusView } from './player-hud.js';
 
 export interface PlayerHudUI {
   update(view: ViewState): void;
@@ -30,22 +30,105 @@ function statusIcon(document: Document, status: PlayerStatusView): HTMLElement {
   return icon;
 }
 
-function cooldownItem(document: Document, cooldown: PlayerCooldownView): HTMLElement {
-  const item = document.createElement('div');
+function cooldownItem(document: Document, cooldown: PlayerCooldownView): HTMLButtonElement {
+  const item = document.createElement('button');
+  item.type = 'button';
   item.className = 'cooldown-item';
   item.dataset.abilityId = cooldown.id;
-  item.title = cooldown.label;
-  const ring = document.createElement('div');
+  item.title = `${cooldown.label}${cooldown.description ? ` · ${cooldown.description}` : ''}`;
+  item.setAttribute('aria-label', `${cooldown.label}. ${cooldown.description ?? ''}`);
+  item.addEventListener('click', () => showAbilityDescription(document, cooldown));
+  const ring = document.createElement('span');
   ring.className = 'cooldown-ring';
-  const label = document.createElement('span');
-  label.textContent = cooldown.label;
-  ring.appendChild(label);
+  ring.append(abilityIconSvg(document, cooldown.icon ?? 'basic', cooldown.color));
   const meta = document.createElement('small');
+  meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'READY';
   item.append(ring, meta);
   return item;
 }
 
-function drawMinimap(canvas: HTMLCanvasElement, map: MinimapView): void {
+export const ABILITY_ICON_PATHS: Record<PlayerAbilityIcon, string> = {
+  melee: 'M3 21 20 4l1 1L4 22zM14 3l7 7-3 3-7-7z',
+  projectile: 'M3 11h12l-4-4 2-2 8 7-8 7-2-2 4-4H3z',
+  area: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14z',
+  support: 'M9 2h6v7h7v6h-7v7H9v-7H2V9h7z',
+  summon: 'M12 2 22 12 12 22 2 12zM12 6l-4 6 4 6 4-6z',
+  control: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12z',
+  basic: 'M12 2 22 12 12 22 2 12z',
+};
+
+function abilityIconSvg(
+  document: Document,
+  icon: PlayerAbilityIcon = 'basic',
+  color: number = 0x93c5fd,
+): SVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg') as SVGElement;
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.dataset.abilityIcon = icon;
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path') as SVGPathElement;
+  path.setAttribute('d', ABILITY_ICON_PATHS[icon]);
+  path.setAttribute('fill', `#${color.toString(16).padStart(6, '0')}`);
+  svg.append(path);
+  return svg;
+}
+
+function showAbilityDescription(
+  document: Document,
+  ability: PlayerPassiveView | PlayerCooldownView,
+): void {
+  const popup = document.getElementById('ability-description');
+  const content = document.getElementById('ability-description-content');
+  if (!popup || !content) return;
+  const title = document.createElement('h2');
+  title.id = 'ability-description-title';
+  title.textContent = ability.label;
+  const description = document.createElement('p');
+  description.textContent = ability.description ?? 'Описание недоступно.';
+  content.replaceChildren(title, description);
+  if (ability.details?.length) {
+    const list = document.createElement('ul');
+    for (const detail of ability.details) {
+      const item = document.createElement('li');
+      item.textContent = detail;
+      list.append(item);
+    }
+    content.append(list);
+  }
+  popup.hidden = false;
+}
+
+function passiveItem(document: Document, passive: PlayerPassiveView): HTMLButtonElement {
+  const item = document.createElement('button');
+  item.type = 'button';
+  item.className = `passive-item ${passive.kind === 'auto-cast' ? 'auto-cast' : 'passive'}`;
+  item.dataset.passiveId = passive.id;
+  item.dataset.passiveKind = passive.kind ?? 'passive';
+  item.dataset.abilityId = passive.id;
+  item.title = `${passive.label}${passive.description ? ` · ${passive.description}` : ''}`;
+  item.setAttribute('aria-label', `${passive.label}. ${passive.description ?? ''}`);
+  item.addEventListener('click', () => showAbilityDescription(document, passive));
+  let ring: HTMLElement | undefined;
+  if (passive.cooldown) {
+    ring = document.createElement('span');
+    ring.className = 'cooldown-ring passive-ring';
+    ring.append(abilityIconSvg(document, passive.icon ?? 'basic', passive.color));
+    item.append(ring);
+  } else {
+    const icon = document.createElement('span');
+    icon.className = 'passive-icon';
+    icon.append(abilityIconSvg(document, passive.icon ?? 'basic', passive.color));
+    item.append(icon);
+  }
+  const meta = document.createElement('small');
+  meta.textContent = passive.cooldown
+    ? passive.cooldown.remainingMs > 0 ? formatSeconds(passive.cooldown.remainingMs) : 'READY'
+    : `×${passive.level}`;
+  item.append(meta);
+  return item;
+}
+
+export function drawMinimap(canvas: HTMLCanvasElement, map: MinimapView): void {
   const context = canvas.getContext('2d');
   if (!context) return;
   const width = canvas.width;
@@ -59,7 +142,8 @@ function drawMinimap(canvas: HTMLCanvasElement, map: MinimapView): void {
   const offsetY = (height - worldHeight * scale) / 2;
   const point = (x: number, y: number): { x: number; y: number } => ({
     x: offsetX + (x - bounds.minX) * scale,
-    y: offsetY + (bounds.maxY - y) * scale,
+    // Match the scene renderer: positive world Y is downward on screen.
+    y: offsetY + (y - bounds.minY) * scale,
   });
 
   context.clearRect(0, 0, width, height);
@@ -93,7 +177,7 @@ function drawMinimap(canvas: HTMLCanvasElement, map: MinimapView): void {
   const player = point(map.player.x, map.player.y);
   const facingLength = Math.hypot(map.player.facing.x, map.player.facing.y);
   const fx = facingLength > 1e-9 ? map.player.facing.x / facingLength : 1;
-  const fy = facingLength > 1e-9 ? -map.player.facing.y / facingLength : 0;
+  const fy = facingLength > 1e-9 ? map.player.facing.y / facingLength : 0;
   context.strokeStyle = '#93c5fd';
   context.fillStyle = '#3b82f6';
   context.lineWidth = 2;
@@ -119,6 +203,13 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
   let passiveSignature = '';
   const statusParts = new Map<string, { icon: HTMLElement; meta: HTMLElement }>();
   const cooldownParts = new Map<string, { ring: HTMLElement; meta: HTMLElement; item: HTMLElement }>();
+  const passiveParts = new Map<string, { ring?: HTMLElement; meta?: HTMLElement; item: HTMLButtonElement }>();
+  const descriptionPopup = document.getElementById('ability-description');
+  const closeDescription = (): void => { if (descriptionPopup) descriptionPopup.hidden = true; };
+  document.getElementById('ability-description-close')?.addEventListener('click', closeDescription);
+  descriptionPopup?.addEventListener('click', (event) => {
+    if (event.target === descriptionPopup) closeDescription();
+  });
 
   return {
     update(view: ViewState): void {
@@ -144,20 +235,27 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
       text(document, 'minimap-objective', map.objective);
       if (hpFill) hpFill.style.width = `${panel.hpRatio * 100}%`;
 
-      const nextPassiveSignature = panel.passives.map((passive) => `${passive.id}:${passive.label}:${passive.level}`).join('|');
+      const nextPassiveSignature = panel.passives.map((passive) => `${passive.id}:${passive.label}:${passive.level}:${passive.kind}:${passive.icon}:${passive.color}`).join('|');
       if (passivesRoot && nextPassiveSignature !== passiveSignature) {
         passiveSignature = nextPassiveSignature;
-        passivesRoot.replaceChildren(...panel.passives.map((passive) => {
-          const item = document.createElement('span');
-          item.className = 'passive-item';
-          item.dataset.passiveId = passive.id;
-          const label = document.createElement('b');
-          label.textContent = passive.label;
-          const level = document.createElement('small');
-          level.textContent = `×${passive.level}`;
-          item.append(label, level);
+        passiveParts.clear();
+        const items = panel.passives.map((passive) => {
+          const item = passiveItem(document, passive);
+          const ring = item.querySelector('.cooldown-ring') as HTMLElement | null;
+          const meta = item.querySelector('small') as HTMLElement | null;
+          passiveParts.set(passive.id, { ...(ring ? { ring } : {}), ...(meta ? { meta } : {}), item });
           return item;
-        }));
+        });
+        passivesRoot.replaceChildren(...items);
+      }
+      for (const passive of panel.passives) {
+        const parts = passiveParts.get(passive.id);
+        if (!parts?.ring || !parts.meta || !passive.cooldown) continue;
+        const cooldown = passive.cooldown;
+        parts.ring.style.setProperty('--cooldown-deg', `${cooldown.progress * 360}deg`);
+        parts.meta.textContent = cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'READY';
+        parts.item.classList.toggle('ready', cooldown.remainingMs <= 0);
+        parts.item.setAttribute('aria-label', `${passive.label}: ${cooldown.remainingMs > 0 ? formatSeconds(cooldown.remainingMs) : 'ready'}. ${passive.description ?? ''}`);
       }
 
       const nextStatusSignature = panel.statuses.map((status) => `${status.id}:${status.stacks}`).join('|');
@@ -179,7 +277,7 @@ export function createPlayerHudUI(document: Document = globalThis.document): Pla
         parts.icon.title = `${status.label} · ×${status.stacks} · ${formatSeconds(status.remainingMs)}`;
       }
 
-      const nextCooldownSignature = panel.cooldowns.map((cooldown) => `${cooldown.id}:${cooldown.label}`).join('|');
+      const nextCooldownSignature = panel.cooldowns.map((cooldown) => `${cooldown.id}:${cooldown.label}:${cooldown.icon}:${cooldown.color}`).join('|');
       if (cooldownRoot && nextCooldownSignature !== cooldownSignature) {
         cooldownSignature = nextCooldownSignature;
         cooldownParts.clear();

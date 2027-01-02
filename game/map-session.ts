@@ -108,6 +108,7 @@ import {
   recordMapSessionDeath,
   type DeathCombatObservation,
 } from './death-log.js';
+import { clearCombatFeedback, recordCombatFeedback } from './combat-feedback.js';
 import { createBossArena, createEliteArena, stepField, type FieldSession } from './field.js';
 import {
   BOSS_ARENA_SPAWN,
@@ -377,7 +378,10 @@ const sessionObservers = new WeakMap<MapSession, MapPipelineObserver>();
 export function ensureMapSessionObservation(session: MapSession): void {
   let observer = sessionObservers.get(session);
   if (!observer) {
-    observer = (observation) => recordMapSessionDeath(session, observation);
+    observer = (observation) => {
+      recordCombatFeedback(session, observation);
+      recordMapSessionDeath(session, observation);
+    };
     sessionObservers.set(session, observer);
   }
   instrumentBossStagger(session.pipe, (world) => {
@@ -759,6 +763,7 @@ function clearPlayerIntents(sim: Simulation, playerId: string): void {
 }
 
 function activateArena(session: MapSession, id: MapArenaId, field: FieldSession): void {
+  clearCombatFeedback(session);
   const player = session.player;
   instrumentMapPipeline(field.pipe, session.heroUnlocks);
   session.main.playerPos = clonePosition(player.pos);
@@ -817,6 +822,7 @@ export function enterMapArena(session: MapSession, id: MapArenaId): void {
 export function leaveMapArena(session: MapSession): void {
   const id = session.activeArenaId;
   if (!id) return;
+  clearCombatFeedback(session);
   const field = session.arenas.get(id);
   if (!field) throw new Error(`leaveMapArena: missing '${id}' arena`);
   session.main.attackCooldownMs = field.attackCooldownMs;

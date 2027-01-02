@@ -15,7 +15,13 @@ import { createProceduralMeshGeometry } from './procedural-mesh.js';
 import { actorHpBarColor, actorHpBarRatio } from '../actor-label.js';
 import { isActorHpBarViewActor, isTargetViewActor, isViewNoFlashing } from '../view-state.js';
 import type { ViewActor, ViewLabel, ViewState, ViewTerrainCell, ViewZone } from '../view-state.js';
+import { visibleEnemyAbilityCues } from '../enemy-presentation.js';
+import {
+  enemyAnimationPhase,
+  enemyWholeActorMotion,
+} from '../procedural-animation.js';
 import { buildTerrainGeometries } from './terrain-geometry.js';
+import { feedbackEntries } from '../feedback-view.js';
 import { CAMERA_DISTANCE_DEFAULT, cameraOffset, sanitizeCameraDistance } from './camera-settings.js';
 import {
   createPitVisual,
@@ -362,15 +368,50 @@ function makeLabelSprite(label: LabelDescriptor): THREE.Sprite {
   return sprite;
 }
 
-function actorHpBarTop(actor: ViewActor, noFlashing = false): number {
-  // Keep the bar above the same pulsing model used by the actor renderer.
+interface ActorAnchor {
+  /** Three.js world coordinates: x, vertical y, planar z. */
+  x: number;
+  y: number;
+  z: number;
+}
+
+function actorHpBarAnchor(actor: ViewActor, noFlashing = false, timeMs = 0): ActorAnchor {
+  // Keep bars and sigils above the same pulsing/moving model used by the actor renderer.
   const pulse = actor.alive && !noFlashing ? Math.max(0, Math.min(1, actor.pulse ?? 0)) : 0;
+  const planarScale = actor.alive ? 1 + pulse * 0.18 : 0.5;
   const verticalScale = actor.alive ? 1 + pulse * 0.18 : 0.12;
+  const cast = actor.patternCast ?? actor.cast;
+  const hasEnemyMotion = actor.motion !== undefined || cast !== undefined;
+  const whole = hasEnemyMotion
+    ? enemyWholeActorMotion(actor.motion, actor.alive ? cast : undefined, timeMs, noFlashing, enemyAnimationPhase(actor.id))
+    : undefined;
+  const offsetX = whole?.offset.x ?? 0;
+  const offsetY = whole?.offset.y ?? 0;
+  if (actor.groundZone) {
+    return { x: actor.x + offsetX, y: (actor.z ?? 0) + 0.2 + (whole?.offset.z ?? 0), z: actor.y + offsetY };
+  }
   if (actor.parts && actor.parts.length > 0) {
-    return Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2)) * verticalScale;
+    // Assembly adapters have already applied whole-actor motion to part offsets/sizes.
+    const top = Math.max(...actor.parts.map((part) => part.offset.z + part.size.z / 2)) * verticalScale;
+    return {
+      x: actor.x + offsetX * planarScale,
+      y: (actor.z ?? 0) + top,
+      z: actor.y + offsetY * planarScale,
+    };
   }
   const baseHeight = actor.kind === 'boss' ? 1.6 : actor.kind === 'elite' ? 1.2 : actor.kind === 'player' ? 0.8 : 0.7;
-  return baseHeight * verticalScale;
+  const top = baseHeight * verticalScale * (whole?.scale.z ?? 1) + (whole?.offset.z ?? 0);
+  return { x: actor.x + offsetX, y: (actor.z ?? 0) + top, z: actor.y + offsetY };
+}
+
+function abilityCuesForActor(actor: ViewActor, timeMs: number) {
+  if (actor.kind === 'player') return [];
+  return visibleEnemyAbilityCues(actor.abilityCues, {
+    activeCueId: actor.activeCueId,
+    activePatternId: actor.patternCast?.patternId,
+    activeAbilityId: actor.patternCast?.abilityId ?? actor.cast?.abilityId,
+    timeMs,
+  });
 }
 
 export type RendererQualityProfile = 'normal' | 'low';
@@ -522,6 +563,9 @@ export function createRenderer3D(
   };
   interface PartPool { mesh: THREE.InstancedMesh; capacity: number }
   const partPools = new Map<PartGeometryKey, PartPool>();
+  // Cues use unlit color so elemental/team readability does not depend on scene lighting.
+  const cueMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const cuePools = new Map<PartGeometryKey, PartPool>();
   const partGeometryKeys: readonly PartGeometryKey[] = [
     'box', 'sphere', 'cylinder', 'cone', 'capsule', 'faceted', 'wing', 'shell', 'shard',
   ];
@@ -570,11 +614,37 @@ export function createRenderer3D(
     scene.add(next);
   }
 
+  function ensureCueCapacity(key: PartGeometryKey, n: number): void {
+    if (n <= 0) return;
+    let pool = cuePools.get(key);
+    if (!pool) {
+      let initialCapacity = 16;
+      while (initialCapacity < n) initialCapacity *= 2;
+      const mesh = new THREE.InstancedMesh(partGeometries[key], cueMaterial, initialCapacity);
+      configureInstancedMesh(mesh);
+      pool = { mesh, capacity: initialCapacity };
+      cuePools.set(key, pool);
+      scene.add(mesh);
+      return;
+    }
+    if (n <= pool.capacity) return;
+    while (pool.capacity < n) pool.capacity *= 2;
+    const next = new THREE.InstancedMesh(partGeometries[key], cueMaterial, pool.capacity);
+    configureInstancedMesh(next);
+    scene.remove(pool.mesh);
+    pool.mesh.dispose();
+    pool.mesh = next;
+    scene.add(next);
+  }
+
   const tmpMatrix = new THREE.Matrix4();
   const tmpColor = new THREE.Color();
   const tmpPosition = new THREE.Vector3();
   const tmpQuaternion = new THREE.Quaternion();
   const tmpScale = new THREE.Vector3();
+  const cueRight = new THREE.Vector3();
+  const cueUp = new THREE.Vector3();
+  const cueProjection = new THREE.Vector3();
   const upAxis = new THREE.Vector3(0, 1, 0);
 
   // Neutral ground rings make targets readable over both dark floors and colored zones.
@@ -595,6 +665,37 @@ export function createRenderer3D(
       ring.visible = false;
       scene.add(ring);
       targetRings.push(ring);
+    }
+  }
+
+  // A small bounded pool shows post-pipeline hit/death attribution without adding
+  // gameplay objects or retaining renderer state in the canonical world.
+  const combatRings: THREE.Mesh[] = [];
+  const combatLines: THREE.Line[] = [];
+  function ensureCombatFeedbackCapacity(n: number): void {
+    while (combatRings.length < n) {
+      const ringMaterial = new THREE.MeshBasicMaterial({
+        color: 0xffffff, transparent: true, opacity: 0.8, side: THREE.DoubleSide,
+        depthTest: false, depthWrite: false,
+      });
+      const ring = new THREE.Mesh(targetRingGeometry, ringMaterial);
+      ring.rotation.x = -Math.PI / 2;
+      ring.renderOrder = 60;
+      ring.visible = false;
+      scene.add(ring);
+      combatRings.push(ring);
+
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+      const lineMaterial = new THREE.LineBasicMaterial({
+        color: 0xffffff, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false,
+      });
+      const line = new THREE.Line(geometry, lineMaterial);
+      line.renderOrder = 61;
+      line.visible = false;
+      line.frustumCulled = false;
+      scene.add(line);
+      combatLines.push(line);
     }
   }
 
@@ -670,12 +771,13 @@ export function createRenderer3D(
       if (!isActorHpBarViewActor(actor)) continue;
       const ratio = actorHpBarRatio(actor);
       if (ratio === undefined) continue;
-      actorHpBarModelTop.set(actor.x, (actor.z ?? 0) + actorHpBarTop(actor, view.noFlashing === true || view.flashing === 'no-flashing'), actor.y);
+      const anchor = actorHpBarAnchor(actor, view.noFlashing === true || view.flashing === 'no-flashing', view.timeMs);
+      actorHpBarModelTop.set(anchor.x, anchor.y, anchor.z);
       const ppu = Math.max(1, pixelsPerWorld(actorHpBarModelTop));
       const width = barWidthPx / ppu;
       const height = barHeightPx / ppu;
       const centerY = actorHpBarModelTop.y + (barGapPx + barHeightPx / 2) / ppu;
-      tmpPosition.set(actor.x, centerY, actor.y);
+      tmpPosition.set(anchor.x, centerY, anchor.z);
       tmpScale.set(width, height, 1);
       tmpMatrix.compose(tmpPosition, camera.quaternion, tmpScale);
       actorHpBarBackground.setMatrixAt(index, tmpMatrix);
@@ -952,6 +1054,37 @@ export function createRenderer3D(
     return qualityProfile;
   }
 
+  function drawCombatFeedback(view: ViewState, noFlashing: boolean): void {
+    const entries = feedbackEntries(view);
+    ensureCombatFeedbackCapacity(entries.length);
+    for (const ring of combatRings) ring.visible = false;
+    for (const line of combatLines) line.visible = false;
+    entries.forEach((feedback, index) => {
+      const progress = Math.max(0, Math.min(1, feedback.progress));
+      const ring = combatRings[index];
+      const radius = noFlashing
+        ? feedback.lethal ? 1.15 : 0.65
+        : feedback.lethal ? 0.55 + progress * 1.5 : 0.35 + progress * 0.8;
+      ring.visible = true;
+      ring.position.set(feedback.x, (feedback.z ?? 0) + 0.18, feedback.y);
+      ring.scale.set(radius, radius, 1);
+      const ringMaterial = ring.material as THREE.MeshBasicMaterial;
+      ringMaterial.color.setHex(feedback.color);
+      ringMaterial.opacity = noFlashing ? 0.65 : Math.max(0, (1 - progress) * (feedback.lethal ? 0.95 : 0.7));
+
+      if (feedback.sourceX === undefined || feedback.sourceY === undefined) return;
+      const line = combatLines[index];
+      const positions = line.geometry.getAttribute('position') as THREE.BufferAttribute;
+      positions.setXYZ(0, feedback.sourceX, (feedback.sourceZ ?? 0) + 0.22, feedback.sourceY);
+      positions.setXYZ(1, feedback.x, (feedback.z ?? 0) + 0.22, feedback.y);
+      positions.needsUpdate = true;
+      line.visible = true;
+      const lineMaterial = line.material as THREE.LineBasicMaterial;
+      lineMaterial.color.setHex(feedback.color);
+      lineMaterial.opacity = noFlashing ? 0.55 : Math.max(0, (1 - progress) * (feedback.lethal ? 0.8 : 0.35));
+    });
+  }
+
   function render(view: ViewState): void {
     const noFlashing = isViewNoFlashing(view);
     const chunkTerrain = view.terrain !== undefined;
@@ -991,17 +1124,28 @@ export function createRenderer3D(
 
     // ---- Actors ----
     const partCounts = emptyPartGeometryCounts();
-    for (const actor of view.actors) {
-      for (const part of actor.parts ?? []) partCounts[part.proceduralMesh ?? part.shape]++;
+    const cueCounts = emptyPartGeometryCounts();
+    const cueActors = [...view.actors, ...(view.groundMarkers ?? [])];
+    for (const actor of cueActors) {
+      if (!actor.alive && actor.kind !== 'player') continue;
+      if (!actor.groundZone) {
+        for (const part of actor.parts ?? []) partCounts[part.proceduralMesh ?? part.shape]++;
+      }
+      for (const cue of abilityCuesForActor(actor, noFlashing ? 0 : view.timeMs)) cueCounts[cue.shape]++;
     }
-    for (const key of partGeometryKeys) ensurePartCapacity(key, partCounts[key]);
+    for (const key of partGeometryKeys) {
+      ensurePartCapacity(key, partCounts[key]);
+      ensureCueCapacity(key, cueCounts[key]);
+    }
     ensureCapacity(Math.max(1, view.actors.length));
     const partIndices = emptyPartGeometryCounts();
+    const cueIndices = emptyPartGeometryCounts();
     let i = 0;
     for (const a of view.actors) {
       // Dead enemies are simulation history, not permanent map clutter. Keep a dead
       // player visible behind the death overlay, but do not draw gray enemy corpses.
       if (!a.alive && a.kind !== 'player') continue;
+      if (a.groundZone) continue;
       const pulse = a.alive && !noFlashing ? Math.max(0, Math.min(1, a.pulse ?? 0)) : 0;
       const planarScale = a.alive ? 1 + pulse * 0.18 : 0.5;
       const verticalScale = a.alive ? 1 + pulse * 0.18 : 0.12;
@@ -1027,11 +1171,60 @@ export function createRenderer3D(
       const baseHeight = isBoss ? 1.6 : a.kind === 'elite' ? 1.2
         : a.kind === 'player' ? 0.8 + (noFlashing ? 0 : Math.sin(view.timeMs / 180) * 0.06) : 0.7;
       const height = a.alive ? baseHeight * (1 + pulse * 0.18) : 0.08;
-      tmpMatrix.makeScale(a.half * 2, height, a.half * 2);
-      tmpMatrix.setPosition(a.x, (a.z ?? 0) + height / 2, a.y);
+      const cast = a.patternCast ?? a.cast;
+      const whole = a.alive && (a.motion || cast)
+        ? enemyWholeActorMotion(a.motion, cast, view.timeMs, noFlashing, enemyAnimationPhase(a.id))
+        : undefined;
+      const motionScaleX = whole?.scale.x ?? 1;
+      const motionScaleY = whole?.scale.y ?? 1;
+      const motionScaleZ = whole?.scale.z ?? 1;
+      tmpPosition.set(
+        a.x + (whole?.offset.x ?? 0),
+        (a.z ?? 0) + height / 2 * motionScaleZ + (whole?.offset.z ?? 0),
+        a.y + (whole?.offset.y ?? 0),
+      );
+      tmpQuaternion.setFromAxisAngle(upAxis, -((whole?.rotationYDeg ?? 0) * Math.PI) / 180);
+      tmpScale.set(a.half * 2 * planarScale * motionScaleX, height * motionScaleZ, a.half * 2 * planarScale * motionScaleY);
+      tmpMatrix.compose(tmpPosition, tmpQuaternion, tmpScale);
       cubeMesh.setMatrixAt(i, tmpMatrix);
       cubeMesh.setColorAt(i, tmpColor.setHex(a.alive ? a.color : 0x475569));
       i++;
+    }
+
+    // Ability sigils use separate unlit pools and screen-aligned placement. The view
+    // contains the full kit; the compact renderer rotates non-active cues for bosses.
+    cueRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    cueUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    camera.updateMatrixWorld();
+    const compactCues = window.innerWidth < 600;
+    const cueSizePx = compactCues ? 22 : 28;
+    const cueGapPx = compactCues ? 18 : 22;
+    for (const a of cueActors) {
+      if (!a.alive && a.kind !== 'player') continue;
+      const cues = abilityCuesForActor(a, noFlashing ? 0 : view.timeMs);
+      const anchor = actorHpBarAnchor(a, noFlashing, view.timeMs);
+      tmpPosition.set(anchor.x, anchor.y, anchor.z);
+      const cueDepth = Math.max(0.1, -cueProjection.copy(tmpPosition).applyMatrix4(camera.matrixWorldInverse).z);
+      const cuePixelsPerWorld = (window.innerHeight / 2)
+        / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * cueDepth);
+      const size = Math.max(0.08, cueSizePx / cuePixelsPerWorld);
+      for (let cueIndex = 0; cueIndex < cues.length; cueIndex += 1) {
+        const cue = cues[cueIndex];
+        const geometryKey = cue.shape;
+        const index = cueIndices[geometryKey]++;
+        const active = cueIndex === 0 && (a.cast || a.patternCast);
+        const castPulse = active && !noFlashing ? 1 + Math.sin((a.patternCast ?? a.cast)!.progress * Math.PI) * 0.22 : 1;
+        const bobPx = noFlashing ? 0 : Math.sin(view.timeMs / 300 + enemyAnimationPhase(a.id) + cueIndex) * 2;
+        tmpPosition.set(anchor.x, anchor.y, anchor.z);
+        tmpPosition.addScaledVector(cueRight, (cueIndex - (cues.length - 1) / 2) * size * 1.35);
+        tmpPosition.addScaledVector(cueUp, (cueGapPx + cueSizePx / 2 + bobPx) / cuePixelsPerWorld);
+        tmpQuaternion.copy(camera.quaternion);
+        tmpScale.set(size * castPulse, size * castPulse, size * castPulse);
+        tmpMatrix.compose(tmpPosition, tmpQuaternion, tmpScale);
+        const mesh = cuePools.get(geometryKey)!.mesh;
+        mesh.setMatrixAt(index, tmpMatrix);
+        mesh.setColorAt(index, tmpColor.setHex(cue.color));
+      }
     }
     cubeMesh.count = i;
     cubeMesh.instanceMatrix.needsUpdate = true;
@@ -1040,6 +1233,13 @@ export function createRenderer3D(
       const pool = partPools.get(key);
       if (!pool) continue;
       pool.mesh.count = partIndices[key];
+      pool.mesh.instanceMatrix.needsUpdate = true;
+      if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
+    }
+    for (const key of partGeometryKeys) {
+      const pool = cuePools.get(key);
+      if (!pool) continue;
+      pool.mesh.count = cueIndices[key];
       pool.mesh.instanceMatrix.needsUpdate = true;
       if (pool.mesh.instanceColor) pool.mesh.instanceColor.needsUpdate = true;
     }
@@ -1169,6 +1369,7 @@ export function createRenderer3D(
     syncPitVisuals(terrainPits, view.timeMs, noFlashing);
     for (; ci < circles.length; ci++) circles[ci].group.visible = false;
     for (; ri < rects.length; ri++) rects[ri].group.visible = false;
+    drawCombatFeedback(view, noFlashing);
 
     if (qualityProfile === 'normal') {
       labelGroup.visible = true;
@@ -1219,6 +1420,17 @@ export function createRenderer3D(
       targetRingGeometry.dispose();
       for (const ring of targetRings) (ring.material as THREE.Material).dispose();
       targetRings.length = 0;
+      for (const ring of combatRings) {
+        scene.remove(ring);
+        (ring.material as THREE.Material).dispose();
+      }
+      combatRings.length = 0;
+      for (const line of combatLines) {
+        scene.remove(line);
+        line.geometry.dispose();
+        (line.material as THREE.Material).dispose();
+      }
+      combatLines.length = 0;
       apron.geometry.dispose();
       (apron.material as THREE.Material).dispose();
       wallGeo.dispose();
@@ -1229,6 +1441,9 @@ export function createRenderer3D(
       cubeGeo.dispose();
       for (const pool of partPools.values()) pool.mesh.dispose();
       partPools.clear();
+      for (const pool of cuePools.values()) pool.mesh.dispose();
+      cuePools.clear();
+      cueMaterial.dispose();
       for (const geometry of Object.values(partGeometries)) geometry.dispose();
       cubeMat.dispose();
       renderer.dispose();

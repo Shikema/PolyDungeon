@@ -186,13 +186,39 @@ try {
       minimapLeft: minimap?.left ?? 0,
       passives: document.querySelectorAll('#player-passives .passive-item').length,
       dps: document.getElementById('player-dps')?.textContent ?? '',
-      buttons: document.querySelectorAll('#player-hud button').length,
+      buttons: [...document.querySelectorAll('#player-hud button')].map((button) => ({
+        ability: button.getAttribute('data-ability-id') ?? button.getAttribute('data-passive-id'),
+        ringText: button.querySelector('.cooldown-ring')?.textContent?.trim() ?? '',
+        svg: !!button.querySelector('svg'),
+      })),
       legacyDisplay: getComputedStyle(document.querySelector('.hud')).display,
     };
   });
   ok(oldHudLayout.heroLeft < oldHudLayout.minimapLeft && oldHudLayout.passives > 0
-    && oldHudLayout.dps === '—' && oldHudLayout.buttons === 0 && oldHudLayout.legacyDisplay === 'none',
-  'old-HUD-inspired panels replace the legacy HUD without adding gameplay buttons');
+    && oldHudLayout.dps === '—' && oldHudLayout.buttons.length > 0
+    && oldHudLayout.buttons.every((button) => button.ability && button.svg && button.ringText === '')
+    && oldHudLayout.legacyDisplay === 'none',
+  'old-HUD-inspired panels replace the legacy HUD with icon-only ability information buttons');
+
+  const abilityPopup = await page.evaluate(() => {
+    const read = () => ({
+      hidden: document.getElementById('ability-description')?.hidden,
+      title: document.getElementById('ability-description-title')?.textContent ?? '',
+      text: document.getElementById('ability-description-content')?.textContent ?? '',
+    });
+    document.querySelector('#player-passives .passive-item')?.click();
+    const passive = read();
+    document.getElementById('ability-description-close')?.click();
+    document.querySelector('#player-cooldowns .cooldown-item')?.click();
+    const cooldown = read();
+    document.getElementById('ability-description-close')?.click();
+    return { passive, cooldown };
+  });
+  ok(!abilityPopup.passive.hidden && !abilityPopup.cooldown.hidden
+    && abilityPopup.passive.title.length > 0 && abilityPopup.cooldown.title.length > 0
+    && abilityPopup.passive.text.length > abilityPopup.passive.title.length
+    && abilityPopup.cooldown.text.length > abilityPopup.cooldown.title.length,
+  'clicking passive and cooldown abilities opens their description popup');
 
   await page.setViewportSize({ width: 320, height: 568 });
   await page.waitForFunction(() => window.innerWidth === 320);
