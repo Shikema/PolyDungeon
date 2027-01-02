@@ -3,7 +3,7 @@
 // Every one of the 16 subclass kits has exactly one uniquely named boss and three
 // uniquely named ordinary mobs. Each mob casts one of that kit's two short abilities
 // or ultimate; the boss rotates all three. These are enemy-only combat adaptations:
-// player subclass bindings remain metadata-only outside the bounded Mage slice.
+// player subclass bindings remain metadata-only outside the bounded Mage and Warrior slices.
 // A kill of any of the four targets advances the same per-subclass counter. The two-kill threshold,
 // 70 HP mobs and 900 HP bosses are deliberately provisional playtest data.
 

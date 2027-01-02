@@ -31,7 +31,7 @@ import {
   SUBCLASS_ENEMY_ACTIVE_ABILITY_IDS,
 } from '../../game/content/subclass-enemy-content.js';
 
-test('enemy roster uses every active kit ability once with player combat scoped to the Mage slice', () => {
+test('enemy roster uses every active kit ability once with player combat scoped to the live slices', () => {
   const activeIds = HERO_KITS.flatMap((kit) => [kit.shortIds[0], kit.shortIds[1], kit.ultimateId]);
   assert.equal(SUBCLASS_ENEMY_ABILITIES.length, 48);
   assert.equal(new Set(SUBCLASS_ENEMY_ABILITIES.map((ability) => ability.id)).size, 48);
@@ -39,7 +39,13 @@ test('enemy roster uses every active kit ability once with player combat scoped 
     SUBCLASS_ENEMY_ABILITIES.map((ability) => ability.id).sort(),
     [...activeIds].sort(),
   );
-  const livePlayerIds = new Set(['mag_elements_bolt', 'mag_elements_nova', 'mag_elements_convergence']);
+  const livePlayerIds = new Set([
+    'mag_elements_bolt', 'mag_elements_nova', 'mag_elements_convergence',
+    'war_berserk_rend', 'war_berserk_ground_pound', 'war_berserk_red_storm',
+    'war_guard_shield_bash', 'war_guard_taunt', 'war_guard_last_stand',
+    'war_paladin_light_strike', 'war_paladin_cleanse', 'war_paladin_judgment',
+    'war_axe_return', 'war_axe_spin', 'war_axe_rain',
+  ]);
   for (const binding of HERO_ABILITY_DEFINITIONS) {
     assert.equal(binding.combat, livePlayerIds.has(binding.abilityId), binding.abilityId);
   }
@@ -266,19 +272,19 @@ test('summon and heal/cleanse adaptations use real world effects', () => {
 
 test('registering enemy abilities does not activate a selected player subclass', () => {
   const session = createMapSession(undefined, 45);
-  applyHeroClassToSession(session, 'warrior', 'war_berserk');
+  applyHeroClassToSession(session, 'rogue', 'rog_assassin');
   const hp = session.player.hp;
   // Remove progression as an additional gate so this assertion specifically proves
   // the metadata-only combat boundary, rather than the progression lock or allow-list.
   delete session.player.components.heroProgression;
-  const access = heroAbilityAccess(session.defs, session.player, 'war_berserk_rend');
+  const access = heroAbilityAccess(session.defs, session.player, 'rog_assassin_shadow_strike');
   assert.equal(access?.allowed, false);
   assert.match(access?.reason ?? '', /combat mechanics/);
-  const passiveAccess = heroAbilityAccess(session.defs, session.player, 'war_berserk_fury');
+  const passiveAccess = heroAbilityAccess(session.defs, session.player, 'rog_assassin_shadow');
   assert.equal(passiveAccess?.allowed, false);
   assert.match(passiveAccess?.reason ?? '', /passive/);
-  const result = requestAutoCast(session.world, session.defs, session.pipe, session.player.id, 'war_berserk_rend');
+  const result = requestAutoCast(session.world, session.defs, session.pipe, session.player.id, 'rog_assassin_shadow_strike');
   assert.equal(result.accepted, false);
   assert.equal(session.player.hp, hp);
-  assert.equal(session.player.components.abilities?.cooldowns?.war_berserk_rend, undefined);
+  assert.equal(session.player.components.abilities?.cooldowns?.rog_assassin_shadow_strike, undefined);
 });

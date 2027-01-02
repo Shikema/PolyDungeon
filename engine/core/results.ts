@@ -39,6 +39,9 @@ export interface HealResult {
   requested: number;
   healed: number;
   abilityId?: string;
+  /** Actual cumulative spend after this capped heal, folded for apply(). */
+  healingCapKey?: string;
+  healingCapSpent?: number;
 }
 
 export interface ExecuteResult {
@@ -78,6 +81,8 @@ export interface StatusResult {
    * consumes the stack buildup and applies this status (duration/modifiers folded here).
    */
   freeze?: { statusId: string; durationMs: number; modifiers?: StatusModifiers };
+  /** Optional pursuit-taunt marker folded from the status definition. */
+  taunt?: boolean;
   sourceId: string;
   abilityId?: string;
   attribution: { sourceId: string; abilityId?: string };

@@ -1,10 +1,9 @@
 // Subclass kit roster for the hero_abilities core.
 // There are intentionally no damage amounts or cooldown numbers on the bindings here.
 // `combat: false` keeps unimplemented subclass abilities out of the combat pipeline.
-// The bounded Mage -> Четыре стихии slice is the explicit exception: its three active
-// bindings use the separate hero-combat registry in hero-elements.ts. The four
-// broad-class basic attacks are separate live AbilityDefs and are not included in the
-// 64-subclass-ability count.
+// The bounded Mage and Warrior vertical slices are the explicit exceptions: their active
+// bindings use the separate hero-combat registry. The four broad-class basic attacks are
+// separate live AbilityDefs and are not included in the 64-subclass-ability count.
 
 import type { ActorDef } from '../../engine/core/definitions.js';
 import type {
@@ -30,12 +29,25 @@ interface AbilityDraft {
 const kitList: HeroKitDefinition[] = [];
 const abilityList: HeroAbilityDefinition[] = [];
 
-// The bounded Mage vertical slice is the only subclass roster with live combat
-// definitions. All other subclass bindings remain explicitly metadata-only.
+// The bounded Mage and Warrior vertical slices have live combat definitions.
+// Warrior passives are separate data-only rules with non-activatable bindings;
+// their twelve active casts are the only new automatic scheduler entries.
 const LIVE_SUBCLASS_ABILITY_IDS = new Set([
   'mag_elements_bolt',
   'mag_elements_nova',
   'mag_elements_convergence',
+  'war_berserk_rend',
+  'war_berserk_ground_pound',
+  'war_berserk_red_storm',
+  'war_guard_shield_bash',
+  'war_guard_taunt',
+  'war_guard_last_stand',
+  'war_paladin_light_strike',
+  'war_paladin_cleanse',
+  'war_paladin_judgment',
+  'war_axe_return',
+  'war_axe_spin',
+  'war_axe_rain',
 ]);
 
 function d(
@@ -118,7 +130,9 @@ function base(
 
 const always: HeroAbilityTrigger = { when: 'always' };
 const inRange: HeroAbilityTrigger = { when: 'targetInRange' };
-const group = (count: number): HeroAbilityTrigger => ({ when: 'enemyCountAtLeast', count });
+const group = (count: number, radius?: number): HeroAbilityTrigger => ({
+  when: 'enemyCountAtLeast', count, ...(radius !== undefined ? { radius } : {}),
+});
 const hpBelow = (threshold: number): HeroAbilityTrigger => ({ when: 'hpBelow', threshold });
 const hpAbove = (threshold: number): HeroAbilityTrigger => ({ when: 'hpAbove', threshold });
 const targetHpBelow = (threshold: number): HeroAbilityTrigger => ({ when: 'targetHpBelow', threshold });
@@ -135,11 +149,11 @@ const hasSummon: HeroAbilityTrigger = { when: 'summonCount', count: 1, compariso
 defineKit('war_berserk', 'warrior', 'Берсерк',
   d('war_berserk_fury', 'Кровавая ярость', 'passive', 'low_hp_outgoing_damage', always, { lifesteal: false }),
   [
-    d('war_berserk_rend', 'Рваный удар', 'short', 'melee_bleed', inRange, { statusId: 'bleeding' }),
-    d('war_berserk_ground_pound', 'Удар о землю', 'short', 'caster_area_knockback', group(2), { forcedMovement: 'knockback' }, 'point'),
+    d('war_berserk_rend', 'Рваный удар', 'short', 'melee_bleed', inRange, { statusId: 'war_bleeding' }),
+    d('war_berserk_ground_pound', 'Удар о землю', 'short', 'caster_area_knockback', group(2, 4), { forcedMovement: 'knockback' }, 'self'),
   ],
   d('war_berserk_red_storm', 'Красная буря', 'ultimate', 'bounded_area_pulses_bleed', {
-    anyOf: [group(2), hpBelow(0.25)],
+    anyOf: [group(2, 5), hpBelow(0.25)],
   }, { pulses: 'bounded', lifesteal: false, teleport: false }, 'self'),
 );
 
@@ -147,7 +161,7 @@ defineKit('war_guard', 'warrior', 'Страж',
   d('war_guard_stance', 'Неподвижная стена', 'passive', 'stationary_damage_reduction', { when: 'notMoving' }, { immunity: false }),
   [
     d('war_guard_shield_bash', 'Щитовой удар', 'short', 'melee_stun_self_shield', inRange, { bossStun: false, selfShield: true }),
-    d('war_guard_taunt', 'Провокация', 'short', 'enemy_casting_taunt_damage_reduction', { when: 'enemyCasting' }, { movement: false }),
+    d('war_guard_taunt', 'Провокация', 'short', 'enemy_casting_taunt_damage_reduction', { when: 'enemyCasting', radius: 6 }, { movement: false }),
   ],
   d('war_guard_last_stand', 'Последний рубеж', 'ultimate', 'defensive_zone_push_shield_cleanse', hpBelow(0.25), {
     invulnerability: false, untargetable: false, cleanseMovementBlock: true,
@@ -157,7 +171,7 @@ defineKit('war_guard', 'warrior', 'Страж',
 defineKit('war_paladin', 'warrior', 'Палладин',
   d('war_paladin_blessing', 'Благословенный огонь', 'passive', 'third_hit_holy_proc', always, { procEvery: 3 }),
   [
-    d('war_paladin_light_strike', 'Световой удар', 'short', 'melee_holy_blessed', inRange, { statusId: 'blessed' }),
+    d('war_paladin_light_strike', 'Световой удар', 'short', 'melee_holy_blessed', inRange, { statusId: 'war_blessed', target: 'self' }),
     d('war_paladin_cleanse', 'Очищение', 'short', 'cleanse_bounded_heal', { when: 'heroDebuffActive' }, { healingCap: 'per-encounter' }, 'self'),
   ],
   d('war_paladin_judgment', 'Суд Божий', 'ultimate', 'holy_area_cursed', {
@@ -169,9 +183,9 @@ defineKit('war_axe', 'warrior', 'Метатель топоров',
   d('war_axe_marksman', 'Меткая рука', 'passive', 'distance_projectile_damage', always, { lifesteal: false }),
   [
     d('war_axe_return', 'Возвращающийся топор', 'short', 'returning_piercing_axe', inRange, { aimingInput: false }),
-    d('war_axe_spin', 'Топорный разворот', 'short', 'melee_spin_knockback', group(2), { projectileFan: false }),
+    d('war_axe_spin', 'Топорный разворот', 'short', 'melee_spin_knockback', group(2, 4), { projectileFan: false }, 'self'),
   ],
-  d('war_axe_rain', 'Дождь топоров', 'ultimate', 'area_axe_rain_knockback', group(2), { areaLifesteal: false }, 'point'),
+  d('war_axe_rain', 'Дождь топоров', 'ultimate', 'area_axe_rain_knockback', group(2, 5), { areaLifesteal: false }, 'point'),
 );
 
 // ---------------------------------------------------------------------------

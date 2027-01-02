@@ -16,6 +16,9 @@ export interface DamageEvent {
   element?: Element;
   amount: number;
   abilityId?: string;
+  /** Optional swept-projectile identity and distance for distance-scaled mechanics. */
+  projectileId?: string;
+  projectileDistance?: number;
   /**
    * For `pure` damage only: the underlying damage type the ability would ordinarily
    * deal. Used to detect immune-target matchups (bonus-vs-immune instead of blocking).
@@ -50,6 +53,9 @@ export interface HealEvent {
   targetId: string;
   amount: number;
   abilityId?: string;
+  /** Optional per-encounter budget; key identifies the serializable spent counter. */
+  healingCap?: number;
+  healingCapKey?: string;
 }
 
 // Status application is ALWAYS explicit — element metadata never silently applies a status.

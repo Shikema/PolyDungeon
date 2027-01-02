@@ -37,6 +37,34 @@ function playerTargetIndexIsCurrent(world: World, index: PlayerTargetIndex): boo
   return true;
 }
 
+/** True when `from` has an active pursuit marker on this exact player. */
+export function isPursuitTarget(from: Actor, candidate: Actor): boolean {
+  return (from.components.statuses ?? []).some((status) =>
+    status.taunt === true && status.remainingMs > 0 && status.sourceId === candidate.id);
+}
+
+/** Select the active taunted player, or null when pursuit has expired. */
+export function tauntedLivingPlayer(
+  world: World,
+  from: Actor,
+  candidates: readonly Actor[] = [...world.actors.values()],
+): Actor | null {
+  const enemy = world.actors.get(from.id);
+  if (!enemy) return null;
+  let best: Actor | null = null;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    if (world.actors.get(candidate.id) !== candidate || !isAlive(candidate) || candidate.team !== 'player') continue;
+    if (!isPursuitTarget(enemy, candidate)) continue;
+    const distance = dist(from.pos, candidate.pos);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 /** Nearest living player from a per-pass index, retaining canonical map-order ties. */
 export function nearestLivingPlayerFromIndex(
   world: World,
@@ -45,6 +73,8 @@ export function nearestLivingPlayerFromIndex(
 ): Actor | null {
   // Revalidate cached players if a custom movement callback changes membership.
   if (!playerTargetIndexIsCurrent(world, index)) refreshPlayerTargetIndex(world, index);
+  const taunted = tauntedLivingPlayer(world, from, index.actors);
+  if (taunted) return taunted;
   let best: Actor | null = null;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const actor of index.actors) {
@@ -60,6 +90,9 @@ export function nearestLivingPlayerFromIndex(
 
 /** Nearest living player-team body, with deterministic map iteration tie-breaking. */
 export function nearestLivingPlayer(world: World, from: Actor): Actor | null {
+  const players = [...world.actors.values()].filter((actor) => actor.team === 'player');
+  const taunted = tauntedLivingPlayer(world, from, players);
+  if (taunted) return taunted;
   let best: Actor | null = null;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const actor of world.actors.values()) {

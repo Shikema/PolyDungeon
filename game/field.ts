@@ -17,6 +17,7 @@ import { instrumentBossStagger } from '../engine/sim/stagger.js';
 import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
 import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
+import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
@@ -37,6 +38,11 @@ import {
   HERO_ELEMENT_PROJECTILES,
   HERO_ELEMENT_STATUSES,
 } from './content/hero-elements.js';
+import {
+  HERO_WARRIOR_ABILITIES,
+  HERO_WARRIOR_PROJECTILES,
+  HERO_WARRIOR_STATUSES,
+} from './content/hero-warriors.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import {
   FIELD_ARENA,
@@ -119,10 +125,10 @@ export function createField(options: FieldOptions = {}): FieldSession {
   const elite = options.elite === true;
   const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
-  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES]) defs.statuses.register(s);
+  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES]) defs.statuses.register(s);
   for (const a of [...FIELD_ABILITIES, ...HERO_BASIC_ABILITIES]) defs.abilities.register(a);
-  for (const a of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(a);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES]) {
+  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES]) defs.heroCombatAbilities.register(a);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
@@ -258,6 +264,27 @@ function tickZones(s: FieldSession, dtMs: number): void {
   }
 }
 
+function opposingFieldTarget(s: FieldSession, candidate: Actor): boolean {
+  return candidate.team !== 'neutral' && candidate.team !== s.player.team;
+}
+
+/** One canonical, opposing scene pool for both hero scheduling and basic attacks. */
+function fieldTargetPool(s: FieldSession, bossEligible = s.fight.armed): Actor[] {
+  const pool = new Map<string, Actor>();
+  for (const candidate of s.targets) {
+    if (opposingFieldTarget(s, candidate) && s.world.actors.get(candidate.id) === candidate) {
+      pool.set(candidate.id, candidate);
+    }
+  }
+  if (s.fight.armed && s.world.summons) {
+    for (const instance of s.world.summons.byId.values()) {
+      const candidate = s.world.actors.get(instance.id);
+      if (candidate && opposingFieldTarget(s, candidate)) pool.set(candidate.id, candidate);
+    }
+  }
+  return [...pool.values()].filter((candidate) => candidate !== s.boss || bossEligible);
+}
+
 /** Automatic melee first; content-opted-in scenes fall back to automatic arc_bolt.
  * Both paths use requestAutoCast and their own runtime cooldowns. No ability button,
  * hotkey, or touch ability control is introduced. */
@@ -269,14 +296,7 @@ function autoAttack(s: FieldSession): boolean {
     player: s.player,
     attackCooldownMs: s.attackCooldownMs,
   };
-  const pool: Actor[] = [...s.targets];
-  if (s.fight.armed && s.world.summons) {
-    for (const inst of s.world.summons.byId.values()) {
-      const a = s.world.actors.get(inst.id);
-      if (a) pool.push(a);
-    }
-  }
-  const targetPool = pool.filter((candidate) => candidate !== s.boss || s.fight.armed);
+  const targetPool = fieldTargetPool(s);
   const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
     distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
 
@@ -307,9 +327,8 @@ function autoAttack(s: FieldSession): boolean {
   let ranged: Actor | null = null;
   let meleeDistance = Infinity;
   let rangedDistance = Infinity;
-  for (const t of pool) {
+  for (const t of targetPool) {
     if (!isAlive(t)) continue;
-    if (t === s.boss && !s.fight.armed) continue;
     const d = dist(s.player.pos, t.pos);
     if (d <= FIELD_PLAYER_ATTACK_RANGE + s.player.radius + t.radius && closer(t, melee, d, meleeDistance)) {
       melee = t;
@@ -341,6 +360,7 @@ function tickTrigger(s: FieldSession): void {
   } else if (!inside && s.fight.armed) {
     // Leash: the player stepped out — the boss forgets the fight and goes dormant.
     s.fight.armed = false;
+    resetHeroEncounterState(s.player);
     s.fight.justReset = true;
     s.fight.lavaLaid = false;
     s.dodge.wasInDanger = false;
@@ -398,6 +418,11 @@ function tickPerfectDodge(s: FieldSession): void {
 }
 
 export function stepField(s: FieldSession, commands: readonly InputCommand[]): void {
+  // Hero scheduling runs inside stepFixed, before the scene's basic-attack adapter.
+  // Capture the same eligible pool there, and keep a boss dormant if the player is
+  // already outside the court even though the previous step had armed the fight.
+  const bossEligible = s.fight.armed && isInBossCourt(s.player.pos.x, s.player.pos.y);
+  s.sim.heroTargetPool = fieldTargetPool(s, bossEligible).map((candidate) => candidate.id);
   enqueueCommands(s.sim, commands);
   stepFixed(s.sim, FIXED_STEP_MS);
   // Forced displacement (hooks/drags): resolved right after the movement step so the

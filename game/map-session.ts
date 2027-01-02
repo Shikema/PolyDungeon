@@ -50,6 +50,7 @@ import {
 } from '../engine/sim/chunks.js';
 import { acquireSkill } from '../engine/sim/skillset.js';
 import { rewardHeroEnemyKill } from '../engine/sim/hero-progression.js';
+import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import { createHeroUnlockTracker, type HeroUnlockTracker } from './hero-unlocks.js';
 import {
   SUBCLASS_UNLOCK_ACTOR_DEFS,
@@ -77,6 +78,11 @@ import {
   HERO_ELEMENT_PROJECTILES,
   HERO_ELEMENT_STATUSES,
 } from './content/hero-elements.js';
+import {
+  HERO_WARRIOR_ABILITIES,
+  HERO_WARRIOR_PROJECTILES,
+  HERO_WARRIOR_STATUSES,
+} from './content/hero-warriors.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
 import { tickMapDeformation } from './map-manual-deformation.js';
 import { tickStressRoom } from './stress-runtime.js';
@@ -239,14 +245,14 @@ export function respawnCanonicalMapActor(world: World, map: MapRuntime, actor: A
 
 function createMapDefinitions(): DefinitionSet {
   const defs = createDefinitionSet();
-  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES]) {
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES]) {
     defs.statuses.register(status);
   }
   for (const ability of [...MAP_ABILITIES, ...HERO_BASIC_ABILITIES, ...SUBCLASS_ENEMY_ABILITIES, ...SUBCLASS_ENEMY_HAZARD_ABILITIES]) {
     defs.abilities.register(ability);
   }
-  for (const ability of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(ability);
-  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) {
+  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES]) defs.heroCombatAbilities.register(ability);
+  for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...SUBCLASS_ENEMY_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
   for (const skill of SKILL_PROGRESSIONS) defs.skills.register(skill);
@@ -568,6 +574,20 @@ function tickMapAiControllers(session: MapSession): Set<string> {
   return busyAbilityActors;
 }
 
+/** Canonical opposing scene targets plus live opposing summons, deduplicated by id. */
+function mapSceneTargets(session: MapSession): Actor[] {
+  const pool = new Map<string, Actor>();
+  const opposing = (candidate: Actor) => candidate.team !== 'neutral' && candidate.team !== session.player.team;
+  for (const candidate of session.targets) {
+    if (opposing(candidate) && session.world.actors.get(candidate.id) === candidate) pool.set(candidate.id, candidate);
+  }
+  for (const instance of session.world.summons?.byId.values() ?? []) {
+    const candidate = session.world.actors.get(instance.id);
+    if (candidate && opposing(candidate)) pool.set(candidate.id, candidate);
+  }
+  return [...pool.values()];
+}
+
 function autoAttack(session: MapSession): boolean {
   const autoCast = {
     world: session.world,
@@ -579,6 +599,8 @@ function autoAttack(session: MapSession): boolean {
   const closer = (candidate: Actor, best: Actor | null, distance: number, bestDistance: number): boolean =>
     distance < bestDistance - 1e-9 || (best !== null && Math.abs(distance - bestDistance) <= 1e-9 && candidate.id < best.id);
 
+  const pool = mapSceneTargets(session);
+  const targetIds = pool.map((candidate) => candidate.id);
   const heroAbilityId = heroBasicAbilityId(session.player);
   if (heroAbilityId) {
     const definition = session.defs.abilities.tryGet(heroAbilityId);
@@ -586,8 +608,8 @@ function autoAttack(session: MapSession): boolean {
     const range = ranged ? FIELD_PLAYER_RANGED_RANGE : MAP_PLAYER_ATTACK_RANGE;
     let target: Actor | null = null;
     let targetDistance = Infinity;
-    for (const candidate of session.targets) {
-      if (!isAlive(candidate) || session.world.actors.get(candidate.id) !== candidate) continue;
+    for (const candidate of pool) {
+      if (!isAlive(candidate)) continue;
       const distance = dist(session.player.pos, candidate.pos);
       if (distance <= range + session.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
         target = candidate;
@@ -595,7 +617,7 @@ function autoAttack(session: MapSession): boolean {
       }
     }
     if (!target) return false;
-    const accepted = autoCastHeroBasic(autoCast, target.id, session.targets.map((candidate) => candidate.id));
+    const accepted = autoCastHeroBasic(autoCast, target.id, targetIds);
     session.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }
@@ -605,8 +627,8 @@ function autoAttack(session: MapSession): boolean {
   let ranged: Actor | null = null;
   let meleeDistance = Infinity;
   let rangedDistance = Infinity;
-  for (const target of session.targets) {
-    if (!isAlive(target) || session.world.actors.get(target.id) !== target) continue;
+  for (const target of pool) {
+    if (!isAlive(target)) continue;
     const distance = dist(session.player.pos, target.pos);
     if (distance <= MAP_PLAYER_ATTACK_RANGE + session.player.radius + target.radius && closer(target, melee, distance, meleeDistance)) {
       melee = target;
@@ -619,12 +641,12 @@ function autoAttack(session: MapSession): boolean {
   }
   if (melee) {
     if (session.attackCooldownMs > 0) return false;
-    const accepted = autoCastSlash(autoCast, melee.id, session.targets.map((target) => target.id));
+    const accepted = autoCastSlash(autoCast, melee.id, targetIds);
     session.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }
   return session.content.rangedAutoAttack && ranged !== null
-    ? autoCastArcBolt(autoCast, ranged.id, session.targets.map((target) => target.id))
+    ? autoCastArcBolt(autoCast, ranged.id, targetIds)
     : false;
 }
 
@@ -686,6 +708,7 @@ export function stepMapSession(session: MapSession, commands: readonly InputComm
     );
   }
   ensureCanonicalMapActors(session.main.world, session.main.map);
+  session.sim.heroTargetPool = mapSceneTargets(session).map((candidate) => candidate.id);
   enqueueCommands(session.sim, commands);
   const mapEvents = stepMapFixed(session.sim, session.main.map, FIXED_STEP_MS);
   resolveMapEvents(session, mapEvents);
@@ -731,6 +754,7 @@ function activateArena(session: MapSession, id: MapArenaId, field: FieldSession)
   removeActor(session.main.world, player.id);
   session.main.map.actors.delete(player.id);
   cancelDodge(player);
+  resetHeroEncounterState(player);
   clearPulls(session.main.world);
   clearKnockbacks(session.main.world);
   clearProjectiles(session.main.world);
@@ -785,6 +809,7 @@ export function leaveMapArena(session: MapSession): void {
   if (!field) throw new Error(`leaveMapArena: missing '${id}' arena`);
   session.main.attackCooldownMs = field.attackCooldownMs;
   removeActor(field.world, session.player.id);
+  resetHeroEncounterState(session.player);
   clearPlayerIntents(field.sim, session.player.id);
   session.player.pos = clonePosition(session.main.playerPos);
   respawnCanonicalMapActor(session.main.world, session.main.map, session.player);

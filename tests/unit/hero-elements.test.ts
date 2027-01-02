@@ -21,6 +21,11 @@ import {
   HERO_ELEMENT_PROJECTILES,
   HERO_ELEMENT_STATUSES,
 } from '../../game/content/hero-elements.js';
+import {
+  HERO_WARRIOR_ABILITIES,
+  HERO_WARRIOR_PROJECTILES,
+  HERO_WARRIOR_STATUSES,
+} from '../../game/content/hero-warriors.js';
 import { MAP_COMBAT_STATUSES } from '../../game/content/map.js';
 import { SUBCLASS_ENEMY_STATUSES } from '../../game/content/subclass-enemy-content.js';
 import { mapSessionFromJSON, mapSessionToJSON } from '../../game/map-persistence.js';
@@ -37,12 +42,12 @@ interface Runtime {
 
 function makeRuntime(activeIds: readonly string[] = ['mag_elements_bolt']): Runtime {
   const defs = createDefinitionSet();
-  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES]) {
+  for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES]) {
     defs.statuses.register(status);
   }
   for (const ability of HERO_BASIC_ABILITIES) defs.abilities.register(ability);
-  for (const ability of HERO_ELEMENT_ABILITIES) defs.heroCombatAbilities.register(ability);
-  for (const projectile of [...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES]) defs.projectiles.register(projectile);
+  for (const ability of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES]) defs.heroCombatAbilities.register(ability);
+  for (const projectile of [...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES]) defs.projectiles.register(projectile);
   defs.heroKits = HERO_KITS;
   defs.heroAbilities = HERO_ALL_ABILITY_DEFINITIONS;
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);

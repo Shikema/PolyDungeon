@@ -40,7 +40,10 @@ function makeRuntime(): {
 } {
   const defs = createDefinitionSet();
   defs.heroKits = HERO_KITS;
-  defs.heroAbilities = HERO_ALL_ABILITY_DEFINITIONS;
+  // Structural scheduler fixtures keep Warrior bindings metadata-only. Live Warrior
+  // content is exercised through the real map/field definition factories instead.
+  defs.heroAbilities = HERO_ALL_ABILITY_DEFINITIONS.map((binding) =>
+    binding.heroClass === 'warrior' && binding.slot !== 'passive' ? { ...binding, combat: false } : binding);
   for (const status of [...MAP_COMBAT_STATUSES, ...SUBCLASS_ENEMY_STATUSES, ...HERO_ELEMENT_STATUSES]) {
     defs.statuses.register(status);
   }
@@ -94,10 +97,17 @@ test('hero roster contains exactly 16 kits and 64 unique subclass abilities', ()
       assert.equal(bindings.filter((ability) => ability.slot === 'ultimate').length, 1);
     }
   }
-  // Only the bounded Mage active kit is live; every other subclass remains metadata-only.
+  // Three Mage casts plus twelve Warrior active casts are live. Warrior passives
+  // remain non-activatable metadata bindings with separate passive definitions.
   assert.deepEqual(
     HERO_ABILITY_DEFINITIONS.filter((ability) => ability.combat === true).map((ability) => ability.abilityId).sort(),
-    ['mag_elements_bolt', 'mag_elements_convergence', 'mag_elements_nova'].sort(),
+    [
+      'mag_elements_bolt', 'mag_elements_convergence', 'mag_elements_nova',
+      'war_berserk_rend', 'war_berserk_ground_pound', 'war_berserk_red_storm',
+      'war_guard_shield_bash', 'war_guard_taunt', 'war_guard_last_stand',
+      'war_paladin_light_strike', 'war_paladin_cleanse', 'war_paladin_judgment',
+      'war_axe_return', 'war_axe_spin', 'war_axe_rain',
+    ].sort(),
   );
   assert.ok(HERO_ABILITY_DEFINITIONS.every((ability) => !('baseAmount' in ability) && !('cooldownMs' in ability)));
 });

@@ -65,6 +65,14 @@ export function spawnProjectile(
     collideWithObstacles: def.collideWithObstacles !== false,
     hitIds: [],
     ...(targetPool !== undefined ? { targetPool: [...targetPool] } : {}),
+    ...(ability.returningProjectile ? {
+      originPos: { ...source.pos },
+      returnAtDistance: dist(source.pos, targetPos),
+      returnPhase: 'outbound' as const,
+      distanceTravelled: 0,
+      returnSpeedMult: ability.returningProjectile.speedMult ?? 1,
+      returnHitIds: [],
+    } : {}),
   };
   if (!world.projectiles) world.projectiles = [];
   world.projectiles.push(instance);
@@ -181,6 +189,21 @@ function applyProjectilePull(world: World, projectile: ProjectileInstance, targe
   });
 }
 
+function projectileHasHit(projectile: ProjectileInstance, actorId: string): boolean {
+  return projectile.returnPhase === 'return'
+    ? (projectile.returnHitIds ?? []).includes(actorId)
+    : projectile.hitIds.includes(actorId);
+}
+
+function markProjectileHit(projectile: ProjectileInstance, actorId: string): void {
+  if (projectile.returnPhase === 'return') {
+    projectile.returnHitIds ??= [];
+    projectile.returnHitIds.push(actorId);
+  } else {
+    projectile.hitIds.push(actorId);
+  }
+}
+
 function resolveHit(
   world: World,
   pipeline: CombatPipeline,
@@ -189,6 +212,9 @@ function resolveHit(
   results: CombatResult[],
 ): void {
   if (projectile.baseAmount > 0) {
+    const source = world.actors.get(projectile.sourceId);
+    const distanceOrigin = projectile.originPos ?? source?.pos;
+    const projectileDistance = distanceOrigin ? dist(distanceOrigin, target.pos) : undefined;
     results.push(pipeline.resolveEvent(world, damageEvent({
       sourceId: projectile.sourceId,
       targetId: target.id,
@@ -196,6 +222,8 @@ function resolveHit(
       element: projectile.element,
       amount: projectile.baseAmount,
       abilityId: projectile.abilityId,
+      projectileId: projectile.defId,
+      ...(projectileDistance !== undefined ? { projectileDistance } : {}),
     })));
   }
   if (!isAlive(target)) return;
@@ -249,12 +277,21 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
 
   for (const projectile of active) {
     if (projectile.remainingMs <= EPSILON || projectile.remainingDistance <= EPSILON) continue;
-    const desiredTravel = Math.min(
+    let desiredTravel = Math.min(
       (projectile.speed * dtMs) / 1000,
       projectile.remainingDistance,
       (projectile.speed * projectile.remainingMs) / 1000,
     );
-    if (desiredTravel <= EPSILON) continue;
+    const startPos = { ...projectile.pos };
+    let turnAfterStep = false;
+    if (projectile.returnPhase === 'outbound' && projectile.returnAtDistance !== undefined) {
+      const outboundRemaining = Math.max(0, projectile.returnAtDistance - (projectile.distanceTravelled ?? 0));
+      if (desiredTravel >= outboundRemaining - EPSILON) {
+        desiredTravel = outboundRemaining;
+        turnAfterStep = true;
+      }
+    }
+    if (desiredTravel <= EPSILON && !turnAfterStep) continue;
     const desiredEnd = {
       x: projectile.pos.x + projectile.dir.x * desiredTravel,
       y: projectile.pos.y + projectile.dir.y * desiredTravel,
@@ -274,7 +311,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
     const hits = hitBuffer;
     hits.length = 0;
     for (const actor of candidates(broadphase, world, projectile.pos, end, projectile.radius, candidateBuffer)) {
-      if (actor.id === projectile.sourceId || projectile.hitIds.includes(actor.id)) continue;
+      if (actor.id === projectile.sourceId || projectileHasHit(projectile, actor.id)) continue;
       if (projectile.targetPool !== undefined && !projectile.targetPool.includes(actor.id)) continue;
       if (!isAlive(actor) || !canHit(projectile.sourceTeam, actor)) continue;
       const t = sweptCircleCircle(projectile.pos, end, projectile.radius, actor.pos, actor.radius);
@@ -287,7 +324,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
     let keep = true;
 
     if (!projectile.pierce && first && !obstacleFirst) {
-      projectile.hitIds.push(first.actor.id);
+      markProjectileHit(projectile, first.actor.id);
       resolveHit(world, pipeline, projectile, first.actor, results);
       projectile.pos = pointAt(projectile.pos, end, first.t);
       keep = false;
@@ -311,7 +348,7 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
         for (const hit of hits) {
           if (obstacleT !== null && hit.t >= obstacleT - EPSILON) break;
           if (!isAlive(hit.actor)) continue;
-          projectile.hitIds.push(hit.actor.id);
+          markProjectileHit(projectile, hit.actor.id);
           resolveHit(world, pipeline, projectile, hit.actor, results);
         }
       }
@@ -326,6 +363,18 @@ export function tickProjectiles(world: World, pipeline: CombatPipeline, dtMs: nu
       }
     }
 
+    if (turnAfterStep && keep && obstacleT === null && boundsT === null) {
+      // Turn only at the captured outbound distance. The return uses a separate
+      // hit set, so each eligible actor can be hit once on each leg.
+      projectile.pos = desiredEnd;
+      projectile.distanceTravelled = projectile.returnAtDistance!;
+      projectile.returnPhase = 'return';
+      projectile.dir = { x: -projectile.dir.x, y: -projectile.dir.y };
+      projectile.speed *= projectile.returnSpeedMult ?? 1;
+      projectile.remainingDistance = projectile.returnAtDistance!;
+    } else if (keep) {
+      projectile.distanceTravelled = (projectile.distanceTravelled ?? 0) + dist(startPos, projectile.pos);
+    }
     if (projectile.remainingMs <= EPSILON || projectile.remainingDistance <= EPSILON) keep = false;
     if (keep) remaining.push(projectile);
   }

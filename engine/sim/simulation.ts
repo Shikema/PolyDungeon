@@ -40,6 +40,8 @@ export interface Simulation {
   pendingActions: Array<{ actorId: string; action: AbilityActionInput }>;
   /** Pending one-shot dodge requests, snapshotted with their movement direction. */
   pendingDodges: DodgeRequest[];
+  /** Transient scene-owned pool for automatic hero abilities; set by each scene adapter. */
+  heroTargetPool?: readonly string[];
 }
 
 export interface SimulationOptions {
@@ -88,6 +90,7 @@ export function enqueueCommands(sim: Simulation, commands: readonly InputCommand
               abilityId: a.abilityId,
               ...(a.targetId !== undefined ? { targetId: a.targetId } : {}),
               ...(a.targetPos !== undefined ? { targetPos: { ...a.targetPos } } : {}),
+              ...(a.targetPool !== undefined ? { targetPool: [...a.targetPool] } : {}),
             };
         sim.pendingActions.push({ actorId: c.actorId, action });
       }
@@ -271,7 +274,7 @@ function stepFixedInternal(sim: Simulation, dtMs: number, map?: MapRuntime): Map
   // use the same ability runtime and therefore share cooldowns/projectile lifecycle.
   if (definitions) {
     tickSkillset(world, definitions, sim.pipeline);
-    tickHeroAbilities(world, definitions, sim.pipeline);
+    tickHeroAbilities(world, definitions, sim.pipeline, sim.heroTargetPool);
   }
 
   // 7. Canonical map physics, then the shared tick counter. The map receives the
