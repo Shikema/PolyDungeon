@@ -38,6 +38,7 @@ test('player HUD panel reads canonical HP, progression, statuses and absolute co
   assert.equal(panel.statuses[0].id, 'chilled');
   assert.equal(panel.statuses[0].stacks, 3);
   assert.equal(panel.statuses[0].remainingMs, 1200);
+  assert.deepEqual(panel.passives.map((passive) => passive.id), ['war_base_motion']);
 
   const basic = panel.cooldowns.find((cooldown) => cooldown.id === 'war_basic_cleave');
   assert.ok(basic);
@@ -60,6 +61,24 @@ test('player HUD omits metadata-only subclass bindings without hiding live basic
   assert.ok(!ids.includes('rog_assassin_shadow_strike'));
   assert.ok(!ids.includes('rog_assassin_smoke_bomb'));
   assert.ok(!ids.includes('rog_assassin_shadow_burst'));
+  assert.equal(panel.passives.some((passive) => passive.id === 'rog_assassin_shadow'), false);
+});
+
+test('player HUD lists owned passives and leaves unavailable DPS explicitly empty', () => {
+  const session = heroSession();
+  session.player.components.skillset = {
+    skills: {
+      ember_ward: {
+        level: 1, origin: 'acquired', depth: 0, passive: { damageDealtMult: 1.1 },
+      },
+    },
+    triggerCooldowns: {},
+    synergyCrafts: 0,
+  };
+  const panel = mapSessionView(session).playerPanel;
+  assert.ok(panel);
+  assert.deepEqual(panel.passives.map((passive) => passive.id), ['ember_ward', 'war_base_motion']);
+  assert.equal(panel.dps, undefined, 'no damage-history tracker means no fabricated DPS value');
 });
 
 test('room minimap exposes canonical enemies, target, facing and door locks', () => {

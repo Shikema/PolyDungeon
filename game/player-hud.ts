@@ -32,6 +32,12 @@ export interface PlayerStatusView {
   remainingMs: number;
 }
 
+export interface PlayerPassiveView {
+  id: string;
+  label: string;
+  level: number;
+}
+
 export interface PlayerCooldownView {
   id: string;
   label: string;
@@ -57,6 +63,10 @@ export interface PlayerPanelView {
   xp: string;
   stats: { attack: number; defense: number; speed: number };
   statuses: PlayerStatusView[];
+  /** Live/owned passives only; metadata-only design bindings are omitted. */
+  passives: PlayerPassiveView[];
+  /** Optional canonical DPS. Absent until a damage-history adapter exists. */
+  dps?: number;
   cooldowns: PlayerCooldownView[];
 }
 
@@ -203,6 +213,29 @@ function cooldownViews(source: PlayerHudSource, nowMs: number): PlayerCooldownVi
   return views.sort((a, b) => a.id.localeCompare(b.id));
 }
 
+function passiveViews(source: PlayerHudSource): PlayerPassiveView[] {
+  const { player, defs } = source;
+  const views = new Map<string, PlayerPassiveView>();
+  for (const ability of heroProgressionView(source)?.abilities ?? []) {
+    if (ability.slot !== 'passive' || ability.effectiveLevel <= 0) continue;
+    const binding = heroAbilityBindingForActor(defs, player, ability.id);
+    // As with cooldowns, never present an unimplemented design binding as live.
+    if (!binding || binding.combat === false) continue;
+    views.set(ability.id, {
+      id: ability.id,
+      label: abilityLabel(source, ability.id, ability.id),
+      level: ability.effectiveLevel,
+    });
+  }
+  // Owned skill passives carry their folded current-level modifiers in the
+  // canonical skillset state. Automatic skills without passives stay out.
+  for (const [id, state] of Object.entries(player.components.skillset?.skills ?? {})) {
+    if (state.passive === undefined || views.has(id)) continue;
+    views.set(id, { id, label: id, level: state.level });
+  }
+  return [...views.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
 function playerPanel(source: PlayerHudSource, nowMs: number): PlayerPanelView {
   const { player, defs } = source;
   const progression = heroProgressionView(source);
@@ -242,6 +275,7 @@ function playerPanel(source: PlayerHudSource, nowMs: number): PlayerPanelView {
       speed: player.speed,
     },
     statuses,
+    passives: passiveViews(source),
     cooldowns: cooldownViews(source, nowMs),
   };
 }
