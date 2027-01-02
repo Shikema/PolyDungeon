@@ -736,6 +736,47 @@ try {
   ok(pendingRewardRestore.same && pendingRewardRestore.status === 'pending' && pendingRewardRestore.count === 2,
     'v2 save/load restores the pending room offers without rerolling them');
 
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    const enemy = [...session.world.actors.values()].find((actor) => actor.team === 'enemy');
+    if (enemy) {
+      enemy.alive = true;
+      enemy.hp = 1;
+    }
+  });
+  await page.waitForFunction(() => {
+    const button = document.querySelector('#room-reward .room-reward-offer');
+    return button?.disabled === true
+      && document.getElementById('room-reward-title')?.textContent?.includes('повторной');
+  });
+  const reinforcedReward = await page.evaluate(() => {
+    const pd = window.__pd;
+    const offer = pd.session.run?.roomReward?.offers[0];
+    const claimed = offer ? pd.chooseReward(offer.catalogId) : true;
+    const button = offer
+      ? document.querySelector(`#room-reward [data-offer-id="${offer.catalogId}"]`)
+      : null;
+    return {
+      claimed,
+      status: pd.session.run?.roomReward?.status,
+      owned: offer ? pd.session.player.components.skillset?.skills[offer.skillId]?.level : undefined,
+      hidden: document.getElementById('room-reward')?.hidden,
+      disabled: button?.disabled === true,
+    };
+  });
+  await page.evaluate(() => {
+    const session = window.__pd.session;
+    const enemy = [...session.world.actors.values()].find((actor) => actor.team === 'enemy');
+    if (enemy) {
+      enemy.alive = false;
+      enemy.hp = 0;
+    }
+  });
+  await page.waitForFunction(() => document.querySelector('#room-reward .room-reward-offer')?.disabled === false);
+  ok(reinforcedReward.claimed === false && reinforcedReward.status === 'pending'
+    && reinforcedReward.owned === undefined && reinforcedReward.hidden === false && reinforcedReward.disabled,
+  'room-clear reward stays pending and disabled while reinforcements are alive');
+
   const rewardClaim = await page.evaluate(() => {
     const pd = window.__pd;
     const reward = pd.session.run?.roomReward;

@@ -2,7 +2,7 @@
 // stay in run-session/engine; this module only renders the saved offer snapshots.
 
 import type { AbilityOffer } from '../engine/core/ability-pool.js';
-import type { MapSession } from './map-session.js';
+import { hasLivingMapEnemies, type MapSession } from './map-session.js';
 import { pendingRunRoomReward } from './run-state.js';
 
 export interface RoomRewardController {
@@ -50,22 +50,28 @@ export function createRoomRewardController(
       hide();
       return;
     }
-    const nextSignature = `${run.currentRoomId}|${reward.offers.map((offer) =>
+    const enemiesAlive = hasLivingMapEnemies(session);
+    const nextSignature = `${run.currentRoomId}|${enemiesAlive ? 'reinforced' : 'clear'}|${reward.offers.map((offer) =>
       `${offer.catalogId}:${offer.skillId}:${offer.level}`).join('|')}`;
     if (nextSignature === signature) return;
     signature = nextSignature;
 
     const title = document.createElement('h2');
     title.id = 'room-reward-title';
-    title.textContent = 'Комната зачищена — выберите навык';
+    title.textContent = enemiesAlive
+      ? 'Комната требует повторной зачистки'
+      : 'Комната зачищена — выберите навык';
     const description = document.createElement('p');
-    description.textContent = 'Награда за обычную room: один из доступных seeded offers (до трёх). Это выбор награды, не ability-кнопка.';
+    description.textContent = enemiesAlive
+      ? 'Живой враг заблокировал награду. Выбор сохранён; зачистите комнату повторно.'
+      : 'Награда за обычную room: один из доступных seeded offers (до трёх). Это выбор награды, не ability-кнопка.';
     const offers = document.createElement('div');
     offers.className = 'room-reward-offers';
     for (const offer of reward.offers) {
       const choice = document.createElement('button');
       choice.type = 'button';
       choice.className = 'room-reward-offer';
+      choice.disabled = enemiesAlive;
       choice.dataset.offerId = offer.catalogId;
       choice.setAttribute('aria-label', `Выбрать ${offer.skillId}, уровень ${offer.level}`);
       const name = document.createElement('strong');
@@ -76,6 +82,7 @@ export function createRoomRewardController(
       effect.textContent = effectText(offer);
       choice.append(name, meta, effect);
       choice.addEventListener('click', () => {
+        if (enemiesAlive) return;
         onChoose(offer.catalogId);
         signature = '';
         refresh();
