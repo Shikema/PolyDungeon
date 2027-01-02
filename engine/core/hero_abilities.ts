@@ -91,6 +91,8 @@ export interface HeroAbilityDefinition {
   requireLineOfSight?: boolean;
   /** Stable mechanic key for design review; it is not an execution instruction. */
   mechanic?: string;
+  /** Identifies the separate 1+2+1 base-class kit; absent for subclass/basic bindings. */
+  baseKitId?: string;
   /** Serializable design details, including explicit user corrections. */
   details?: Record<string, unknown>;
   /** False means metadata-only; true/undefined permits a registered combat definition. */
@@ -106,6 +108,48 @@ export interface HeroKitDefinition {
   passiveId: string;
   shortIds: readonly [string, string];
   ultimateId: string;
+}
+
+/** Separate base-class 1+2+1 kit identity; never mixed into the subclass roster. */
+export interface HeroBaseKitDefinition {
+  id: string;
+  hero: HeroClassId;
+  name: string;
+  passiveId: string;
+  shortIds: readonly [string, string];
+  ultimateId: string;
+}
+
+export const HERO_BASE_KIT_IDS = ['war_base', 'rog_base', 'mag_base', 'dem_base'] as const;
+export type HeroBaseKitId = (typeof HERO_BASE_KIT_IDS)[number];
+
+/** Serializable automatic-proc state. It is deliberately plain data for save/load. */
+export interface HeroBaseKitState {
+  comboTargetId?: string;
+  comboHits: number;
+  comboResetCastSerial?: number;
+  arcaneCharges: number;
+  chargeReady: boolean;
+  reserveReady: boolean;
+  reserveUntilMs?: number;
+  reachReady: boolean;
+  reachUntilMs?: number;
+  basicSerial: number;
+  basicHitCount: number;
+  basicCastAbilityId?: string;
+  basicCastTargetId?: string;
+  basicTargetPool?: string[];
+  /** Every target touched by the current direct basic cast, including dodged/immune hits. */
+  basicCastTargetIds: string[];
+  basicHitTargetIds: string[];
+  /** Unconsumed runtime refund; the legacy game-loop mirror must not undo it. */
+  basicCooldownRefundMs?: number;
+  ironFrontCastSerial?: number;
+  killChainTargetId?: string;
+  killChainUntilMs?: number;
+  killChainCastSerial?: number;
+  counterTargetId?: string;
+  counterUntilMs?: number;
 }
 
 /**
@@ -143,6 +187,8 @@ export interface HeroAbilityComponent {
   triggerCooldowns?: Record<string, number>;
   /** Future proc counters are plain serializable data, never renderer state. */
   proc?: Record<string, number>;
+  /** Base-class-only proc state; absent for legacy saves and subclass loadouts. */
+  baseKit?: HeroBaseKitState;
   lastActivation?: HeroAbilityFeedbackState;
 }
 
@@ -227,6 +273,27 @@ export function heroKitById(
   return kitId === undefined ? undefined : defs.heroKits?.find((kit) => kit.id === kitId);
 }
 
+export function heroBaseKitById(
+  defs: Pick<DefinitionSet, 'baseHeroKits'>,
+  kitId: string | undefined,
+): HeroBaseKitDefinition | undefined {
+  return kitId === undefined ? undefined : defs.baseHeroKits?.find((kit) => kit.id === kitId);
+}
+
+export function heroBaseKitForClass(
+  defs: Pick<DefinitionSet, 'baseHeroKits'>,
+  heroClass: HeroClassId | undefined,
+): HeroBaseKitDefinition | undefined {
+  return defs.baseHeroKits?.find((kit) => kit.hero === heroClass);
+}
+
+export function baseKitIdForClass(heroClass: HeroClassId): HeroBaseKitId {
+  const ids: Readonly<Record<HeroClassId, HeroBaseKitId>> = {
+    warrior: 'war_base', rogue: 'rog_base', mage: 'mag_base', demonologist: 'dem_base',
+  };
+  return ids[heroClass];
+}
+
 /** Current class-bound short + ultimate ids, in deterministic kit order. */
 export function heroActiveAbilityIds(
   actor: Actor,
@@ -238,6 +305,17 @@ export function heroActiveAbilityIds(
     return [...component.activeAbilityIds];
   }
   const kit = heroKitById(defs, component.subclassId);
+  return kit ? [...kit.shortIds, kit.ultimateId] : [];
+}
+
+/** Base-only short/ultimate ids; subclass loadouts never inherit this list. */
+export function heroBaseActiveAbilityIds(
+  actor: Actor,
+  defs: Pick<DefinitionSet, 'baseHeroKits'>,
+): string[] {
+  const component = actor.components.heroAbilities;
+  if (!component?.heroClass || component.subclassId) return [];
+  const kit = heroBaseKitForClass(defs, component.heroClass);
   return kit ? [...kit.shortIds, kit.ultimateId] : [];
 }
 
@@ -277,7 +355,7 @@ export function heroAbilityBindingForActor(
  * cannot be manually activated; the scheduler only requests the current kit.
  */
 export function heroAbilityAccess(
-  defs: Pick<DefinitionSet, 'heroAbilities'>,
+  defs: Pick<DefinitionSet, 'heroAbilities' | 'baseHeroKits'>,
   actor: Actor,
   abilityId: string,
 ): HeroAbilityAccess | undefined {
@@ -297,6 +375,13 @@ export function heroAbilityAccess(
   }
   if (binding.slot === 'passive') {
     return { binding, allowed: false, reason: 'passive abilities are always-on and cannot be activated' };
+  }
+  if (binding.baseKitId) {
+    const baseKit = heroBaseKitById(defs, binding.baseKitId);
+    const baseIds = baseKit ? [baseKit.passiveId, ...baseKit.shortIds, baseKit.ultimateId] : [];
+    if (component.subclassId || !baseKit || baseKit.hero !== component.heroClass || !baseIds.includes(abilityId)) {
+      return { binding, allowed: false, reason: `ability '${abilityId}' is only active for its base-class loadout` };
+    }
   }
   if (binding.kitId && binding.slot !== 'basic' && binding.kitId !== component.subclassId) {
     return { binding, allowed: false, reason: `ability '${abilityId}' is not in the current hero subclass` };
@@ -388,6 +473,7 @@ export function validateHeroAbilityDefinition(value: unknown): string[] {
     errs.push('heroClass is invalid');
   }
   if (d.kitId !== undefined && !nonEmpty(d.kitId)) errs.push('kitId must be a non-empty string when present');
+  if (d.baseKitId !== undefined && !nonEmpty(d.baseKitId)) errs.push('baseKitId must be a non-empty string when present');
   if (d.name !== undefined && !nonEmpty(d.name)) errs.push('name must be a non-empty string when present');
   if (d.mechanic !== undefined && !nonEmpty(d.mechanic)) errs.push('mechanic must be a non-empty string when present');
   if (d.combat !== undefined && typeof d.combat !== 'boolean') errs.push('combat must be boolean when present');
@@ -428,6 +514,33 @@ export function validateHeroAbilityDefinitions(values: readonly HeroAbilityDefin
     const key = `${value.heroClass ?? value.heroId}:${value.abilityId}`;
     if (ids.has(key)) errs.push(`definitions[${index}]: duplicate hero/ability binding '${key}'`);
     ids.add(key);
+  });
+  return errs;
+}
+
+export function validateHeroBaseKitDefinitions(values: readonly HeroBaseKitDefinition[]): string[] {
+  if (!Array.isArray(values)) return ['expected an array of base hero kits'];
+  const errs: string[] = [];
+  const ids = new Set<string>();
+  const heroes = new Set<HeroClassId>();
+  values.forEach((kit, index) => {
+    if (!record(kit)) {
+      errs.push(`baseKits[${index}] must be an object`);
+      return;
+    }
+    if (!HERO_BASE_KIT_IDS.includes(kit.id as HeroBaseKitId)) errs.push(`baseKits[${index}].id is invalid`);
+    if (ids.has(kit.id)) errs.push(`baseKits[${index}].id duplicates '${kit.id}'`);
+    ids.add(kit.id);
+    if (!HERO_CLASS_IDS.includes(kit.hero)) errs.push(`baseKits[${index}].hero is invalid`);
+    else if (heroes.has(kit.hero)) errs.push(`baseKits[${index}].hero duplicates '${kit.hero}'`);
+    else heroes.add(kit.hero);
+    if (!nonEmpty(kit.name)) errs.push(`baseKits[${index}].name must be a non-empty string`);
+    const shortIds = Array.isArray(kit.shortIds) ? kit.shortIds : [];
+    const abilityIds = [kit.passiveId, ...shortIds, kit.ultimateId];
+    if (!nonEmpty(kit.passiveId) || !Array.isArray(kit.shortIds) || kit.shortIds.length !== 2 || !nonEmpty(kit.ultimateId)
+      || abilityIds.some((id) => !nonEmpty(id)) || new Set(abilityIds).size !== 4) {
+      errs.push(`baseKits[${index}] must contain four distinct 1+2+1 ability ids`);
+    }
   });
   return errs;
 }

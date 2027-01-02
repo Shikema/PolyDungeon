@@ -14,6 +14,7 @@ import {
   heroAbilityBindingForActor,
   heroPassiveIds,
 } from '../core/hero_abilities.js';
+import { abilityRegistryForActor } from './hero-elements.js';
 
 const PASSIVE_PROC_PREFIX = 'heroPassive:';
 const HEALING_PREFIX = 'heroHeal:';
@@ -101,7 +102,9 @@ function ownedPassives(actor: Actor, defs: DefinitionSet): OwnedPassive[] {
     // A progression component is the ownership/level authority for new saves. Old
     // snapshots without it retain their explicitly owned kit at its base rule.
     if (progression && (progression.abilityLevels[id] ?? 0) <= 0) continue;
-    const definition = defs.heroCombatAbilities.tryGet(id) ?? defs.abilities.tryGet(id);
+    const definition = abilityRegistryForActor(defs, actor, id) === 'hero'
+      ? defs.heroCombatAbilities.tryGet(id)
+      : defs.abilities.tryGet(id);
     if (definition?.heroPassive) result.push({ id, rule: definition.heroPassive });
   }
   return result;

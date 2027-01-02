@@ -39,6 +39,8 @@ import { heroAbilityAccess } from '../core/hero_abilities.js';
 import { spawnSummons } from './summons.js';
 import { resolveStatusReactions } from './status-reactions.js';
 import { heroEncounterLimitReached, markHeroEncounterUsed } from './hero-passives.js';
+import { noteBaseKitBasicCast } from './base-kit-rules.js';
+import { castBlocked, castInterrupted, castPaused } from './cast-control.js';
 
 export interface AbilityActivationResult {
   actorId: string;
@@ -90,6 +92,33 @@ function normalizeAction(input: AbilityActionInput): AbilityAction {
     ...(input.targetPos !== undefined ? { targetPos: { ...input.targetPos } } : {}),
     ...(input.targetPool !== undefined ? { targetPool: [...input.targetPool] } : {}),
   };
+}
+
+/** Return the authorization failure for an actor/ability pair, if any. */
+function abilityAccessError(defs: DefinitionSet, actor: Actor, abilityId: string): string | undefined {
+  const heroAccess = heroAbilityAccess(defs, actor, abilityId);
+  // A hero binding is an additional allow-list boundary. In particular, the
+  // map player's static basic-attack list must not reject current class kits.
+  // Player actors fail closed when their definition is missing or has no list:
+  // otherwise transferring a hero between scenes can expose every boss ability
+  // in the scene's shared definition registry. Owned skills and explicit hero
+  // bindings remain valid independent of that static list.
+  const actorDef = defs.actors.tryGet(actor.defId);
+  const ownedSkill = isOwnedSkillAbility(defs, actor, abilityId);
+  // A restored snapshot can contain an arbitrary defId. Never let an enemy
+  // definition's ability allow-list authorize an actor whose runtime kind is
+  // player; only a genuine player definition can grant that static boundary.
+  const listed = actor.kind === 'player'
+    ? actorDef?.kind === 'player' && actorDef.team === 'player'
+      && actorDef.abilityIds?.includes(abilityId) === true
+    : actorDef?.abilityIds?.includes(abilityId) === true;
+  if (!heroAccess && !ownedSkill
+    && ((actor.kind === 'player' && !listed)
+      || (actorDef?.abilityIds !== undefined && !listed))) {
+    return `actor '${actor.id}' cannot use '${abilityId}'`;
+  }
+  if (heroAccess && !heroAccess.allowed) return heroAccess.reason ?? 'hero ability is not active';
+  return undefined;
 }
 
 function abilityComponent(actor: Actor, create = false): AbilityComponent | undefined {
@@ -606,6 +635,7 @@ function resolveCast(
       resolveSupport();
       resolveSummons();
       resolveSelfDamage();
+      pipeline.afterDirectCast?.(world, pipeline, caster, def, cast);
     }
     return { results };
   }
@@ -617,7 +647,7 @@ function resolveCast(
     const projectileDef = projectileDefinitionForAbility(defs, def);
     if (!projectileDef || !cast.targetPos) return { results: [] };
     const targetPos = cast.targetId ? world.actors.get(cast.targetId)?.pos ?? cast.targetPos : cast.targetPos;
-    const projectile = spawnProjectile(world, projectileDef, def, caster, targetPos, cast.targetPool);
+    const projectile = spawnProjectile(world, projectileDef, def, caster, targetPos, cast.targetPool, cast.targetId);
     // Projectile hits retain their own status/pull payload. Caster support and
     // summons still belong to the activation, not to a later projectile impact.
     resolveSupport();
@@ -680,6 +710,7 @@ function resolveCast(
     resolveSupport();
     resolveSummons();
     resolveSelfDamage();
+    pipeline.afterDirectCast?.(world, pipeline, caster, def, cast);
   }
   return { results };
 }
@@ -719,7 +750,16 @@ export function requestAbility(
   const actor = world.actors.get(actorId);
   if (!actor) return rejected(actorId, abilityId, `actor '${actorId}' is missing`);
   if (!isAlive(actor)) return rejected(actorId, abilityId, 'actor is dead');
+  if (actor.team === 'enemy' && castBlocked(actor, world.timeMs)) {
+    return rejected(actorId, abilityId, 'enemy cast is feared, interrupted, or paused');
+  }
 
+  // Preserve the authored metadata/ownership reason before definition lookup:
+  // metadata-only kits must not turn into an accidental shared-registry cast.
+  const heroAccess = heroAbilityAccess(defs, actor, abilityId);
+  if (heroAccess && !heroAccess.allowed) {
+    return rejected(actorId, abilityId, heroAccess.reason ?? 'hero ability is not active');
+  }
   const rotationChoice = heroElementRotationChoice(defs, actor, abilityId);
   const abilityRegistry = abilityRegistryForActor(defs, actor, abilityId);
   const def = resolveHeroAbilityDef(defs, actor, abilityId, rotationChoice?.element);
@@ -732,16 +772,8 @@ export function requestAbility(
   if (def.attackType === 'projectile' && !projectileDefinitionForAbility(defs, def)) {
     return rejected(actorId, abilityId, `unknown projectile '${def.projectileId ?? ''}'`);
   }
-  const heroAccess = heroAbilityAccess(defs, actor, abilityId);
-  // A hero binding is an additional allow-list boundary. In particular, the
-  // map player's static basic-attack list must not reject current class kits.
-  // Generic actors without a hero binding retain their explicit list unchanged.
-  const actorDef = defs.actors.tryGet(actor.defId);
-  if (!heroAccess && actorDef?.abilityIds
-    && !actorDef.abilityIds.includes(abilityId) && !isOwnedSkillAbility(defs, actor, abilityId)) {
-    return rejected(actorId, abilityId, `actor '${actorId}' cannot use '${abilityId}'`);
-  }
-  if (heroAccess && !heroAccess.allowed) return rejected(actorId, abilityId, heroAccess.reason ?? 'hero ability is not active');
+  const accessError = abilityAccessError(defs, actor, abilityId);
+  if (accessError) return rejected(actorId, abilityId, accessError);
   if (actor.components.abilities?.cast) return rejected(actorId, abilityId, 'cast already in progress');
   const now = world.timeMs;
   if (abilityCooldownRemaining(actor, abilityId, now) > 0) {
@@ -779,6 +811,8 @@ export function requestAbility(
   component.cooldowns[abilityId] = now + (def.cooldownMs ?? 0);
   if (def.oncePerEncounter === true) markHeroEncounterUsed(actor, abilityId);
   rememberEnemyAbilityCast(actor, abilityId, now);
+  // Instant basic hits need their cast identity before post-hit proc orchestration.
+  noteBaseKitBasicCast(actor, abilityId, selected.target?.id, normalizedRequest.targetPool);
   if ((def.castTimeMs ?? 0) <= 0) {
     const resolution = resolveCast(world, defs, pipeline, actor, def, cast, true, abilityRegistry);
     return withHeroAbilityFeedback(defs, actor, { actorId, abilityId, accepted: true, ...resolution }, now);
@@ -843,12 +877,20 @@ export function tickAbilityCasts(
   for (const actor of [...world.actors.values()]) {
     const cast = actor.components.abilities?.cast;
     if (!cast) continue;
+    if (actor.team === 'enemy' && castInterrupted(actor, world.timeMs)) {
+      cancelAbilityCast(actor);
+      continue;
+    }
+    if (actor.team === 'enemy' && castPaused(actor, world.timeMs)) continue;
     if (!isAlive(actor) || isStunned(actor)) {
       cancelAbilityCast(actor);
       continue;
     }
     if (world.timeMs + 1e-9 < cast.completesAtMs) continue;
     cancelAbilityCast(actor);
+    // A saved or transferred cast must not bypass the same ownership boundary
+    // as a newly requested activation. Enemy cast behavior remains unchanged.
+    if (actor.kind === 'player' && abilityAccessError(defs, actor, cast.abilityId)) continue;
     const actorDef = world.actors.get(actor.id);
     const def = actorDef
       ? resolveHeroAbilityDef(defs, actorDef, cast.abilityId, cast.element)

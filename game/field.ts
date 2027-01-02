@@ -13,6 +13,7 @@ import { createActor, isAlive, type Actor } from '../engine/sim/actor.js';
 import { createSimulation, stepFixed, enqueueCommands, FIXED_STEP_MS, type Simulation } from '../engine/sim/simulation.js';
 import { activeAttacks, createBossController, tickBoss, bossStage, resetBossFight, isInDanger, patternBeats, beatSpinElapsed, type BossController } from '../engine/sim/boss.js';
 import { tickEnemyAbilityAI } from '../engine/sim/enemy-abilities.js';
+import { installBaseKitPipelineHooks } from '../engine/sim/base-kits.js';
 import { instrumentBossStagger } from '../engine/sim/stagger.js';
 import { pruneRemovedTargets, tickEnemyEncounterAI } from '../engine/sim/encounter.js';
 import { tickSummons, clearSummons, ensureSummonRegistry, spawnSummons } from '../engine/sim/summons.js';
@@ -21,6 +22,7 @@ import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
 import { automaticAbilityTarget } from '../engine/sim/abilities.js';
+import { resolveHeroAbilityDef } from '../engine/sim/hero-elements.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
@@ -50,6 +52,12 @@ import {
   HERO_LIGHT_STATUSES,
 } from './content/hero-mage-light.js';
 import { HERO_ACTOR_DEFS, HERO_ALL_ABILITY_DEFINITIONS, HERO_KITS } from './content/hero-kits.js';
+import {
+  HERO_BASE_CLASS_ABILITIES,
+  HERO_BASE_CLASS_ABILITY_BINDINGS,
+  HERO_BASE_CLASS_STATUSES,
+  HERO_BASE_KITS,
+} from './content/hero-base-kits.js';
 import {
   FIELD_ARENA,
   FIELD_PLAYER,
@@ -127,13 +135,21 @@ export interface FieldOptions {
   rangedAutoAttack?: boolean;
 }
 
+function registerTransferredPlayerDefinition(defs: DefinitionSet, player: Actor | undefined): void {
+  if (!player?.defId || defs.actors.has(player.defId)) return;
+  // A map hero keeps its original defId when transferred to a field. Register
+  // the same explicit player allow-list under that id instead of leaving the
+  // actor definition missing and accidentally exposing the shared boss pool.
+  defs.actors.register({ ...FIELD_PLAYER, id: player.defId });
+}
+
 export function createField(options: FieldOptions = {}): FieldSession {
   const elite = options.elite === true;
   const controlledId = elite ? 'elite' : 'boss';
   const defs = createDefinitionSet();
-  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES]) defs.statuses.register(s);
+  for (const s of [...FIELD_STATUSES, ...HERO_ELEMENT_STATUSES, ...HERO_WARRIOR_STATUSES, ...HERO_LIGHT_STATUSES, ...HERO_BASE_CLASS_STATUSES]) defs.statuses.register(s);
   for (const a of [...FIELD_ABILITIES, ...HERO_BASIC_ABILITIES]) defs.abilities.register(a);
-  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES]) defs.heroCombatAbilities.register(a);
+  for (const a of [...HERO_ELEMENT_ABILITIES, ...HERO_WARRIOR_ABILITIES, ...HERO_LIGHT_ABILITIES, ...HERO_BASE_CLASS_ABILITIES]) defs.heroCombatAbilities.register(a);
   for (const projectile of [...FIELD_PROJECTILES, ...HERO_BASIC_PROJECTILES, ...HERO_ELEMENT_PROJECTILES, ...HERO_WARRIOR_PROJECTILES, ...HERO_LIGHT_PROJECTILES]) {
     defs.projectiles.register(projectile);
   }
@@ -141,12 +157,14 @@ export function createField(options: FieldOptions = {}): FieldSession {
   for (const synergy of SKILL_SYNERGIES) defs.synergies.register(synergy);
   for (const entry of SKILL_CATALOG) defs.abilityCatalog.register(entry);
   defs.heroKits = HERO_KITS;
-  defs.heroAbilities = [...FIELD_HERO_ABILITIES, ...HERO_ALL_ABILITY_DEFINITIONS];
+  defs.baseHeroKits = HERO_BASE_KITS;
+  defs.heroAbilities = [...FIELD_HERO_ABILITIES, ...HERO_ALL_ABILITY_DEFINITIONS, ...HERO_BASE_CLASS_ABILITY_BINDINGS];
   defs.actors.register(FIELD_PLAYER);
   defs.actors.register(FIELD_DUMMY);
   defs.actors.register(elite ? FIELD_ELITE : FIELD_BOSS);
   for (const sd of FIELD_SUMMONS) defs.actors.register(sd);
   for (const actor of HERO_ACTOR_DEFS) defs.actors.register(actor);
+  registerTransferredPlayerDefinition(defs, options.player);
   // The elite controller ignores phase eligibility and reuses this complete catalog.
   for (const p of FIELD_PATTERNS) defs.bossPatterns.register(p);
   const errs = defs.validateReferences();
@@ -192,6 +210,7 @@ export function createField(options: FieldOptions = {}): FieldSession {
     definitions: defs,
     damageMultiplier: (c) => modifier?.elementMultipliers?.[c.element ?? 'none'] ?? 1,
   });
+  installBaseKitPipelineHooks(pipe);
   ensureSummonRegistry(world);
   const sim = createSimulation(world, pipe);
   const controllerSettings = elite ? FIELD_ELITE_CONTROLLER_SETTINGS : FIELD_BOSS_CONTROLLER_SETTINGS;
@@ -308,7 +327,7 @@ function autoAttack(s: FieldSession): boolean {
 
   const heroAbilityId = heroBasicAbilityId(s.player);
   if (heroAbilityId) {
-    const definition = s.defs.abilities.tryGet(heroAbilityId);
+    const definition = resolveHeroAbilityDef(s.defs, s.player, heroAbilityId);
     if (!definition) return false;
     const candidates = targetPool;
     const targetIds = candidates.map((candidate) => candidate.id);

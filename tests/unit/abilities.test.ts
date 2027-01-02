@@ -138,6 +138,37 @@ test('ability activation: queued action resolves damage, attribution and cooldow
   assert.equal(enemy.hp, 80, 'ability becomes usable after its absolute-time cooldown');
 });
 
+test('a player without an actor definition cannot use an unbound shared ability', () => {
+  const { defs, world, sim, player, enemy } = makeRuntime();
+  defs.abilities.register({
+    id: 'boss_only', damageType: 'physical', baseAmount: 50,
+    range: 5, targeting: 'nearestEnemy', autoCast: true,
+  });
+  player.defId = 'missing_player_definition';
+  const result = requestAbility(world, defs, sim.pipeline, player.id, {
+    abilityId: 'boss_only', targetId: enemy.id, targetPool: [enemy.id],
+  });
+  assert.equal(result.accepted, false);
+  assert.match(result.reason ?? '', /cannot use/);
+  assert.equal(enemy.hp, 100);
+  assert.equal(player.components.abilities, undefined);
+
+  // A restored player must not inherit an enemy definition's allow-list when
+  // its serialized defId points at that enemy definition.
+  defs.actors.register({
+    id: 'enemy_backed_player', kind: 'enemy', team: 'enemy', maxHp: 100,
+    radius: 1, speed: 0, abilityIds: ['boss_only'],
+  });
+  player.defId = 'enemy_backed_player';
+  const enemyBacked = requestAbility(world, defs, sim.pipeline, player.id, {
+    abilityId: 'boss_only', targetId: enemy.id, targetPool: [enemy.id],
+  });
+  assert.equal(enemyBacked.accepted, false);
+  assert.match(enemyBacked.reason ?? '', /cannot use/);
+  assert.equal(enemy.hp, 100);
+  assert.equal(player.components.abilities, undefined);
+});
+
 test('automatic casting requires an explicit passive autoCast definition', () => {
   const { defs, world, sim, player, enemy, events } = makeRuntime();
   const passive = requestAutoCast(world, defs, sim.pipeline, player.id, 'slash');

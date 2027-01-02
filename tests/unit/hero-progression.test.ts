@@ -35,6 +35,7 @@ import {
 } from '../../game/content/rooms.js';
 import { chooseRoomReward, createReleaseRunSession, chooseRunDoor, syncRoomReward } from '../../game/run-session.js';
 import type { HeroClassId } from '../../engine/core/hero_abilities.js';
+import { HERO_BASE_KITS } from '../../game/content/hero-base-kits.js';
 
 function heroSession(classId: HeroClassId = 'warrior', subclassId?: string) {
   const session = createMapSession();
@@ -95,12 +96,15 @@ test('all four classes start base-only and keep progression free of subclass abi
     assert.deepEqual(hero?.activeAbilityIds, [], classId);
     assert.deepEqual(hero?.ownedSubclassIds, [], classId);
     assert.equal(component.subclassId, undefined, classId);
-    assert.deepEqual(component.abilityLevels, {}, classId);
+    const baseKit = HERO_BASE_KITS.find((kit) => kit.hero === classId)!;
+    assert.deepEqual(component.abilityLevels, { [baseKit.passiveId]: 1 }, classId);
     assert.deepEqual(heroPassiveIds(session.player, session.defs), [], classId);
     const initialView = heroProgressionView(session);
     assert.equal(initialView?.subclassId, undefined, classId);
     assert.equal(initialView?.kitLevel, undefined, classId);
-    assert.deepEqual(initialView?.abilities, [], classId);
+    assert.deepEqual(initialView?.abilities.map((ability) => ability.id), [
+      baseKit.passiveId, ...baseKit.shortIds, baseKit.ultimateId,
+    ], classId);
 
     gainHeroXp(session.player, session.defs, heroXpThreshold(16));
     assert.equal(component.level, 16, classId);
@@ -112,8 +116,8 @@ test('all four classes start base-only and keep progression free of subclass abi
     ensureSessionHeroProgression(restored);
     assert.equal(restored.player.components.heroAbilities?.subclassId, undefined, classId);
     assert.equal(restored.player.components.heroProgression?.subclassId, undefined, classId);
-    assert.deepEqual(restored.player.components.heroProgression?.abilityLevels, {}, classId);
-    assert.deepEqual(heroProgressionView(restored)?.abilities, [], classId);
+    assert.deepEqual(restored.player.components.heroProgression?.abilityLevels, component.abilityLevels, classId);
+    assert.deepEqual(heroProgressionView(restored)?.abilities.map((ability) => ability.id), initialView?.abilities.map((ability) => ability.id), classId);
   }
 });
 
@@ -126,7 +130,7 @@ test('a base-only save can reattach progression without selecting a subclass', (
   const component = ensureSessionHeroProgression(restored);
   assert.equal(component?.heroClass, 'mage');
   assert.equal(component?.subclassId, undefined);
-  assert.deepEqual(component?.abilityLevels, {});
+  assert.deepEqual(component?.abilityLevels, { mag_base_charge: 1 });
   assert.equal(restored.player.components.heroAbilities?.subclassId, undefined);
 });
 

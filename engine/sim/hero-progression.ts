@@ -22,6 +22,7 @@ import {
 import {
   HERO_CLASS_IDS,
   createHeroAbilityComponent,
+  heroBaseKitForClass,
   heroKitById,
   type HeroClassId,
   type HeroKitDefinition,
@@ -40,6 +41,20 @@ function kitFor(actor: Actor, defs: Pick<DefinitionSet, 'heroKits'>): HeroKitDef
 function setAbilityLevel(component: HeroProgressionComponent, abilityId: string, level: number): void {
   if (level > 0) component.abilityLevels[abilityId] = level;
   else delete component.abilityLevels[abilityId];
+}
+
+/** Base kits use the global hero-level schedule and remain separate from subclass kits. */
+function syncBaseKitProgression(
+  defs: Pick<DefinitionSet, 'heroKits'>,
+  component: HeroProgressionComponent,
+): void {
+  const kit = heroBaseKitForClass(defs as Pick<DefinitionSet, 'baseHeroKits'>, component.heroClass);
+  if (!kit) return;
+  const level = component.level;
+  setAbilityLevel(component, kit.passiveId, heroAbilityTierAtLevel('passive', level));
+  setAbilityLevel(component, kit.shortIds[0], heroAbilityTierAtLevel('first', level));
+  setAbilityLevel(component, kit.shortIds[1], heroAbilityTierAtLevel('second', level));
+  setAbilityLevel(component, kit.ultimateId, heroAbilityTierAtLevel('ultimate', level));
 }
 
 /** Recompute actor stats from the immutable base and the manually chosen increments. */
@@ -64,6 +79,7 @@ export function recomputeHeroStats(actor: Actor, component = actor.components.he
 export function syncHeroProgression(actor: Actor, defs: Pick<DefinitionSet, 'heroKits'>): void {
   const component = actor.components.heroProgression;
   if (!component) return;
+  syncBaseKitProgression(defs, component);
   const kit = kitFor(actor, defs);
   if (!kit) {
     // Base classes earn XP and stat choices without owning a subclass kit. Do not

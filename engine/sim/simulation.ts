@@ -274,7 +274,7 @@ function stepFixedInternal(sim: Simulation, dtMs: number, map?: MapRuntime): Map
   // use the same ability runtime and therefore share cooldowns/projectile lifecycle.
   if (definitions) {
     tickSkillset(world, definitions, sim.pipeline);
-    tickHeroAbilities(world, definitions, sim.pipeline, sim.heroTargetPool);
+    tickHeroAbilities(world, definitions, sim.pipeline, sim.heroTargetPool, dtMs);
   }
 
   // 7. Canonical map physics, then the shared tick counter. The map receives the

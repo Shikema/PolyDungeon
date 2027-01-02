@@ -699,6 +699,11 @@ export function createCombatPipeline(deps: CombatPipelineDeps): CombatPipeline {
           }
         }
       }
+      if (event.kind === 'damage' && result.kind === 'damage') {
+        pipeline.afterDamage?.(world, pipeline, event, result);
+      } else if (event.kind === 'statusApply' && result.kind === 'statusApply') {
+        pipeline.afterStatusApply?.(world, pipeline, event, result);
+      }
       return result;
     },
     definitions: deps.definitions,

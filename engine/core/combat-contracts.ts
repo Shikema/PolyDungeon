@@ -1,11 +1,12 @@
 // engine/core/combat-contracts.ts
 // Contract types for the pure combat pipeline. Implementation: engine/core/combat.ts.
 
-import type { CombatEvent } from './events.js';
-import type { CombatResult } from './results.js';
+import type { CombatEvent, DamageEvent, StatusApplyEvent } from './events.js';
+import type { CombatResult, DamageResult, StatusResult } from './results.js';
+import type { ProjectileInstance } from './projectile.js';
 import type { World } from '../sim/world.js';
-import type { Actor } from '../sim/actor.js';
-import type { DefinitionSet } from './definitions.js';
+import type { Actor, AbilityCastState } from '../sim/actor.js';
+import type { AbilityDef, DefinitionSet } from './definitions.js';
 import type { DamageType, Element } from './types.js';
 
 /**
@@ -33,6 +34,15 @@ export interface CombatPipeline {
   resolveEvent: ResolveEventFn;
   /** Immutable definitions supplied by the pipeline factory; useful to sim runtimes. */
   readonly definitions?: DefinitionSet;
+  /** Optional scene-installed automatic hero reactions; core combat stays generic. */
+  afterDamage?: (world: World, pipeline: CombatPipeline, event: DamageEvent, result: DamageResult) => void;
+  /** Scene reactions that must run after every target of a direct cast has resolved. */
+  afterDirectCast?: (world: World, pipeline: CombatPipeline, caster: Actor, def: AbilityDef, cast: AbilityCastState) => void;
+  afterStatusApply?: (world: World, pipeline: CombatPipeline, event: StatusApplyEvent, result: StatusResult) => void;
+  /** Return true to consume an incoming projectile without resolving its hit. */
+  beforeProjectileHit?: (world: World, pipeline: CombatPipeline, projectile: ProjectileInstance, target: Actor) => boolean;
+  afterProjectileMiss?: (world: World, pipeline: CombatPipeline, projectile: ProjectileInstance, target: Actor) => void;
+  onEnemyMiss?: (world: World, pipeline: CombatPipeline, source: Actor, target: Actor) => void;
 }
 
 export interface CombatPipelineDeps {

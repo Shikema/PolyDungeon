@@ -21,6 +21,7 @@ import {
 import type { AbilityActionInput } from './input.js';
 import { countEncounterAdds, ensureEnemyAiComponent } from './encounter.js';
 import { tauntedLivingPlayer } from './targeting.js';
+import { castBlocked } from './cast-control.js';
 
 function isAbilityEnemy(actor: Actor): boolean {
   // Minions are eligible only when their own definition explicitly opts into
@@ -263,6 +264,7 @@ export function tickEnemyAbilityAI(
   const accepted: AbilityActivationResult[] = [];
   for (const actor of [...world.actors.values()]) {
     if (!isAlive(actor) || !isAbilityEnemy(actor) || actor.components.abilities?.cast) continue;
+    if (castBlocked(actor, world.timeMs)) continue;
     if (options.skipActorIds?.has(actor.id)) continue;
     const actorDef = defs.actors.tryGet(actor.defId);
     if (actorDef?.ai?.profile !== 'abilities' || !actorDef.abilityIds?.length) continue;

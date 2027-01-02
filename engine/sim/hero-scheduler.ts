@@ -34,8 +34,9 @@ import {
   resetHeroProgressionForSubclass,
   syncHeroProgression,
 } from './hero-progression.js';
-import { resolveHeroAbilityDef } from './hero-elements.js';
+import { abilityRegistryForActor, resolveHeroAbilityDef } from './hero-elements.js';
 import { heroEncounterLimitReached, resetHeroEncounterState } from './hero-passives.js';
+import { afterBaseKitActivation, planBaseKitAbilities, tickBaseKitPassives } from './base-kits.js';
 
 export type HeroScheduleStatus =
   | 'ready'
@@ -402,7 +403,9 @@ function planBinding(
   targetPool?: readonly string[],
 ): HeroAbilityPlanEntry {
   const registered = binding.combat === false ? undefined
-    : defs.heroCombatAbilities.tryGet(binding.abilityId) ?? defs.abilities.tryGet(binding.abilityId);
+    : abilityRegistryForActor(defs, actor, binding.abilityId) === 'hero'
+      ? defs.heroCombatAbilities.tryGet(binding.abilityId)
+      : defs.abilities.tryGet(binding.abilityId);
   const resolved = binding.combat === false ? undefined : resolveHeroAbilityDef(defs, actor, binding.abilityId);
   const def = syntheticDefinition(binding, registered, resolved);
   const trigger = binding.trigger ?? { when: def.targeting === 'self' ? 'always' : 'targetInRange' };
@@ -477,7 +480,9 @@ function selfCleanseAbilityIds(actor: Actor, defs: DefinitionSet): Set<string> {
       && candidate.heroClass === component?.heroClass
       && candidate.kitId === component?.subclassId);
     if (binding?.combat === false) continue;
-    const def = defs.heroCombatAbilities.tryGet(abilityId) ?? defs.abilities.tryGet(abilityId);
+    const def = abilityRegistryForActor(defs, actor, abilityId) === 'hero'
+      ? defs.heroCombatAbilities.tryGet(abilityId)
+      : defs.abilities.tryGet(abilityId);
     if (def?.targeting === 'self' && (def.cleanseMovementBlock === true || def.cleanseDebuffs === true)) {
       result.add(abilityId);
     }
@@ -492,7 +497,8 @@ export function planHeroAbilities(
   targetPool?: readonly string[],
 ): HeroAbilityPlanEntry[] {
   const component = actor.components.heroAbilities;
-  if (!component?.heroClass || !component.subclassId || !isAlive(actor)) return [];
+  if (!component?.heroClass || !isAlive(actor)) return [];
+  if (!component.subclassId) return planBaseKitAbilities(world, defs, actor, targetPool);
   const stunned = isStunned(actor);
   const selfCleanses = stunned ? selfCleanseAbilityIds(actor, defs) : new Set<string>();
   if ((stunned && selfCleanses.size === 0) || (stunned && actor.components.abilities?.cast)) return [];
@@ -537,6 +543,7 @@ export function tickHeroAbilities(
   defs: DefinitionSet,
   pipeline: CombatPipeline,
   targetPool?: readonly string[],
+  dtMs: number = 1000 / 60,
 ): HeroAbilityPlanEntry[] {
   const entries: HeroAbilityPlanEntry[] = [];
   let acceptedCasts = 0;
@@ -544,6 +551,7 @@ export function tickHeroAbilities(
     .filter((actor) => actor.components.heroAbilities?.heroClass)
     .sort((a, b) => a.id.localeCompare(b.id));
   for (const actor of actors) {
+    tickBaseKitPassives(world, defs, actor, dtMs, targetPool);
     for (const plan of planHeroAbilities(world, defs, actor, targetPool)) {
       if (plan.status !== 'ready' || !plan.input) {
         entries.push(plan);
@@ -559,6 +567,9 @@ export function tickHeroAbilities(
         continue;
       }
       const component = actor.components.heroAbilities;
+      if (component && !component.subclassId) {
+        afterBaseKitActivation(world, defs, pipeline, actor, plan.abilityId, plan.input);
+      }
       if (component) {
         component.triggerCooldowns ??= {};
         component.triggerCooldowns[plan.abilityId] = world.timeMs + (plan.triggerCooldownMs ?? 0);

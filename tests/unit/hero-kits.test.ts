@@ -70,7 +70,7 @@ function makeRuntime(): {
 }
 
 function enableRend(defs: DefinitionSet): void {
-  defs.abilities.register({
+  defs.heroCombatAbilities.register({
     id: 'war_berserk_rend',
     attackType: 'melee',
     damageType: 'physical',
@@ -266,4 +266,33 @@ test('every kit can be selected and every active id appears in the scheduler pla
   assert.equal(active.size, 48, '16 kits × two short abilities + one ultimate');
   const passives = new Set(HERO_KITS.map((kit) => kit.passiveId));
   assert.equal(passives.size, 16);
+});
+
+test('a missing player combat definition never falls back to an enemy adaptation', () => {
+  const defs = createDefinitionSet();
+  defs.abilities.register({
+    id: 'war_berserk_rend', attackType: 'melee', damageType: 'physical', baseAmount: 99,
+    cooldownMs: 1000, range: 5, targeting: 'nearestEnemy', autoCast: true,
+  });
+  const binding = HERO_ABILITY_DEFINITIONS.find((ability) => ability.abilityId === 'war_berserk_rend')!;
+  defs.heroAbilities = [binding];
+  defs.actors.register({ id: 'hero', kind: 'player', team: 'player', maxHp: 100, radius: 0.5, speed: 0 });
+  defs.actors.register({ id: 'enemy', kind: 'enemy', team: 'enemy', maxHp: 100, radius: 0.5, speed: 0 });
+  const world = createWorld({ seed: 12 });
+  const player = createActor({ id: 'player', def: defs.actors.get('hero'), pos: { x: 0, y: 0 } });
+  player.components.heroAbilities = {
+    heroClass: 'warrior', subclassId: 'war_berserk', ownedSubclassIds: ['war_berserk'],
+    activeAbilityIds: ['war_berserk_rend'], triggerCooldowns: {},
+  };
+  const enemy = createActor({ id: 'enemy', def: defs.actors.get('enemy'), pos: { x: 2, y: 0 } });
+  addActor(world, player);
+  addActor(world, enemy);
+  const pipeline = createCombatPipeline({ definitions: defs });
+  const result = requestAbility(world, defs, pipeline, player.id, {
+    abilityId: 'war_berserk_rend', targetId: enemy.id,
+  });
+  assert.equal(result.accepted, false);
+  assert.match(result.reason ?? '', /unknown ability/);
+  assert.equal(enemy.hp, 100);
+  assert.ok(defs.validateReferences().some((error) => error.includes("missing ability 'war_berserk_rend'")));
 });

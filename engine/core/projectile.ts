@@ -55,6 +55,8 @@ export interface ProjectileInstance {
   hitIds: string[];
   /** Optional scene-owned actor pool captured at spawn; absent means the world pool. */
   targetPool?: string[];
+  /** Explicit primary target, used to attribute an expired shot as a miss. */
+  targetId?: string;
   /** Captured origin and outbound distance for a returning projectile. */
   originPos?: Vec2;
   returnAtDistance?: number;

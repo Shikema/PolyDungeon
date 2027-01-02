@@ -75,6 +75,21 @@ export interface EnemyAbilityMemory {
 }
 
 /** Serializable encounter state; immutable kit data remains on ActorDef.enemyKit. */
+export interface CastControlComponent {
+  /** Fear blocks new casts but does not cancel an already-active cast. */
+  fearUntilMs?: number;
+  /** Interrupt cancels the current cast and briefly blocks a replacement. */
+  interruptUntilMs?: number;
+  /** Pause freezes active cast progression and delays cooldown readiness. */
+  pauseUntilMs?: number;
+  pauseDurationMs?: number;
+  /** Boss controller uses this marker; ordinary ability AI uses abilities.cast. */
+  patternCasting?: boolean;
+  patternId?: string;
+  /** Internal once-per-pause marker for boss AI cooldown timestamps. */
+  pauseCooldownShifted?: boolean;
+}
+
 export interface EnemyAiComponent {
   hpMultiplier: number;
   ownerId?: string;
@@ -166,6 +181,8 @@ export interface ActorComponents {
   heroProgression?: HeroProgressionComponent;
   /** Enemy-only encounter, summon-wave and ability-decision state. */
   enemyAI?: EnemyAiComponent;
+  /** Serializable cast interruption/fear/pause state; absent for ordinary actors. */
+  castControl?: CastControlComponent;
   dodge?: DodgeComponent;
   locomotion?: LocomotionComponent;
   ai?: { controllerId: string };
