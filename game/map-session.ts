@@ -41,6 +41,7 @@ import { clearKnockbacks, clearPulls, tickKnockbacks, tickPulls } from '../engin
 import { ensureSummonRegistry, tickSummons } from '../engine/sim/summons.js';
 import { clearProjectiles } from '../engine/sim/projectiles.js';
 import { cancelDodge } from '../engine/sim/dodge.js';
+import { automaticAbilityTarget } from '../engine/sim/abilities.js';
 import type { MapEvent } from '../engine/core/map.js';
 import { invalidateActorGrid } from '../engine/sim/collision.js';
 import {
@@ -604,18 +605,14 @@ function autoAttack(session: MapSession): boolean {
   const heroAbilityId = heroBasicAbilityId(session.player);
   if (heroAbilityId) {
     const definition = session.defs.abilities.tryGet(heroAbilityId);
-    const ranged = definition?.attackType === 'projectile';
-    const range = ranged ? FIELD_PLAYER_RANGED_RANGE : MAP_PLAYER_ATTACK_RANGE;
-    let target: Actor | null = null;
-    let targetDistance = Infinity;
-    for (const candidate of pool) {
-      if (!isAlive(candidate)) continue;
-      const distance = dist(session.player.pos, candidate.pos);
-      if (distance <= range + session.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
-        target = candidate;
-        targetDistance = distance;
-      }
-    }
+    if (!definition) return false;
+    // Use the ability's own range, team, target-pool and line-of-sight rules for
+    // selection as well as execution. A blocked nearer target must not prevent
+    // the basic attack from choosing another valid target.
+    const selected = automaticAbilityTarget(
+      session.world, session.player, definition, undefined, targetIds,
+    );
+    const target = selected?.target;
     if (!target) return false;
     const accepted = autoCastHeroBasic(autoCast, target.id, targetIds);
     session.attackCooldownMs = autoCast.attackCooldownMs;

@@ -20,6 +20,7 @@ import { tickEnemyMovement } from '../engine/sim/enemy-movement.js';
 import { resetHeroEncounterState } from '../engine/sim/hero-passives.js';
 import { tickPulls, tickKnockbacks } from '../engine/sim/pulls.js';
 import { isDodgeActive } from '../engine/sim/dodge.js';
+import { automaticAbilityTarget } from '../engine/sim/abilities.js';
 import { statusApplyEvent, statusRemoveEvent } from '../engine/core/events.js';
 import { dist } from '../engine/core/math.js';
 import type { InputCommand } from '../engine/sim/input.js';
@@ -303,21 +304,16 @@ function autoAttack(s: FieldSession): boolean {
   const heroAbilityId = heroBasicAbilityId(s.player);
   if (heroAbilityId) {
     const definition = s.defs.abilities.tryGet(heroAbilityId);
-    const ranged = definition?.attackType === 'projectile';
-    const range = ranged ? FIELD_PLAYER_RANGED_RANGE : FIELD_PLAYER_ATTACK_RANGE;
-    let target: Actor | null = null;
-    let targetDistance = Infinity;
+    if (!definition) return false;
     const candidates = targetPool;
-    for (const candidate of candidates) {
-      if (!isAlive(candidate)) continue;
-      const distance = dist(s.player.pos, candidate.pos);
-      if (distance <= range + s.player.radius + candidate.radius && closer(candidate, target, distance, targetDistance)) {
-        target = candidate;
-        targetDistance = distance;
-      }
-    }
+    const targetIds = candidates.map((candidate) => candidate.id);
+    // Keep selection and execution on the same canonical ability contract. In
+    // particular, cover and the authored range are checked before choosing the
+    // primary target rather than after an automatic request has been rejected.
+    const selected = automaticAbilityTarget(s.world, s.player, definition, undefined, targetIds);
+    const target = selected?.target;
     if (!target) return false;
-    const accepted = autoCastHeroBasic(autoCast, target.id, candidates.map((candidate) => candidate.id));
+    const accepted = autoCastHeroBasic(autoCast, target.id, targetIds);
     s.attackCooldownMs = autoCast.attackCooldownMs;
     return accepted;
   }

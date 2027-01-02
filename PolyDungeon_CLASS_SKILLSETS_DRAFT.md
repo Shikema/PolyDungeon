@@ -70,8 +70,8 @@ subclass abilities are separate and are not additional basic attacks.
 **Verified base-class slice (2026-12-30):** class selection, automatic targeting, front-arc/AoE
 resolution, knockback, cooldown, kill XP/progression and v2 save/load are covered by automated tests.
 Scene target pools are retained through AoE and projectile flight. Rogue, Mage and Demonologist also
-have focused base-attack regressions. This verifies only authored base attacks; Warrior subclass
-passives/abilities and numeric balance remain design-only.
+have focused base-attack regressions. This verifies only authored base attacks; the separate bounded
+Mage/Warrior subclass runtime boundaries and numeric balance are tracked in `PolyDungeon_STATUS.md`.
 
 ## 4. Воин — subclass kit proposals
 
