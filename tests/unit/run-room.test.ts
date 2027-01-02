@@ -17,6 +17,8 @@ import {
 } from '../../game/run-session.js';
 import {
   ROOM_PRESETS,
+  isRoomTransitionAllowed,
+  type RoomPresetKind,
   releaseRoomActorSpecs,
   releaseRoomDifficulty,
   roomActorSpecs,
@@ -221,6 +223,70 @@ test('run presets: every authored preset has valid deterministic actor specs', (
     if (preset.kind === 'boss') assert.equal(a[0].defId, 'warden');
   }
   assert.equal(roomPresetById('tutorial').kind, 'tutorial');
+});
+
+test('room sequence allows the requested successors and treats combined as a special room', () => {
+  const sequentialKinds = ['boss', 'merchant', 'mob', 'elite'] as const;
+  const expected: Record<(typeof sequentialKinds)[number], readonly RoomPresetKind[]> = {
+    boss: ['mob', 'elite', 'merchant', 'combined'],
+    merchant: ['mob', 'elite', 'boss', 'combined'],
+    mob: ['mob', 'elite', 'boss', 'merchant', 'combined'],
+    elite: ['mob', 'elite', 'boss', 'merchant', 'combined'],
+  };
+  for (const current of sequentialKinds) {
+    for (const next of ROOM_PRESETS.map((preset) => preset.kind)) {
+      assert.equal(isRoomTransitionAllowed(current, next), expected[current].includes(next),
+        `${current} -> ${next}`);
+    }
+  }
+  for (const next of ['mob', 'merchant', 'boss', 'elite', 'combined'] as const) {
+    assert.equal(isRoomTransitionAllowed('tutorial', next), true, `tutorial -> ${next}`);
+  }
+  assert.equal(isRoomTransitionAllowed('tutorial', 'tutorial'), false);
+  for (const next of ROOM_PRESETS.map((preset) => preset.kind)) {
+    assert.equal(isRoomTransitionAllowed('combined', next), next !== 'combined' && next !== 'tutorial',
+      `combined -> ${next}`);
+  }
+});
+
+test('door selection rerolls each forbidden consecutive role deterministically', () => {
+  // These RNG states select boss, merchant and combined respectively from the
+  // original five-choice pool, so each case exercises the forbidden first draw.
+  const cases = [
+    ['boss', 6],
+    ['merchant', 12],
+    ['combined', 4],
+  ] as const;
+  for (const [current, rngState] of cases) {
+    const session = createRunSession(42);
+    session.run!.currentPresetId = current;
+    session.run!.rngState = rngState;
+    defeatRunEnemies(session);
+    const result = chooseRunDoor(session, 'right');
+    assert.equal(result.ok, true, `${current}: ${result.reason ?? ''}`);
+    const next = session.run!.currentPresetId as RoomPresetKind;
+    assert.notEqual(next, current, `${current} repeated consecutively`);
+    assert.equal(isRoomTransitionAllowed(current, next), true, `${current} -> ${next}`);
+  }
+});
+
+test('seeded room sequences respect every consecutive-room restriction', () => {
+  for (const mode of ['test', 'release'] as const) {
+    for (const seed of [1, 5, 42, 7331, 9182, 20261230, 99]) {
+      const session = mode === 'test' ? createRunSession(seed) : createReleaseRunSession(seed);
+      let previous = session.run!.currentPresetId;
+      for (let index = 0; index < 16; index += 1) {
+        defeatRunEnemies(session);
+        if (mode === 'release') claimReleaseReward(session);
+        const result = chooseRunDoor(session, doorDirections[index % doorDirections.length]);
+        assert.equal(result.ok, true, `${mode}/${seed}: ${result.reason ?? ''}`);
+        const next = session.run!.currentPresetId;
+        assert.equal(isRoomTransitionAllowed(previous as 'boss', next as 'boss'), true,
+          `${mode}/${seed}: forbidden ${previous} -> ${next}`);
+        previous = next;
+      }
+    }
+  }
 });
 
 test('run transition: old room is unloaded, player is retained, and all old doors lock permanently', () => {

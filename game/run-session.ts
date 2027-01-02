@@ -39,6 +39,7 @@ import {
   makeRunDoors,
   roomActorSpecs,
   roomContent,
+  roomTransitionChoices,
   runDoorEntrySpawn,
   roomPresetById,
   releaseRoomActorSpecs,
@@ -380,8 +381,15 @@ export function chooseRunDoor(session: MapSession, direction: RunDoorDirection):
 
   const rng = createRNG(nextRun.seed);
   rng.setState(nextRun.rngState);
+  const currentPreset = roomPresetById(run.currentPresetId);
   const choices = ROOM_PRESETS.filter((preset) => preset.kind !== 'tutorial');
-  const preset = choices[rng.int(choices.length)];
+  const allowed = roomTransitionChoices(currentPreset);
+  if (allowed.length === 0) return { ok: false, reason: 'no allowed next room preset' };
+  // Keep the existing seeded choice whenever it is allowed. Only a forbidden
+  // consecutive role (boss/merchant repeat or combined/combined) rerolls from
+  // the canonical allowed list, so existing permitted routes remain stable.
+  const selected = choices[rng.int(choices.length)];
+  const preset = allowed.includes(selected) ? selected : allowed[rng.int(allowed.length)];
   nextRun.roomCounter += 1;
   const nextId = roomId(nextRun.seed, nextRun.roomCounter, preset.id);
   if (nextRun.visitedIds.includes(nextId)) throw new Error(`run room instance '${nextId}' was already visited`);
